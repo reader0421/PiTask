@@ -187,6 +187,13 @@ public final class PiTaskAppState {
         }
     }
 
+    public func loadTaskBrief(taskId: String) -> TaskBrief? {
+        if activeBrief?.task.id == taskId {
+            return activeBrief
+        }
+        return try? env.briefBuilder.build(taskId: taskId)
+    }
+
     public func reloadSelectedTaskContext() {
         guard let taskId = selectedTaskId else {
             activeBrief = nil

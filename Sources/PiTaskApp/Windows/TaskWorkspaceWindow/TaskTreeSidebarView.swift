@@ -273,6 +273,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     let depth: Int
     let siblingIds: [String]
     @Bindable var appState: PiTaskAppState
+    @Environment(\.openWindow) private var openWindow
     @Binding var expandedTaskIDs: Set<String>
     let onSelectTask: (String) -> Void
     let onCreateSubtask: (String) -> Void
@@ -462,6 +463,9 @@ private struct WorkbenchStyleTaskTreeRow: View {
             }
             .onHover { isHovered = $0 }
             .contextMenu {
+                Button(L10n.t("在独立窗口打开详情", "Open Detail in New Window")) {
+                    openWindow(id: "task-detail", value: node.task.id)
+                }
                 Button(L10n.t("新建子任务…", "Add Subtask…")) {
                     onCreateSubtask(node.task.id)
                 }

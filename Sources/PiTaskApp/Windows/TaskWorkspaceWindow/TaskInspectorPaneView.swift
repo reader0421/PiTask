@@ -29,6 +29,10 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
 
 struct TaskInspectorPaneView: View {
     @Bindable var appState: PiTaskAppState
+    var pinnedTaskId: String? = nil
+    var isStandaloneWindow: Bool = false
+
+    @Environment(\.openWindow) private var openWindow
     @State private var tab: InspectorTab = .overview
     @State private var fileTreeNodes: [TaskFileNode] = []
     @State private var scannedTaskDir: String = ""
@@ -42,8 +46,15 @@ struct TaskInspectorPaneView: View {
     @State private var newCheckpointLevel: CheckpointLevel = .ok
     @State private var newTodoTitle = ""
 
+    private var resolvedBrief: TaskBrief? {
+        if let pinnedTaskId {
+            return appState.loadTaskBrief(taskId: pinnedTaskId)
+        }
+        return appState.activeBrief
+    }
+
     var body: some View {
-        if let brief = appState.activeBrief {
+        if let brief = resolvedBrief {
             VStack(alignment: .leading, spacing: 0) {
                 // Flush borderless header + tab bar (Workbench style)
                 VStack(alignment: .leading, spacing: 10) {
@@ -174,6 +185,16 @@ struct TaskInspectorPaneView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
 
+                if !isStandaloneWindow {
+                    Button {
+                        openWindow(id: "task-detail", value: brief.task.id)
+                    } label: {
+                        Image(systemName: "macwindow.badge.plus")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .help(L10n.t("在独立窗口打开任务详情", "Open Task Detail in Separate Window"))
+                }
+
                 Button {
                     NSWorkspace.shared.open(URL(fileURLWithPath: brief.taskDir, isDirectory: true))
                 } label: {
@@ -263,8 +284,11 @@ struct TaskInspectorPaneView: View {
         let activeMilestone = brief.milestones.first(where: { $0.status == .active })?.title
         let fileCount = fileTreeNodes.reduce(0) { $0 + $1.fileCount }
 
-        // 2-column summary tiles grid
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+        // Summary tiles grid (3-column in standalone window, 2-column in right sidebar)
+        let tileColumns = isStandaloneWindow
+            ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+            : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        LazyVGrid(columns: tileColumns, spacing: 8) {
             overviewSummaryTile(
                 title: L10n.t("里程碑", "Milestones"),
                 value: "\(doneMilestones)/\(brief.milestones.count)",

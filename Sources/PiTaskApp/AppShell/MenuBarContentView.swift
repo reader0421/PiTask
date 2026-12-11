@@ -43,6 +43,33 @@ struct MenuBarContentView: View {
             .buttonStyle(.borderless)
 
             Button {
+                openWindow(id: "global-inbox")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label(L10n.t("打开收件箱", "Open Inbox"), systemImage: "tray.full")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+
+            Button {
+                openWindow(id: "global-todos")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label(L10n.t("打开待办池", "Open Todos"), systemImage: "checklist")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+
+            Button {
+                openWindow(id: "global-lists")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label(L10n.t("打开结构化清单", "Open Structured Lists"), systemImage: "tablecells")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+
+            Button {
                 openWindow(id: "code-workspace")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
@@ -64,7 +91,7 @@ struct MenuBarContentView: View {
                 openWindow(id: "scheduler")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label(L10n.t("打开定时调度", "Open Scheduler"), systemImage: "clock.arrow.2.circlepath")
+                Label(L10n.t("打开定时", "Open Scheduled"), systemImage: "clock.arrow.2.circlepath")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)

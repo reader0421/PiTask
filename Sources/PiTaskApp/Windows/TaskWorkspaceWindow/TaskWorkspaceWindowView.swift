@@ -3,29 +3,10 @@ import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
 
-private enum TaskWorkspaceTab: String, CaseIterable, Identifiable {
-    case tree
-    case inbox
-    case todos
-    case lists
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .tree: return L10n.t("任务树", "Tasks")
-        case .inbox: return L10n.t("收件箱", "Inbox")
-        case .todos: return L10n.t("待办池", "Todos")
-        case .lists: return L10n.t("结构化清单", "Lists")
-        }
-    }
-}
-
 struct TaskWorkspaceWindowView: View {
     @Bindable var appState: PiTaskAppState
     @Environment(\.openWindow) private var openWindow
 
-    @State private var activeTab: TaskWorkspaceTab = .tree
     @State private var showInspector = true
     @State private var sidebarWidth: CGFloat = 296
     @State private var inspectorWidth: CGFloat = 380
@@ -36,16 +17,9 @@ struct TaskWorkspaceWindowView: View {
         VStack(spacing: 0) {
             PiTaskWindowHeader(
                 title: "PiTask",
+                subtitle: headerSubtitle,
                 module: .task
             ) {
-                PiTaskSegmentedBar(
-                    selection: $activeTab,
-                    items: TaskWorkspaceTab.allCases.map { tab in
-                        PiTaskSegmentedItem(tab, title: tab.label, badge: tabBadge(tab))
-                    },
-                    compact: true
-                )
-            } trailing: {
                 HStack(spacing: 6) {
                     if appState.runningTaskCount > 0 {
                         PiTaskStatusBadge(
@@ -61,6 +35,38 @@ struct TaskWorkspaceWindowView: View {
                             showDot: true
                         )
                     }
+
+                    Button {
+                        openWindow(id: "global-inbox")
+                    } label: {
+                        Label(
+                            appState.totalUnreadInboxCount > 0
+                                ? L10n.t("收件箱 (\(appState.totalUnreadInboxCount))", "Inbox (\(appState.totalUnreadInboxCount))")
+                                : L10n.t("收件箱", "Inbox"),
+                            systemImage: "tray.full"
+                        )
+                        .foregroundStyle(appState.totalUnreadInboxCount > 0 ? PiTaskTheme.warnColor : .primary)
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
+                    Button {
+                        openWindow(id: "global-todos")
+                    } label: {
+                        Label(
+                            appState.openTodosCount > 0
+                                ? L10n.t("待办池 (\(appState.openTodosCount))", "Todos (\(appState.openTodosCount))")
+                                : L10n.t("待办池", "Todos"),
+                            systemImage: "checklist"
+                        )
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
+                    Button {
+                        openWindow(id: "global-lists")
+                    } label: {
+                        Label(L10n.t("清单", "Lists"), systemImage: "tablecells")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
 
                     Button {
                         openWindow(id: "code-workspace")
@@ -79,7 +85,7 @@ struct TaskWorkspaceWindowView: View {
                     Button {
                         openWindow(id: "scheduler")
                     } label: {
-                        Label(L10n.t("调度", "Scheduler"), systemImage: "clock.arrow.2.circlepath")
+                        Label(L10n.t("定时", "Scheduled"), systemImage: "clock.arrow.2.circlepath")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
 
@@ -101,20 +107,19 @@ struct TaskWorkspaceWindowView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help(L10n.t("刷新", "Refresh"))
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help(L10n.t("刷新 (⌘R)", "Refresh (⌘R)"))
 
-                    if activeTab == .tree {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                showInspector.toggle()
-                            }
-                        } label: {
-                            Image(systemName: "sidebar.right")
-                                .foregroundStyle(showInspector ? PiTaskTheme.accent : .secondary)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showInspector.toggle()
                         }
-                        .buttonStyle(PiTaskGhostButtonStyle())
-                        .help(L10n.t("切换右侧详情栏", "Toggle Inspector"))
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                            .foregroundStyle(showInspector ? PiTaskTheme.accent : .secondary)
                     }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .help(L10n.t("切换右侧任务详情快捷栏", "Toggle Task Detail Sidebar"))
                 }
             }
 
@@ -135,65 +140,47 @@ struct TaskWorkspaceWindowView: View {
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
             }
 
-            switch activeTab {
-            case .tree:
-                // Full-height 3-column layout using custom PiTaskSplitDivider
-                HStack(spacing: 0) {
-                    TaskTreeSidebarView(appState: appState)
-                        .frame(width: sidebarWidth)
-                        .frame(maxHeight: .infinity)
-                        .background(PiTaskTheme.sidebarBackground)
+            // Main 3-column workspace: Task Tree + Pi Stream + Task Detail Quick Sidebar
+            HStack(spacing: 0) {
+                TaskTreeSidebarView(appState: appState)
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(PiTaskTheme.sidebarBackground)
 
+                PiTaskSplitDivider(
+                    leadingBackground: PiTaskTheme.sidebarBackground,
+                    trailingBackground: PiTaskTheme.canvasBackground,
+                    onDragBegan: { sidebarDragStart = sidebarWidth },
+                    onDragChanged: { delta in
+                        let base = sidebarDragStart ?? sidebarWidth
+                        sidebarWidth = min(max(base + delta, 230), 440)
+                    },
+                    onDragEnded: { sidebarDragStart = nil }
+                )
+
+                TaskStreamCenterView(appState: appState)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(PiTaskTheme.canvasBackground)
+
+                if showInspector {
                     PiTaskSplitDivider(
-                        leadingBackground: PiTaskTheme.sidebarBackground,
-                        trailingBackground: PiTaskTheme.canvasBackground,
-                        onDragBegan: { sidebarDragStart = sidebarWidth },
+                        leadingBackground: PiTaskTheme.canvasBackground,
+                        trailingBackground: PiTaskTheme.sidebarBackground,
+                        onDragBegan: { inspectorDragStart = inspectorWidth },
                         onDragChanged: { delta in
-                            let base = sidebarDragStart ?? sidebarWidth
-                            sidebarWidth = min(max(base + delta, 230), 440)
+                            let base = inspectorDragStart ?? inspectorWidth
+                            inspectorWidth = min(max(base - delta, 300), 560)
                         },
-                        onDragEnded: { sidebarDragStart = nil }
+                        onDragEnded: { inspectorDragStart = nil }
                     )
 
-                    TaskStreamCenterView(appState: appState)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(PiTaskTheme.canvasBackground)
-
-                    if showInspector {
-                        PiTaskSplitDivider(
-                            leadingBackground: PiTaskTheme.canvasBackground,
-                            trailingBackground: PiTaskTheme.sidebarBackground,
-                            onDragBegan: { inspectorDragStart = inspectorWidth },
-                            onDragChanged: { delta in
-                                let base = inspectorDragStart ?? inspectorWidth
-                                inspectorWidth = min(max(base - delta, 300), 560)
-                            },
-                            onDragEnded: { inspectorDragStart = nil }
-                        )
-
-                        TaskInspectorPaneView(appState: appState)
-                            .frame(width: inspectorWidth)
-                            .frame(maxHeight: .infinity)
-                            .background(PiTaskTheme.sidebarBackground)
-                    }
+                    TaskInspectorPaneView(appState: appState)
+                        .frame(width: inspectorWidth)
+                        .frame(maxHeight: .infinity)
+                        .background(PiTaskTheme.sidebarBackground)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .inbox:
-                GlobalInboxSummaryView(appState: appState) { taskId in
-                    jumpToTask(taskId)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .todos:
-                GlobalTodosPoolView(appState: appState) { taskId in
-                    jumpToTask(taskId)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .lists:
-                GlobalStructuredListsView(appState: appState) { taskId in
-                    jumpToTask(taskId)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(PiTaskTheme.canvasBackground)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -201,7 +188,7 @@ struct TaskWorkspaceWindowView: View {
             guard let route = PiTaskURLRoute.parse(url) else { return }
             switch route {
             case let .task(taskId, _):
-                jumpToTask(taskId)
+                appState.selectedTaskId = taskId
                 NSApp.activate(ignoringOtherApps: true)
             case .project:
                 openWindow(id: "project-manager")
@@ -219,21 +206,10 @@ struct TaskWorkspaceWindowView: View {
         }
     }
 
-    private func jumpToTask(_ taskId: String) {
-        appState.selectedTaskId = taskId
-        activeTab = .tree
-    }
-
-    private func tabBadge(_ tab: TaskWorkspaceTab) -> String? {
-        switch tab {
-        case .tree:
-            return appState.allTasks.isEmpty ? nil : "\(appState.allTasks.count)"
-        case .inbox:
-            return appState.totalUnreadInboxCount > 0 ? "\(appState.totalUnreadInboxCount)" : nil
-        case .todos:
-            return appState.openTodosCount > 0 ? "\(appState.openTodosCount)" : nil
-        case .lists:
-            return appState.activeListsCount > 0 ? "\(appState.activeListsCount)" : nil
-        }
+    private var headerSubtitle: String {
+        L10n.t(
+            "\(appState.projects.count) 个项目 · \(appState.allTasks.count) 个任务",
+            "\(appState.projects.count) projects · \(appState.allTasks.count) tasks"
+        )
     }
 }

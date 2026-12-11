@@ -13,7 +13,7 @@ struct SchedulerWindowView: View {
     var body: some View {
         VStack(spacing: 0) {
             PiTaskWindowHeader(
-                title: L10n.t("定时调度", "Scheduler"),
+                title: L10n.t("定时", "Scheduled"),
                 subtitle: L10n.t("0-Token 确定性 Shell 巡检 · 异常自动入箱", "0-Token Deterministic Shell Jobs"),
                 module: .scheduler
             ) {
