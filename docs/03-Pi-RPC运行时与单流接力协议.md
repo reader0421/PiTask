@@ -1,0 +1,162 @@
+# 03 · Pi RPC 运行时与单流接力协议
+
+> 本文档定义 `PiTaskCore/PiRuntime` 与内置桥接扩展 `pitask-bridge.ts` 的精确工程规范。实现前请同时参考末尾列出的开源 SwiftUI + `pi --mode rpc` 参考项目与防坑准则。
+
+---
+
+## 1. 社区开源参考基线（SwiftUI + `pi --mode rpc` 工程参考）
+
+实现 `PiRuntime` 与 SwiftUI 流式对话组件时，可参考以下开源项目的底层工程细节（注意：**仅借鉴其 macOS 子进程管理、JSONL 解析与 SwiftUI 流式渲染技巧，切勿照搬其“聊天列表式”或“多 Harness 混杂”的产品结构**）：
+
+1. **官方协议权威文档**：
+   - `earendil-works/pi`（原 `badlogic/pi-mono`）仓库中的 `packages/coding-agent/docs/rpc.md` 与 `packages/coding-agent/docs/json.md`（权威 JSONL 命令、事件与 `extension_ui` 字段定义）。
+2. **开源原生 macOS / SwiftUI `pi --mode rpc` 客户端参考**：
+   - **[`hieunc229/Pie`](https://github.com/hieunc229/Pie)**（又名 PiCode）：原生 macOS SwiftUI 客户端，重点可参考其子进程启动封装、RPC JSONL 流适配器（`Harness/Adapters`）、流式 Markdown 渲染以及工具调用分组状态管理。
+   - **[`section9-lab/pi-work`](https://github.com/section9-lab/pi-work)**：轻量原生 SwiftUI 桌面端与 `pi` 本地目录工作流桥接参考。
+   - **[`gterzian/uni03C0`](https://github.com/gterzian/uni03C0)**：在 macOS 子进程中托管 `pi --mode rpc` 并映射为原生 UI 控件的极简框架参考。
+   - **[`MRL-00/pi-mobile`](https://github.com/MRL-00/pi-mobile)**：其中的 Mac Companion 服务驱动 `pi --mode rpc` 的会话状态同步与远程 `steer` 控制逻辑。
+
+---
+
+## 2. macOS SwiftUI 托管 `pi --mode rpc` 的四大必防工程陷阱
+
+任何编写 `PiRuntime` 的开发者/Agent **必须**在代码中落实以下 4 条防坑措施：
+
+### 陷阱 1：macOS `.app` 图形进程的 `PATH` 环境变量缺失
+- 从 Finder / Dock / Spotlight 启动 `PiTask.app` 时，系统默认 `PATH` 仅有 `/usr/bin:/bin:/usr/sbin:/sbin`，会导致找不到通过 Homebrew、`nvm`、`fnm`、`mise`、`volta`、`bun` 安装的 `pi`、`node`、`rg` 及 `~/.local/bin/pitask`。
+- **强制解法**：`PiRuntime` 初始化时通过 `/bin/zsh -lic 'printf "__PITASK_PATH_START__%s__PITASK_PATH_END__" "$PATH"'` 提取用户真实登录 Shell `PATH`（并兜底追加 `/opt/homebrew/bin`、`~/.local/bin`、`~/.bun/bin` 及当前 App 内置或相邻的 `pitask` CLI 路径），注入给所有 `pi` 与 `Scheduler` 子进程。
+
+### 陷阱 2：严禁使用 `FileHandle.bytes.lines` 解析 JSONL（Unicode 分行符截断 Bug）
+- Swift 标准库的 `AsyncLineSequence`（`bytes.lines`）以及 `CharacterSet.newlines` 会将 Unicode `U+2028`（Line Separator）和 `U+2029`（Paragraph Separator）视为换行符！而这两个字符在合法 JSON 字符串内部允许不转义直接出现，一旦模型输出或工具读取的文件包含它们，JSON 行会被直接腰斩导致解析崩溃。
+- **强制解法**：在 `stdoutPipe` 读取循环中使用原始字节缓冲区（`Data` / `[UInt8]`），**严格且仅按单字节 `0x0A`（`\n`）切分帧**（切出后若末尾带 `0x0D` `\r` 再剥离），随后喂给 `JSONDecoder`。
+
+### 陷阱 3：高频流式 Delta 冲垮 SwiftUI 主线程（`@MainActor` 节流）
+- `pi --mode rpc` 在流式生成时会以极高频率吐出 `message_update`（`text_delta` / `thinking_delta`）和 `tool_execution_update`。若每收到一行 JSON 就触发一次 `@MainActor` 状态更新，会导致 SwiftUI `ScrollView` 剧烈掉帧与 CPU 飙高。
+- **强制解法**：在 `PiTaskStreamActor` 内部设置 **30fps（约 `33ms`）的增量合并缓冲区（Delta Coalescer）**，将同一时间窗内的连续 `text_delta` / `thinking_delta` / `partialResult` 拼接后批量推送到 `@MainActor` ViewModel；遇到 `message_end`、`tool_execution_start`、`tool_execution_end`、`extension_ui_request`、`turn_end` 等边界事件时立即冲刷缓冲区。
+
+### 陷阱 4：孤儿进程泄漏与优雅退出
+- 当任务归档、切换分段或 `PiTask.app` 退出时，必须向所有存活的 `pi` 子进程关闭 `stdin` 并发送 `SIGTERM`，等待最多 `1.5s` 后若未退出再兜底 `SIGKILL`，严禁在系统后台残留僵尸 `node`/`pi` 进程。
+
+---
+
+## 3. 子进程启动契约与物理隔离
+
+当某个 `Task` 需要启动或恢复对话流时，`PiRuntime` 按以下契约拉起长生命周期子进程：
+
+- **工作目录（`cwd`）**：**固定设为该 Task 的专属数据目录绝对路径**（例如 `~/PiTask/tasks/active/T-101-auth-refactor/`），确保临时产物与业务代码库物理隔离。
+- **启动参数**：
+  ```bash
+  pi --mode rpc \
+     --session <AppSupport>/streams/<task-id>/segment-000N.jsonl \
+     -e <AppBundleOrResourcePath>/pi-extensions/pitask-bridge.ts
+  ```
+- **注入环境变量**：
+  - `PITASK_BIN`: `pitask` CLI 绝对路径
+  - `PITASK_DATA_DIR`: 当前用户数据目录绝对路径
+  - `PITASK_TASK_ID`: 当前任务 ID（如 `T-101`）
+  - `PITASK_PROJECT_ID`: 关联项目 ID（若有）
+  - `PITASK_ACTOR`: `pi:<task-id>:seg-<N>`
+
+---
+
+## 4. `pi --mode rpc` 核心通信协议映射
+
+### 4.1 客户端发送至 `stdin` 的命令（每条以 `\n` 结尾）
+
+| 场景 | JSONL Payload 示例 |
+| :--- | :--- |
+| **发送用户消息 / 自动唤醒投递** | `{"id":"req-1","type":"prompt","message":"请开始推进里程碑 M1"}` |
+| **运行中插话实时纠偏（Steer）** | `{"id":"req-2","type":"steer","message":"先跳过性能压测，直接验证接口兼容性"}` |
+| **忙碌时追加下一轮消息（Follow-up）** | `{"id":"req-3","type":"follow_up","message":"[Inbox 自动唤醒] 子任务 T-101.2 已完成..."}` |
+| **中断当前执行** | `{"id":"req-4","type":"abort"}` |
+| **读取当前模型/会话状态** | `{"id":"req-5","type":"get_state"}` |
+| **同会话无缝热切模型** | `{"id":"req-6","type":"set_model","provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
+| **切换思考深度** | `{"id":"req-7","type":"set_thinking_level","level":"medium"}` |
+| **分段接力切换新会话文件** | `{"id":"req-8","type":"switch_session","sessionPath":".../segment-0002.jsonl"}`（或优雅重启子进程指向新段） |
+| **回传原生交互卡片结果** | `{"type":"extension_ui_response","id":"<原请求id>","value":"确认"}`（或 `confirmed: true/false`、`cancelled: true`） |
+
+### 4.2 从 `stdout` 消费的核心事件流
+
+1. **命令响应**：`{"id":"req-1","type":"response","command":"prompt","success":true,"data":{...}}`
+2. **轮次生命周期**：
+   - `agent_start` / `agent_end`：更新任务流的运行态指示灯（`idle` <-> `running`）；
+   - `turn_start` / `turn_end`：**每次 `turn_end` 触发内部总线通知**，驱动已打开的「独立综合代码窗口」自动刷新对应项目代码库的 Git 状态，并触发外部 `pi.turn_ended` Hook。
+3. **流式消息增量（`message_start` / `message_update` / `message_end`）**：
+   - 解析 `assistantMessageEvent` 中的 `text_delta`（正文流）、`thinking_delta`（可折叠思考过程流）以及 `usage`（实时上下文 Token 水位，用于提示用户何时适合点“原地接力”）。
+4. **工具执行流（`tool_execution_start` / `tool_execution_update` / `tool_execution_end`）**：
+   - **差异化渲染规则**：
+     - 若 `toolName` 为内置桥接工具（`pitask_milestone`、`pitask_checkpoint`、`pitask_inbox_send`、`pitask_subtask_spawn`、`pitask_list`），在对话流中直接渲染为**紧凑的原生 SwiftUI 结构化状态变更胶囊**，并立即刷新右侧任务详情栏！
+     - 若 `toolName` 为常规工具（`bash`、`read`、`edit`、`write` 等），仅展示极简的**单行工具活动状态条**（如 `⚡ bash: swift test (1.2s)`，点击可展开原始输出），**严禁在对话流中渲染局部代码 Diff 视图**。
+5. **原生交互请求（`extension_ui_request`）**：
+   - 阻塞型方法（`confirm`、`select`、`input`、`editor`）：将任务状态标为 `waiting_input`（触发 MenuBar 提醒与 `pi.waiting_input` Hook），在对话流底部内联弹出原生 SwiftUI 交互卡片，用户提交后写回同 `id` 的 `extension_ui_response`。
+   - 非阻塞型方法（`notify`、`setStatus`）：映射为轻量 Toast 或状态栏文本。
+
+---
+
+## 5. `One Task, One Stream` 与 `Flush-then-Relay`（先落盘、再原地接力）状态机
+
+这是 PiTask 解决长任务上下文腐化、同时保持“单任务永远只有一条连续对话流”的核心机制。
+
+### 5.1 统一时间线拼接（Segmented Timeline）
+- 每个 Task 对应 `streams/<task-id>/segment-0001.jsonl` ... `segment-000N.jsonl` 以及 `task_stream_segments` 表记录。
+- 当用户在左侧任务树点击某个 Task 时：
+  1. 历史已封存段（`1 .. N-1`）按需懒加载解析为只读消息块；
+  2. 段与段之间插入原生接力分隔组件：`── ⚡ 结构化接力 #2 · 上下文已重置并锚定最新任务状态 ──`（悬停或点击可查看当时的 `handoff_note`）；
+  3. 最底部衔接当前活跃段 `segment-000N.jsonl` 的实时流。
+
+### 5.2 原地接力三步状态机（Flush-then-Relay）
+当用户点击对话顶栏的 **「结构化接力（Relay）」** 按钮时（仅在 `idle` 状态可触发）：
+
+1. **Step 1 — 状态落盘检查（Flush）**：
+   - 向当前活跃段发送一条受控的收尾指令：要求 `pi` 检查本段对话中是否有尚未写入 `pitask_checkpoint`、`pitask_milestone`、`pitask_list` 或任务 `README.md` 的重要事实/结论，立即调用对应工具落盘，并输出一段不超过 200 字的 `handoff_note`（当前卡点或下一步紧接动作）。
+2. **Step 2 — 封存旧段与创建新段（Seal & Rotate）**：
+   - 在 SQLite `task_stream_segments` 中将当前段标记为 `is_active = 0` 并记录 `sealed_at`、`handoff_note`、`tokens_before_relay`；
+   - 创建 `segment-000(N+1).jsonl` 并登记为新的 `is_active = 1` 段。
+3. **Step 3 — 硬锚点重挂载（Re-anchor）**：
+   - 将该任务的 `pi --mode rpc` 切换至新段文件；
+   - `pitask-bridge.ts` 在新段首轮自动将最新生成的确定性 `TaskBrief`（含刚落盘的里程碑、Checkpoint、清单摘要、多代码库路径及 `handoff_note`）注入系统上下文。
+   - 用户无需切换任何标签页，继续在同一个输入框往下对话即可。
+
+---
+
+## 6. 子任务自动派生与 Inbox 自动唤醒编排
+
+### 6.1 AI 派生子任务流程（`pitask_subtask_spawn`）
+1. 父任务 AI 调用 `pitask_subtask_spawn(title, goal, milestones[], auto_start, prompt)`。
+2. 桥接扩展读取全局配置 `subtask_dispatch_mode`：
+   - 若 `auto_start == true` 且全局模式为 `"confirm"`：通过 `ctx.ui.confirm(...)` 触发 `extension_ui_request`，在父任务对话流弹出原生确认卡片（展示子任务标题、目标与初始指令）；用户点拒绝则仅创建 `todo` 子任务或不启动，点同意则继续。
+   - 若全局模式为 `"auto"`：免确认直接放行。
+3. 执行 `pitask task create --parent <parent-id> ...` 创建子任务目录与结构化记录；若允许开跑，通知 `PiRuntime` 在后台直接拉起该子任务的独立 `pi --mode rpc` 进程并发送初始 `prompt`！
+
+### 6.2 Inbox 投递与自动唤醒状态机
+当任意来源（子任务调用 `pitask_inbox_send`、`Scheduler` 定时脚本触发、外部 CLI 执行 `pitask inbox send`）写入一条消息到目标任务 `T` 的 `Inbox` 时：
+
+1. **幂等去重**：若 `ref` 非空，且任务 `T` 下已存在 `state = 'unread'` 且相同 `ref` 的记录，仅更新其 `summary`/`created_at`，**不重复触发唤醒**。
+2. **唤醒策略判定**（检查任务 `T.wake_policy` 或投递覆盖参数）：
+   - `manual`：仅写入未读收件箱 + 更新左侧任务树未读角标 + 发送 macOS 系统通知，不自动唤醒 `pi`。
+   - `on_attention`：仅当消息 `level IN ('warn', 'error')` 或 `kind == 'milestone'` 时进入自动唤醒队列。
+   - `always`：所有新入箱消息均进入自动唤醒队列。
+3. **防抖合并与熔断护栏**：
+   - **合并防抖（Debounce）**：等待 `wake_debounce_ms`（默认 `3s`），若期间有多个子任务相继汇报，合并为单次批量唤醒消息。
+   - **频率熔断（Circuit Breaker）**：统计 `task_wake_events` 中该任务过去 1 小时内的自动唤醒次数；若超过 `max_auto_wakes_per_hour`（默认 `20` 次），中止自动唤醒并弹出 macOS 警告通知，防止父子任务异常死循环烧穿额度。
+4. **投递到 `PiRuntime`**：
+   - 若任务 `T` 的 `pi` 进程未启动或处于 `idle`：拉起进程（若未启动）并发送 `prompt`（附带所有未读 Inbox 消息列表，提示处理完毕后调用 `pitask_inbox_ack`）；
+   - 若任务 `T` 的 `pi` 进程正处于 `running`：调用 Pi RPC 的 **`follow_up`** 将唤醒消息排入下一轮队列。
+
+---
+
+## 7. 内置轻量扩展 `pitask-bridge.ts` 规范
+
+随 App 打包在 `Resources/pi-extensions/pitask-bridge.ts`，核心职责严格限定在 250 行以内：
+
+1. **动态上下文注入（`before_agent_start` / 系统提示词增强）**：
+   - 调用 `$PITASK_BIN task brief $PITASK_TASK_ID --json`，将当前任务的 `TaskBrief`（任务目录、目标、所属项目及 `0..N` 代码库绝对路径、父子任务 ID、里程碑 DAG、未读 Inbox、活跃清单结构）格式化为精炼结构化提示块注入给模型，并明确告知行为准则：
+     - *“临时文件、排查脚本与草稿一律保存在当前工作目录（Task 目录），严禁污染业务代码仓库；”*
+     - *“每完成关键节点请调用 `pitask_milestone` / `pitask_checkpoint` 固化进度；需要并行或独立深挖复杂支线时优先使用 `pitask_subtask_spawn`。”*
+2. **注册原生强类型工具（`pi.registerTool`）**：
+   - `pitask_brief`: 重新读取最新任务、里程碑与未读收件箱快照；
+   - `pitask_milestone`: 新增或更新里程碑状态（`pending` / `active` / `blocked` / `done`）；
+   - `pitask_checkpoint`: 记录进度心跳（`summary`, `level`, `pct`）；
+   - `pitask_inbox_send` / `pitask_inbox_ack`: 向父任务（或指定关联任务）发送结构化汇报/阻塞求助，或确认已处理的收件箱消息；
+   - `pitask_subtask_spawn`: 创建子任务并按全局策略申请/自动启动子任务流；
+   - `pitask_list`: 创建强类型清单、新增/修改清单行记录、按分组统计清单数据。

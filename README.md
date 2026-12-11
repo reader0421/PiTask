@@ -1,0 +1,67 @@
+# PiTask
+
+**A Native macOS, Task-First, Long-Horizon Agent Harness Built on `pi --mode rpc`.**  
+**基于 `Pi RPC` 的原生 macOS（SwiftUI）结构化长任务 Agent 客户端与运行时。**
+
+---
+
+## Why PiTask?（核心定位与差异化）
+
+当前主流的 AI Agent 客户端主要分为两类：**对话列表优先（Chat-First）** 的聊天套壳应用，以及 **单仓库/Worktree 优先（Repo/IDE-First）** 的重型 Electron 编辑器。当面对跨天/跨周、跨多个代码库（甚至无代码库）、多任务并行的真实复杂工程时，这两类范式都会迅速陷入上下文腐化与注意力碎片化。
+
+**PiTask** 开辟第三种开源工程范式 —— **Project-Anchored · Task-Structured · One Task, One Stream**：
+
+1. **Project-First, Repo-Optional（以项目为主轴，解绑单 Git 仓与 Worktree）**
+   - 一个逻辑 `Project` 可挂载 `0..N` 个位于磁盘任意位置的独立代码库（后端、前端、客户端、脚本仓），也可完全不绑定 Git 仓库（架构规划、线上巡检、调研分析）。
+   - **运行时与代码库物理隔离**：`pi` 默认运行在独立的 `Task` 工作目录中，大量临时的、高频试错的过程数据留在 Task 内管理，绝不向干净的代码库倾倒草稿文件或制造多仓 Worktree 合并噩梦；只有经过过滤与验证的最终代码和可沉淀知识，才落入代码库。
+2. **Task-Structured Memory（结构化任务记忆取代易腐对话）**
+   - 内置**父子任务树（Task Tree）**、**里程碑依赖图（Milestones DAG）**、**检查点心跳（Checkpoints）**、**异步收件箱（Inbox）**、**跨任务待办（Todos）** 与 **强类型宽表清单（Structured Lists）**。
+   - 状态持久化于本地 SQLite（WAL）并自动原子导出为人类可读的确定性 JSON 快照（`snapshots/`）。
+3. **One Task, One Stream（单任务单连续流 + 原地结构化接力）**
+   - 彻底消灭“多任务 × 多会话标签”的二维注意力碎片化：点开任何任务，永远只有**唯一一条连续滚动的对话与执行时间线**。
+   - 底层采用分段式会话存储（Segmented JSONL）与 **Flush-then-Relay（先落盘结构化状态、再原地换血接力）** 机制，用确定性的任务进度替代传统大模型盲目摘要压缩（`/compact`），根治长任务目标漂移与细节丢失。
+4. **Subtask as Persistent Subagent（子任务即持久化子智能体）**
+   - 摒弃黑盒、一次性、用完即毁的临时内存 Subagent；父任务 AI 派生的分支工作直接成为任务树中真实可见、可随时检视、可中途插话纠偏（`steer`）的**子任务（Subtask）**。
+   - 配合 **Inbox 可选自动唤醒（Auto-Wake）** 与 **0-Token 确定性定时调度（Scheduler）**，实现父子任务分治闭环与长周期后台巡检。
+5. **Pure Native macOS Multi-Window & Zero-Plugin Open Interop（纯原生多窗口 + 标准协议双向互联）**
+   - 纯 Swift 6 + SwiftUI 原生多窗口架构（无 Electron / 无 WebView / 无 Monaco 负重），常驻极低内存，专为多显示器并行工作流设计（独立任务主工作台窗 + 独立综合多项目代码检视窗）。
+   - 零配置直接复用本机 `~/.pi` 原生环境（Provider / Auth / Skills / MCP）。
+   - 不设封闭 UI 插件沙盒：通过原生 `pitask` CLI（`--json`）、内置 `pitask mcp`、领域与运行时 `Hooks`、`pitask://` URL Scheme 与任何外部自研软件或脚本双向解耦协作。
+
+---
+
+## Architecture Overview（模块全景）
+
+- **`PiTaskCore`（App 与 CLI 同源共享的唯一核心库）**
+  - `Storage` — SQLite WAL 引擎、确定性 JSON 快照导出与 `pitask rebuild` 重建、磁盘路径规范
+  - `ProjectDomain` — 项目与 `0..N` 代码库注册、自定义仓库命令、外部编辑器 Opener 与 External Actions
+  - `TaskDomain` — 任务树、里程碑 DAG、Checkpoint、Inbox（`ref` 幂等去重 + 唤醒策略）、Todo、强类型宽表清单
+  - `PiRuntime` — `pi --mode rpc` 子进程池、严格字节级 JSONL 帧路由、Segmented Stream 单流接力、子任务派生调度、`extension_ui` 原生交互桥接
+  - `GitDomain` — 多项目/多代码库 Git 状态扫描、完整文件上下文 Diff、提交历史、文件树与检索
+  - `SchedulerDomain` — 0-Token 纯脚本定时执行引擎、运行流水与异常入箱投递
+  - `InteropDomain` — 生命周期 `Hooks` 异步分发引擎、`pitask mcp` stdio 协议服务、Unix Domain Socket 通知广播
+- **`PiTaskDesignSystem`**：原生 SwiftUI 共享组件（配色与排版、流式 Markdown、原生结构化状态卡片、纯原生全文 Diff 视图）
+- **`PiTaskCLI`（`pitask`）**：统一原生命令行工具，供终端、外部软件、Hooks 以及内置 `pitask-bridge.ts` 扩展调用
+- **`PiTaskApp`（`PiTask.app`）**：原生 macOS 多窗口客户端 + `MenuBarExtra` 轻量常驻入口（内置 `Localizable.xcstrings` 中英双语）
+
+---
+
+## Documentation Index（设计文档索引）
+
+开始任何开发或提交 PR 前，请按顺序阅读以下核心技术规范：
+
+1. [AGENTS.md](AGENTS.md) — **必读**：工程红线、范围护栏与 AI 开发执行准则
+2. [01 · 产品哲学与总体架构](docs/01-产品哲学与总体架构.md) — 范式对比、三层存储边界、Swift Package 工程布局与国际化规范
+3. [02 · 领域数据模型与存储规范](docs/02-领域数据模型与存储规范.md) — `<PiTaskData>` 目录规范、完整 SQLite Schema、JSON 快照与 Swift 核心模型契约
+4. [03 · Pi RPC 运行时与单流接力协议](docs/03-Pi-RPC运行时与单流接力协议.md) — `pi --mode rpc` 字节帧规范、Segmented Stream 原地接力状态机、子任务派生、Inbox 自动唤醒与内置 `pitask-bridge.ts` 规范
+5. [04 · 窗口交互与外部解耦通信协议](docs/04-窗口交互与外部解耦通信协议.md) — 原生多窗口交互边界（无内联局部 Diff 原则、独立多项目代码窗）、`pitask` CLI、`pitask mcp`、`Hooks` 与 `pitask://` 协议
+6. [05 · 分阶段实施路线与开发指南](docs/05-分阶段实施路线与开发指南.md) — 面向逐步落地的里程碑拆分（M0 ~ M4）、验收标准与明确延后清单
+
+---
+
+## Requirements & License
+
+- **OS**: macOS 15.0+ (Sequoia)
+- **Toolchain**: Swift 6.0+
+- **Agent Runtime**: [`pi`](https://github.com/badlogic/pi-mono) (`@mariozechner/pi-coding-agent` / `@earendil-works/pi-coding-agent` supporting `pi --mode rpc`) installed in `PATH`
+- **License**: [MIT](LICENSE)
