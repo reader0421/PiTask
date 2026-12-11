@@ -27,17 +27,19 @@ struct TaskWorkspaceWindowView: View {
 
             HSplitView {
                 TaskTreeSidebarView(appState: appState)
-                    .frame(minWidth: 240, idealWidth: 270, maxWidth: 340)
+                    .frame(minWidth: 240, idealWidth: 270, maxWidth: 340, maxHeight: .infinity)
 
                 TaskStreamCenterView(appState: appState)
-                    .frame(minWidth: 480, maxWidth: .infinity)
+                    .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
 
                 if showInspector {
                     TaskInspectorPaneView(appState: appState)
-                        .frame(minWidth: 300, idealWidth: 350, maxWidth: 460)
+                        .frame(minWidth: 300, idealWidth: 350, maxWidth: 460, maxHeight: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 Button {

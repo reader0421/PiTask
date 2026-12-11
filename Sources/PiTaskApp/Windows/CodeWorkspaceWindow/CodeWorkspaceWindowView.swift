@@ -46,14 +46,15 @@ struct CodeWorkspaceWindowView: View {
     var body: some View {
         HSplitView {
             projectRepoSwitcher
-                .frame(minWidth: 210, idealWidth: 240, maxWidth: 300)
+                .frame(minWidth: 210, idealWidth: 240, maxWidth: 300, maxHeight: .infinity)
 
             repoExplorerColumn
-                .frame(minWidth: 250, idealWidth: 290, maxWidth: 380)
+                .frame(minWidth: 250, idealWidth: 290, maxWidth: 380, maxHeight: .infinity)
 
             monacoViewerColumn
-                .frame(minWidth: 520, maxWidth: .infinity)
+                .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             await refreshAllRepoStatuses()
             if selectedRepo == nil {

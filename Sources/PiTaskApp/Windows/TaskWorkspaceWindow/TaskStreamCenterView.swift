@@ -93,6 +93,7 @@ struct TaskStreamCenterView: View {
                 systemImage: "sidebar.left",
                 description: Text("Each task maintains a single continuous Pi stream with structured memory.")
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

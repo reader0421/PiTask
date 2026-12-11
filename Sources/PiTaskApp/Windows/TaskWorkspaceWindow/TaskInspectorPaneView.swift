@@ -52,6 +52,7 @@ struct TaskInspectorPaneView: View {
             }
         } else {
             ContentUnavailableView("No Task Selected", systemImage: "info.circle")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

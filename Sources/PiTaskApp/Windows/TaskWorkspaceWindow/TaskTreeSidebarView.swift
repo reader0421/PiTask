@@ -43,6 +43,7 @@ struct TaskTreeSidebarView: View {
                     systemImage: "checklist",
                     description: Text("Create a task to start a structured Pi stream.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: $appState.selectedTaskId) {
                     ForEach(appState.taskTree) { node in
@@ -58,6 +59,7 @@ struct TaskTreeSidebarView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             Divider()
