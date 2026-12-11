@@ -75,13 +75,23 @@ struct TaskFileNode: Identifiable, Hashable {
     }
 }
 
-// MARK: - Task File Explorer View (Tree + Inline Preview)
+func taskFileIconName(_ name: String) -> String {
+    let lower = name.lowercased()
+    if lower.hasSuffix(".md") || lower.hasSuffix(".markdown") { return "doc.richtext" }
+    if lower.hasSuffix(".json") || lower.hasSuffix(".yaml") || lower.hasSuffix(".yml") { return "curlybraces" }
+    if lower.hasSuffix(".swift") || lower.hasSuffix(".ts") || lower.hasSuffix(".py") || lower.hasSuffix(".sh") { return "chevron.left.forwardslash.chevron.right" }
+    if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".webp") { return "photo" }
+    return "doc.text"
+}
 
-struct TaskFileExplorerView: View {
+// MARK: - Reusable File Tree List (Used by both Split Standalone & Compact Stacked Modes)
+
+struct TaskFileTreeListView: View {
     let nodes: [TaskFileNode]
-    let rootURL: URL
     @Binding var selectedURL: URL?
+    let compact: Bool
     let onCopyText: (String) -> Void
+    var onRefresh: (() -> Void)? = nil
 
     @State private var searchQuery = ""
     @State private var expandedDirs: Set<String> = []
@@ -94,19 +104,31 @@ struct TaskFileExplorerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if nodes.reduce(0, { $0 + $1.fileCount }) > 5 {
-                PiTaskSearchField(L10n.t("过滤任务文件...", "Filter task files..."), text: $searchQuery)
+        VStack(alignment: .leading, spacing: 6) {
+            if !compact || nodes.reduce(0, { $0 + $1.fileCount }) > 5 {
+                HStack(spacing: 6) {
+                    PiTaskSearchField(L10n.t("过滤文件...", "Filter files..."), text: $searchQuery)
+                    if let onRefresh {
+                        Button {
+                            onRefresh()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                        .help(L10n.t("刷新文件树", "Refresh Files"))
+                    }
+                }
+                .padding(.horizontal, compact ? 0 : 8)
+                .padding(.top, compact ? 0 : 8)
             }
 
             if filteredNodes.isEmpty {
-                PiTaskEmptyState(
-                    icon: "folder",
-                    title: nodes.isEmpty ? L10n.t("任务目录暂无文件", "No Files in Task Folder") : L10n.t("无匹配文件", "No Matching Files"),
-                    accent: PiTaskModuleAccent.task.color
-                )
-                .frame(minHeight: 160)
-            } else {
+                Text(nodes.isEmpty ? L10n.t("任务目录暂无文件", "No Files in Task Folder") : L10n.t("无匹配文件", "No Matching Files"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 20)
+            } else if compact {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(filteredNodes) { node in
                         fileNodeRow(node, depth: 0)
@@ -115,10 +137,17 @@ struct TaskFileExplorerView: View {
                 .padding(8)
                 .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
-            }
-
-            if let fileURL = selectedURL, FileManager.default.fileExists(atPath: fileURL.path) {
-                taskFilePreviewCard(fileURL: fileURL)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(filteredNodes) { node in
+                            fileNodeRow(node, depth: 0)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .onAppear {
@@ -166,7 +195,7 @@ struct TaskFileExplorerView: View {
                                 .foregroundStyle(PiTaskTheme.warnColor)
                         } else {
                             Color.clear.frame(width: 10)
-                            Image(systemName: iconForFile(node.name))
+                            Image(systemName: taskFileIconName(node.name))
                                 .font(.system(size: 11))
                                 .foregroundStyle(isSelected ? PiTaskModuleAccent.task.color : .secondary)
                         }
@@ -183,7 +212,7 @@ struct TaskFileExplorerView: View {
                         }
                     }
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 4.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -213,68 +242,150 @@ struct TaskFileExplorerView: View {
             }
         )
     }
+}
 
-    private func taskFilePreviewCard(fileURL: URL) -> some View {
-        let ext = fileURL.pathExtension.lowercased()
-        let content = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
-        let rel = fileURL.path.hasPrefix(rootURL.path + "/")
-            ? String(fileURL.path.dropFirst(rootURL.path.count + 1))
-            : fileURL.lastPathComponent
+// MARK: - Reusable File Content Preview Pane
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: iconForFile(fileURL.lastPathComponent))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(PiTaskModuleAccent.task.color)
-                Text(rel)
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Button {
-                    onCopyText(fileURL.path)
-                } label: {
-                    Image(systemName: "doc.on.doc")
+struct TaskFileContentPreviewView: View {
+    let fileURL: URL?
+    let rootURL: URL
+    let standalone: Bool
+    let onCopyText: (String) -> Void
+
+    var body: some View {
+        if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+            let ext = fileURL.pathExtension.lowercased()
+            let content = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+            let rel = fileURL.path.hasPrefix(rootURL.path + "/")
+                ? String(fileURL.path.dropFirst(rootURL.path.count + 1))
+                : fileURL.lastPathComponent
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: taskFileIconName(fileURL.lastPathComponent))
+                        .font(.system(size: 12))
+                        .foregroundStyle(PiTaskModuleAccent.task.color)
+                    Text(rel)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+
+                    if !content.isEmpty {
+                        Button {
+                            onCopyText(content)
+                        } label: {
+                            Label(L10n.t("复制内容", "Copy"), systemImage: "doc.on.clipboard")
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                    }
+
+                    Button {
+                        onCopyText(fileURL.path)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .help(L10n.t("复制绝对路径", "Copy Absolute Path"))
+
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .help(L10n.t("在访达中显示", "Reveal in Finder"))
+
+                    Button {
+                        NSWorkspace.shared.open(fileURL)
+                    } label: {
+                        Image(systemName: "arrow.up.forward.app")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .help(L10n.t("外部打开", "Open Externally"))
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .help(L10n.t("复制路径", "Copy Path"))
+                .padding(.horizontal, standalone ? 16 : 12)
+                .padding(.vertical, standalone ? 10 : 8)
+                .background(standalone ? PiTaskTheme.headerBackground : Color.clear)
 
-                Button {
-                    NSWorkspace.shared.open(fileURL)
-                } label: {
-                    Image(systemName: "arrow.up.forward.app")
+                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+                if standalone {
+                    ScrollView {
+                        previewBody(ext: ext, content: content)
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    previewBody(ext: ext, content: content)
+                        .padding(12)
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .help(L10n.t("外部打开", "Open Externally"))
             }
-
-            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
-
-            if content.isEmpty {
-                Text(L10n.t("（空文件或二进制文件，可点击右上角外部打开）", "(Empty or binary file — open externally)"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 8)
-            } else if ext == "md" || ext == "markdown" {
-                StreamingMarkdownView(String(content.prefix(24_000)))
-            } else {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    Text(String(content.prefix(24_000)))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            .background(standalone ? PiTaskTheme.canvasBackground : PiTaskTheme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: standalone ? 0 : PiTaskTheme.cardCornerRadius, style: .continuous))
+            .overlay {
+                if !standalone {
+                    RoundedRectangle(cornerRadius: PiTaskTheme.cardCornerRadius, style: .continuous)
+                        .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
                 }
             }
+        } else {
+            PiTaskEmptyState(
+                icon: "doc.text.magnifyingglass",
+                title: L10n.t("从左侧选择文件预览", "Select a File to Preview"),
+                subtitle: L10n.t("支持 Markdown 渲染预览与纯文本/代码只读查阅。", "Supports rendered Markdown and plain-text/code preview."),
+                accent: PiTaskModuleAccent.task.color
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .pitaskCard(padding: 12)
     }
 
-    private func iconForFile(_ name: String) -> String {
-        let lower = name.lowercased()
-        if lower.hasSuffix(".md") || lower.hasSuffix(".markdown") { return "doc.richtext" }
-        if lower.hasSuffix(".json") || lower.hasSuffix(".yaml") || lower.hasSuffix(".yml") { return "curlybraces" }
-        if lower.hasSuffix(".swift") || lower.hasSuffix(".ts") || lower.hasSuffix(".py") || lower.hasSuffix(".sh") { return "chevron.left.forwardslash.chevron.right" }
-        if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".webp") { return "photo" }
-        return "doc.text"
+    @ViewBuilder
+    private func previewBody(ext: String, content: String) -> some View {
+        if content.isEmpty {
+            Text(L10n.t("（空文件或二进制文件，可点击右上角外部打开）", "(Empty or binary file — open externally)"))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 8)
+        } else if ext == "md" || ext == "markdown" {
+            StreamingMarkdownView(String(content.prefix(48_000)))
+        } else {
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(String(content.prefix(48_000)))
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+// MARK: - Compact Stacked Mode (For Narrow Right Quick-Sidebar)
+
+struct TaskFileExplorerView: View {
+    let nodes: [TaskFileNode]
+    let rootURL: URL
+    @Binding var selectedURL: URL?
+    let onCopyText: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TaskFileTreeListView(
+                nodes: nodes,
+                selectedURL: $selectedURL,
+                compact: true,
+                onCopyText: onCopyText
+            )
+
+            if selectedURL != nil {
+                TaskFileContentPreviewView(
+                    fileURL: selectedURL,
+                    rootURL: rootURL,
+                    standalone: false,
+                    onCopyText: onCopyText
+                )
+            }
+        }
     }
 }

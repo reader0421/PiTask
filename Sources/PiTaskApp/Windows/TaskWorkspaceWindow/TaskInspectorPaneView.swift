@@ -37,6 +37,7 @@ struct TaskInspectorPaneView: View {
     @State private var fileTreeNodes: [TaskFileNode] = []
     @State private var scannedTaskDir: String = ""
     @State private var selectedFileURL: URL?
+    @State private var showStandaloneFileTree = true
     @State private var selectedListID: Int64?
     @State private var checkpointVisibleLimit = 20
 
@@ -60,14 +61,30 @@ struct TaskInspectorPaneView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     taskDetailHeader(brief)
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        PiTaskSegmentedBar(
-                            selection: $tab,
-                            items: InspectorTab.allCases.map { item in
-                                PiTaskSegmentedItem(item, title: item.label, badge: tabBadge(item, brief: brief))
-                            },
-                            compact: true
-                        )
+                    HStack(spacing: 8) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            PiTaskSegmentedBar(
+                                selection: $tab,
+                                items: InspectorTab.allCases.map { item in
+                                    PiTaskSegmentedItem(item, title: item.label, badge: tabBadge(item, brief: brief))
+                                },
+                                compact: true
+                            )
+                        }
+
+                        if isStandaloneWindow && tab == .files {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    showStandaloneFileTree.toggle()
+                                }
+                            } label: {
+                                Label(
+                                    showStandaloneFileTree ? L10n.t("隐藏文件树", "Hide Tree") : L10n.t("显示文件树", "Show Tree"),
+                                    systemImage: "sidebar.left"
+                                )
+                            }
+                            .buttonStyle(PiTaskGhostButtonStyle())
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -79,28 +96,32 @@ struct TaskInspectorPaneView: View {
                     .fill(PiTaskTheme.subtleBorder)
                     .frame(height: 1)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        switch tab {
-                        case .overview:
-                            overviewTab(brief)
-                        case .files:
-                            filesTab(brief)
-                        case .milestones:
-                            milestonesTab(brief)
-                        case .checkpoints:
-                            checkpointsTab(brief)
-                        case .inbox:
-                            inboxTab(brief)
-                        case .todos:
-                            todosTab(brief)
-                        case .lists:
-                            listsAndSecretsTab(brief)
+                if isStandaloneWindow && tab == .files {
+                    standaloneFilesSplitTab(brief)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            switch tab {
+                            case .overview:
+                                overviewTab(brief)
+                            case .files:
+                                filesTab(brief)
+                            case .milestones:
+                                milestonesTab(brief)
+                            case .checkpoints:
+                                checkpointsTab(brief)
+                            case .inbox:
+                                inboxTab(brief)
+                            case .todos:
+                                todosTab(brief)
+                            case .lists:
+                                listsAndSecretsTab(brief)
+                            }
                         }
+                        .padding(14)
                     }
-                    .padding(14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .onAppear {
                 syncFileTreeIfNeeded(taskDir: brief.taskDir)
@@ -526,7 +547,39 @@ struct TaskInspectorPaneView: View {
         .pitaskCard(padding: 12, highlighted: true, accent: PiTaskTheme.warnColor)
     }
 
-    // MARK: - Files Tab
+    // MARK: - Files Tab (Split in Standalone Window, Stacked in Quick Sidebar)
+
+    @ViewBuilder
+    private func standaloneFilesSplitTab(_ brief: TaskBrief) -> some View {
+        let rootURL = URL(fileURLWithPath: brief.taskDir, isDirectory: true)
+        if showStandaloneFileTree {
+            PiTaskSplitLayout(sidebarWidth: 240, minSidebarWidth: 180, maxSidebarWidth: 360) {
+                TaskFileTreeListView(
+                    nodes: fileTreeNodes,
+                    selectedURL: $selectedFileURL,
+                    compact: false,
+                    onCopyText: { appState.copyToClipboard($0) },
+                    onRefresh: { rescanFileTree(taskDir: brief.taskDir) }
+                )
+            } detail: {
+                TaskFileContentPreviewView(
+                    fileURL: selectedFileURL,
+                    rootURL: rootURL,
+                    standalone: true,
+                    onCopyText: { appState.copyToClipboard($0) }
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            TaskFileContentPreviewView(
+                fileURL: selectedFileURL,
+                rootURL: rootURL,
+                standalone: true,
+                onCopyText: { appState.copyToClipboard($0) }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
 
     @ViewBuilder
     private func filesTab(_ brief: TaskBrief) -> some View {
