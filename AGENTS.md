@@ -89,3 +89,4 @@
 - `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchCore/TaskDomain`
 - `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchCore/GitDomain`
 - `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchCore/SchedulerEngine`
+- `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchCore/UtilitiesDomain/EphemeralConfigStore.swift`（及 `Sources/WorkbenchCLI/Commands/SecretCommands.swift`、`Sources/WorkbenchApp/Modules/UtilitiesModule/EphemeralConfigView.swift` —— 临时环境变量与配置注入槽的直接成熟实现参考）

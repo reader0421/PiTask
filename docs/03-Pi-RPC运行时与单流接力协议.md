@@ -154,9 +154,36 @@
      - *“临时文件、排查脚本与草稿一律保存在当前工作目录（Task 目录），严禁污染业务代码仓库；”*
      - *“每完成关键节点请调用 `pitask_milestone` / `pitask_checkpoint` 固化进度；需要并行或独立深挖复杂支线时优先使用 `pitask_subtask_spawn`。”*
 2. **注册原生强类型工具（`pi.registerTool`）**：
-   - `pitask_brief`: 重新读取最新任务、里程碑与未读收件箱快照；
+   - `pitask_brief`: 重新读取最新任务、里程碑、未读收件箱与可用临时环境变量槽快照；
    - `pitask_milestone`: 新增或更新里程碑状态（`pending` / `active` / `blocked` / `done`）；
    - `pitask_checkpoint`: 记录进度心跳（`summary`, `level`, `pct`）；
    - `pitask_inbox_send` / `pitask_inbox_ack`: 向父任务（或指定关联任务）发送结构化汇报/阻塞求助，或确认已处理的收件箱消息；
    - `pitask_subtask_spawn`: 创建子任务并按全局策略申请/自动启动子任务流；
-   - `pitask_list`: 创建强类型清单、新增/修改清单行记录、按分组统计清单数据。
+   - `pitask_list`: 创建强类型清单、新增/修改清单行记录、按分组统计清单数据；
+   - `pitask_secret_request` / `pitask_secret_exec`: **深度集成的零泄露临时环境变量申请与受控执行工具**（详见下节）。
+
+---
+
+## 8. 临时环境变量小工具与 `Pi RPC` 的四大深度集成机制
+
+相比传统 CLI 工具只能“创建配置槽 -> 中断对话 -> 等人填完再手动回聊天框喊一句继续”，PiTask 利用对 `Pi RPC` 和原生 UI 的双端掌控，实现**零泄露、不断流、全自动脱敏**的闭环：
+
+### 8.1 原轮挂起与内联原生表单（In-Turn Suspend & Inline Secure Card）
+1. 当 `pi` 执行任务需要临时 Token、数据库测试串、Cookie 或临时配置文件时，直接调用 `pitask_secret_request(id, title, scope, fields[], ttl, purge_on_task_done, wait_for_fill: true)`。
+2. **绝不通过 `extension_ui_response` 传递机密明文**（因为标准 `extension_ui_response` 会把用户填写的字符串发进 `pi` 的 `stdin` 并永久写入 `.jsonl` 会话文件与云端模型上下文！）：
+   - `pitask_secret_request` 在本地创建 `0600` 临时槽后，通过 `pitask.sock` 通知 `PiTask.app`（并在本地阻塞等待该槽状态变为 `ready` 或用户点击取消）；
+   - `PiTask.app` **直接在当前任务对话流底部内联弹出原生 SwiftUI 安全填写卡片**（`SecureField` 掩码输入、支持一键粘贴整段 `.env` 自动拆解填充、TTL 选择器；同时也可在独立的「临时环境变量窗口」中集中查看/修改）；
+   - 用户填好点击 **「保存并继续执行」**：明文直接由 Swift 原生写入 `ephemeral-configs/<slot-id>.json`（`0600`），随后唤醒挂起中的 `pitask_secret_request` 工具调用；
+   - 工具仅向大模型返回脱敏摘要：`{"id": "stripe-test", "status": "ready", "filled_keys": ["STRIPE_SECRET_KEY"]}`，**`pi` 在同一轮对话内无缝往下执行后续验证脚本，全程无需人工二次发消息唤醒，且大模型与 `.jsonl` 日志零明文接触！**
+
+### 8.2 `pitask_secret_exec` 受控注入与「输出流反向自动脱敏」
+当 `pi` 调用 `pitask_secret_exec(slot_id, command, args, cwd, env_file_var?, file_var?)`（底层对应 `pitask secret exec`）时：
+1. 原生进程直接从 `0600` 槽中读取键值注入目标子进程 `environment`（或生成单次命令生命周期的 `0600` 临时文件并在进程退出 `defer` 块中立即擦除）；
+2. **输出流反向脱敏护栏（Output Auto-Redaction）**：在将子进程的 `stdout` / `stderr` 返回给 `pi` 工具结果之前，`SecretDomain` 在本机内存中自动扫描所有 `sensitive == true` 字段的非空明文值（及其常见 URL-encoded / Base64 变体），一旦子进程报错堆栈或调试日志意外打印了密钥，**原地替换为 `[REDACTED:<KEY>]` 后再回传给 `pi`**，从根源上杜绝“脚本报错把密钥打进大模型上下文”的事故！
+
+### 8.3 任务与项目级生命周期联动（Task / Project Scoped Lifecycle）
+- **`task` 作用域 + 完结即焚（`purge_on_task_done = true`）**：当任务状态切为 `done` 或 `archived` 时，`TaskDomain` 自动触发关联 `task` 级临时槽的物理删除，无需苦等 24h TTL。
+- **`project` 作用域 + 父子任务免重填共享**：父任务申请 `scope: "project"` 的临时环境槽并由人工填妥后，父任务自动派生出的所有子任务在 `TaskBrief` 中都能看到该槽已 `ready`，可直接调用 `pitask_secret_exec` 共享测试环境，无需重复打扰用户填表。
+
+### 8.4 与 0-Token 定时调度（`Scheduler`）无缝结合
+- `jobs` 定时巡检任务可选绑定一个 `project` 或 `global` 级的临时配置槽 ID（若槽位在有效期内则自动注入环境变量运行巡检脚本；若槽位已过期则跳过并向目标 Task 的 `Inbox` 投递一条 `warn` 续期提醒）。
