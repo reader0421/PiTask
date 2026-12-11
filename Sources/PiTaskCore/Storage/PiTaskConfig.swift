@@ -11,17 +11,37 @@ public enum WakePolicy: String, Codable, Sendable, CaseIterable {
     case always
 }
 
+public enum OpenerMode: String, Codable, Sendable, CaseIterable {
+    case gui
+    case terminal
+}
+
 public struct OpenerDefinition: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
+    public var mode: OpenerMode
     public var command: String
     public var args: [String]
 
-    public init(id: String, name: String, command: String, args: [String]) {
+    public init(id: String, name: String, mode: OpenerMode = .gui, command: String, args: [String]) {
         self.id = id
         self.name = name
+        self.mode = mode
         self.command = command
         self.args = args
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, mode, command, args
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        mode = (try? c.decode(OpenerMode.self, forKey: .mode)) ?? .gui
+        command = try c.decode(String.self, forKey: .command)
+        args = (try? c.decode([String].self, forKey: .args)) ?? ["{{path}}"]
     }
 }
 
@@ -35,6 +55,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var defaultWakePolicy: WakePolicy
     public var wakeDebounceMs: Int
     public var maxAutoWakesPerHour: Int
+    public var defaultOpenerId: String
     public var openers: [OpenerDefinition]
 
     enum CodingKeys: String, CodingKey {
@@ -44,6 +65,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case defaultWakePolicy = "default_wake_policy"
         case wakeDebounceMs = "wake_debounce_ms"
         case maxAutoWakesPerHour = "max_auto_wakes_per_hour"
+        case defaultOpenerId = "default_opener_id"
         case openers
     }
 
@@ -54,6 +76,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         defaultWakePolicy: WakePolicy = .onAttention,
         wakeDebounceMs: Int = 3000,
         maxAutoWakesPerHour: Int = 20,
+        defaultOpenerId: String = "zed",
         openers: [OpenerDefinition] = PiTaskConfig.defaultOpeners
     ) {
         self.schemaVersion = schemaVersion
@@ -62,12 +85,26 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.defaultWakePolicy = defaultWakePolicy
         self.wakeDebounceMs = wakeDebounceMs
         self.maxAutoWakesPerHour = maxAutoWakesPerHour
+        self.defaultOpenerId = defaultOpenerId
         self.openers = openers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = (try? c.decode(Int.self, forKey: .schemaVersion)) ?? Self.currentSchemaVersion
+        piBinaryPath = (try? c.decode(String.self, forKey: .piBinaryPath)) ?? "pi"
+        subtaskDispatchMode = (try? c.decode(SubtaskDispatchMode.self, forKey: .subtaskDispatchMode)) ?? .confirm
+        defaultWakePolicy = (try? c.decode(WakePolicy.self, forKey: .defaultWakePolicy)) ?? .onAttention
+        wakeDebounceMs = (try? c.decode(Int.self, forKey: .wakeDebounceMs)) ?? 3000
+        maxAutoWakesPerHour = (try? c.decode(Int.self, forKey: .maxAutoWakesPerHour)) ?? 20
+        defaultOpenerId = (try? c.decode(String.self, forKey: .defaultOpenerId)) ?? "zed"
+        openers = (try? c.decode([OpenerDefinition].self, forKey: .openers)) ?? Self.defaultOpeners
     }
 
     public static let defaultOpeners: [OpenerDefinition] = [
         OpenerDefinition(id: "zed", name: "Zed", command: "zed", args: ["{{path}}"]),
         OpenerDefinition(id: "vscode", name: "VS Code", command: "code", args: ["{{path}}"]),
+        OpenerDefinition(id: "cursor", name: "Cursor", command: "cursor", args: ["{{path}}"]),
         OpenerDefinition(id: "finder", name: "Finder", command: "open", args: ["{{path}}"]),
     ]
 

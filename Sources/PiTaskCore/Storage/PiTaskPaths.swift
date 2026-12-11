@@ -175,4 +175,9 @@ public struct PiTaskPaths: Sendable, Equatable {
     public func resolveRelativeDataPath(_ relativePath: String) -> URL {
         dataDir.appendingPathComponent(relativePath, isDirectory: true).standardizedFileURL
     }
+
+    public static func normalizePath(_ raw: String) -> URL {
+        let expanded = (raw.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded).standardizedFileURL
+    }
 }

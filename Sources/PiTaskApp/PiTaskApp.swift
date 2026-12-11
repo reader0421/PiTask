@@ -13,11 +13,21 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)
 
-        WindowGroup(L10n.t("代码检视", "Code Workspace"), id: "code-workspace") {
-            CodeWorkspaceWindowView(appState: appState)
+        WindowGroup(L10n.t("代码", "Code"), id: "code-workspace") {
+            CodeWorkspaceWindowView()
+                .environment(appState)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 820)
+
+        WindowGroup(L10n.t("代码", "Code"), id: "code-repo", for: String.self) { $repoID in
+            if let repoID {
+                CodeRepositoryWindowView(repositoryID: repoID)
+                    .environment(appState)
+            }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1120, height: 780)
 
         Window(L10n.t("临时环境变量", "Ephemeral Secrets"), id: "ephemeral-secrets") {
             EphemeralSecretWindowView(appState: appState)

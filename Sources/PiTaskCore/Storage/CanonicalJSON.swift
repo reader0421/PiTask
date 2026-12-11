@@ -87,4 +87,30 @@ public enum ISO8601Clock {
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.date(from: value)
     }
+
+    public static func formatLocal(_ value: String, includeSeconds: Bool = true) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard let date = parse(trimmed) else {
+            return trimmed.replacingOccurrences(of: "T", with: " ").replacingOccurrences(of: "Z", with: "")
+        }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .current
+        df.dateFormat = includeSeconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm"
+        return df.string(from: date)
+    }
+
+    public static func formatLocalShort(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard let date = parse(trimmed) else {
+            return trimmed.replacingOccurrences(of: "T", with: " ").replacingOccurrences(of: "Z", with: "")
+        }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .current
+        df.dateFormat = "MM-dd HH:mm"
+        return df.string(from: date)
+    }
 }

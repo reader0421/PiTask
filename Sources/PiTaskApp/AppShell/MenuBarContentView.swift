@@ -46,7 +46,7 @@ struct MenuBarContentView: View {
                 openWindow(id: "code-workspace")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label(L10n.t("打开综合代码检视窗", "Open Code Workspace"), systemImage: "chevron.left.forwardslash.chevron.right")
+                Label(L10n.t("打开代码", "Open Code"), systemImage: "chevron.left.forwardslash.chevron.right")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)

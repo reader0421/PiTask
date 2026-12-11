@@ -39,7 +39,7 @@ struct TaskWorkspaceWindowView: View {
                     Button {
                         openWindow(id: "code-workspace")
                     } label: {
-                        Label(L10n.t("代码检视", "Code"), systemImage: "chevron.left.forwardslash.chevron.right")
+                        Label(L10n.t("代码", "Code"), systemImage: "chevron.left.forwardslash.chevron.right")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
 

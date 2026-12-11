@@ -472,6 +472,21 @@ public extension View {
     ) -> some View {
         modifier(PiTaskSidebarRowModifier(isSelected: isSelected, accent: accent))
     }
+
+    func pitaskPickerChrome(compact: Bool = false) -> some View {
+        self
+            .labelsHidden()
+            .padding(.horizontal, compact ? 6 : 8)
+            .padding(.vertical, compact ? 3 : 4)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(PiTaskTheme.inputBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(PiTaskTheme.strongBorder, lineWidth: 1)
+            )
+    }
 }
 
 // MARK: - Ghost & Primary Toolbar Button Styles
@@ -539,5 +554,231 @@ public struct PiTaskProgressBar: View {
             }
         }
         .frame(height: height)
+    }
+}
+
+public struct PiTaskSearchField: View {
+    private let placeholder: String
+    @Binding private var text: String
+
+    public init(_ placeholder: String, text: Binding<String>) {
+        self.placeholder = placeholder
+        self._text = text
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(PiTaskTheme.inputBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+        )
+    }
+}
+
+public struct PiTaskChipButton: View {
+    private let title: String
+    private let isSelected: Bool
+    private let accent: Color
+    private let action: () -> Void
+
+    public init(
+        _ title: String,
+        isSelected: Bool,
+        accent: Color = PiTaskTheme.accent,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.isSelected = isSelected
+        self.accent = accent
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? accent : .secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isSelected ? accent.opacity(0.16) : PiTaskTheme.inputBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(isSelected ? accent.opacity(0.45) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+public struct PiTaskTextField: View {
+    private let placeholder: String
+    @Binding private var text: String
+    private let monospaced: Bool
+
+    public init(_ placeholder: String, text: Binding<String>, monospaced: Bool = false) {
+        self.placeholder = placeholder
+        self._text = text
+        self.monospaced = monospaced
+    }
+
+    public var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 13))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(PiTaskTheme.inputBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(PiTaskTheme.strongBorder, lineWidth: 1)
+            )
+    }
+}
+
+public struct PiTaskSelectOption<Value: Hashable>: Identifiable {
+    public let id: Value
+    public let title: String
+    public let subtitle: String?
+
+    public init(_ value: Value, title: String, subtitle: String? = nil) {
+        self.id = value
+        self.title = title
+        self.subtitle = subtitle
+    }
+}
+
+public struct PiTaskSelect<Value: Hashable>: View {
+    @Binding private var selection: Value
+    private let options: [PiTaskSelectOption<Value>]
+    private let placeholder: String
+    private let icon: String?
+    private let compact: Bool
+    @State private var isHovered = false
+
+    public init(
+        selection: Binding<Value>,
+        options: [PiTaskSelectOption<Value>],
+        placeholder: String = "请选择",
+        icon: String? = nil,
+        compact: Bool = false
+    ) {
+        self._selection = selection
+        self.options = options
+        self.placeholder = placeholder
+        self.icon = icon
+        self.compact = compact
+    }
+
+    private var selectedTitle: String {
+        options.first(where: { $0.id == selection })?.title ?? placeholder
+    }
+
+    public var body: some View {
+        Menu {
+            ForEach(options) { option in
+                Button {
+                    selection = option.id
+                } label: {
+                    if option.id == selection {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if let icon, !icon.isEmpty {
+                    Image(systemName: icon)
+                        .font(.system(size: compact ? 11 : 12))
+                        .foregroundStyle(.secondary)
+                }
+                Text(selectedTitle)
+                    .font(.system(size: compact ? 12 : 12.5, weight: .medium))
+                    .foregroundStyle(options.contains(where: { $0.id == selection }) ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, compact ? 5 : 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHovered ? PiTaskTheme.surfaceElevated : PiTaskTheme.inputBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isHovered ? PiTaskTheme.accent.opacity(0.45) : PiTaskTheme.strongBorder, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .onHover { isHovered = $0 }
+    }
+}
+
+public struct PiTaskFormField<Content: View>: View {
+    private let label: String
+    private let hint: String?
+    private let content: Content
+
+    public init(_ label: String, hint: String? = nil, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.hint = hint
+        self.content = content()
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                if let hint, !hint.isEmpty {
+                    Text(hint)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
