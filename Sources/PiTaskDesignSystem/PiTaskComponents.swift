@@ -317,9 +317,8 @@ public struct PiTaskSegmentedBar<Value: Hashable>: View {
                         }
                     }
                     .foregroundStyle(isSelected ? .primary : .secondary)
-                    .padding(.horizontal, compact ? 8 : 11)
+                    .padding(.horizontal, compact ? 9 : 11)
                     .padding(.vertical, compact ? 4 : 5)
-                    .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(isSelected ? PiTaskTheme.surfaceElevated : Color.clear)
