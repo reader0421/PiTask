@@ -18,24 +18,19 @@ struct TaskStreamCenterView: View {
 
             VStack(spacing: 0) {
                 streamControlBar(taskId: taskId, brief: brief, status: status)
-                Divider()
+                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             if timeline.isEmpty && liveText.isEmpty && liveThinking.isEmpty {
-                                VStack(spacing: 8) {
-                                    Image(systemName: "bubble.left.and.text.bubble.right")
-                                        .font(.largeTitle)
-                                        .foregroundStyle(.tertiary)
-                                    Text(L10n.t("单任务单连续流", "One Task, One Stream"))
-                                        .font(.headline)
-                                    Text(L10n.t("在下方输入指令，将在该任务独立目录内启动 `pi --mode rpc`。", "Send a prompt below to launch `pi --mode rpc` isolated in this task's directory."))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 48)
+                                PiTaskEmptyState(
+                                    icon: "bubble.left.and.text.bubble.right",
+                                    title: L10n.t("单任务单连续流", "One Task, One Stream"),
+                                    subtitle: L10n.t("在下方输入指令，将在该任务独立目录内启动 `pi --mode rpc`，过程数据与代码库物理隔离。", "Send a prompt below to launch `pi --mode rpc` isolated in this task's directory."),
+                                    accent: PiTaskModuleAccent.task.color
+                                )
+                                .padding(.top, 40)
                             }
 
                             ForEach(timeline) { entry in
@@ -47,9 +42,7 @@ struct TaskStreamCenterView: View {
                             }
                             if !liveText.isEmpty {
                                 StreamingMarkdownView(liveText)
-                                    .padding(12)
-                                    .background(Color.primary.opacity(0.03))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .pitaskCard(padding: 12, highlighted: true, accent: PiTaskTheme.accent)
                             }
 
                             // Inline blocking extension_ui cards (e.g., subtask confirm)
@@ -84,16 +77,16 @@ struct TaskStreamCenterView: View {
                     }
                 }
 
-                Divider()
+                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
                 composerBar(taskId: taskId, status: status)
             }
         } else {
-            ContentUnavailableView(
-                L10n.t("选择或新建任务", "Select or Create a Task"),
-                systemImage: "sidebar.left",
-                description: Text(L10n.t("每个任务拥有唯一一条连续对话流与结构化任务记忆。", "Each task maintains a single continuous Pi stream with structured memory."))
+            PiTaskEmptyState(
+                icon: "sidebar.left",
+                title: L10n.t("选择或新建任务", "Select or Create a Task"),
+                subtitle: L10n.t("每个任务拥有唯一一条连续对话流与结构化任务记忆。", "Each task maintains a single continuous Pi stream with structured memory."),
+                accent: PiTaskModuleAccent.task.color
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -102,41 +95,28 @@ struct TaskStreamCenterView: View {
         HStack(spacing: 10) {
             StreamStatusDot(status: status)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(brief.task.title)
-                    .font(.headline)
+                    .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     Text(brief.task.id)
-                        .font(.caption.monospaced())
+                        .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
                     if let project = brief.project {
-                        Text(project.name)
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Color.accentColor.opacity(0.14))
-                            .clipShape(Capsule())
+                        PiTaskStatusBadge(project.name, tone: .tinted(PiTaskModuleAccent.project.color))
                     }
-                    Text(L10n.t("第 \(brief.activeSegmentIndex) 段", "Seg #\(brief.activeSegmentIndex)"))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                    PiTaskStatusBadge(L10n.t("第 \(brief.activeSegmentIndex) 段", "Seg #\(brief.activeSegmentIndex)"), tone: .neutral)
                 }
             }
 
             Spacer()
 
             if let usage = appState.usageByTask[taskId], usage.totalTokens > 0 {
-                Text("\(usage.totalTokens) tok")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.primary.opacity(0.05))
-                    .clipShape(Capsule())
+                PiTaskStatusBadge("\(usage.totalTokens) tok", tone: .info)
             }
 
-            Picker("Thinking", selection: Binding(
+            Picker(L10n.t("思考深度", "Thinking"), selection: Binding(
                 get: { appState.selectedThinkingLevel },
                 set: { appState.setThinkingLevel($0, for: taskId) }
             )) {
@@ -144,21 +124,21 @@ struct TaskStreamCenterView: View {
                     Text(level.rawValue).tag(level)
                 }
             }
-            .frame(width: 96)
+            .frame(width: 92)
             .labelsHidden()
 
             Button {
                 appState.triggerStructuredRelay(taskId: taskId)
             } label: {
                 Label(L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
-                    .font(.caption.weight(.medium))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(PiTaskGhostButtonStyle())
             .disabled(status != .idle && status != .stopped)
             .help(L10n.t("先将任务状态落盘至 SQLite，再开启新段注入最新 TaskBrief", "Flush structured state to SQLite and rotate to a fresh Pi context segment"))
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .background(PiTaskTheme.headerBackground)
     }
 
     @ViewBuilder
@@ -166,10 +146,10 @@ struct TaskStreamCenterView: View {
         switch entry {
         case let .message(_, _, role, text, thinking, _):
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(role == "user" ? L10n.t("我", "You") : "Pi")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(role == "user" ? .blue : .secondary)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(role == "user" ? PiTaskTheme.accent : .secondary)
                     Spacer()
                 }
                 if !thinking.isEmpty {
@@ -179,9 +159,11 @@ struct TaskStreamCenterView: View {
                     StreamingMarkdownView(text)
                 }
             }
-            .padding(12)
-            .background(role == "user" ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.03))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .pitaskCard(
+                padding: 12,
+                highlighted: role == "user",
+                accent: PiTaskTheme.accent
+            )
 
         case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError):
             if isPiTaskTool {
@@ -199,22 +181,23 @@ struct TaskStreamCenterView: View {
     private func composerBar(taskId: String, status: TaskStreamStatus) -> some View {
         VStack(spacing: 8) {
             TextEditor(text: $composerText)
-                .font(.body)
-                .frame(minHeight: 54, maxHeight: 120)
+                .font(.system(size: 13))
+                .frame(minHeight: 56, maxHeight: 124)
                 .scrollContentBackground(.hidden)
-                .padding(8)
-                .background(Color(nsColor: .textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.15)))
+                .padding(10)
+                .background(PiTaskTheme.inputBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
 
-            HStack {
+            HStack(spacing: 8) {
                 if status == .running {
-                    Button(role: .destructive) {
+                    Button {
                         appState.abortStream(taskId: taskId)
                     } label: {
                         Label(L10n.t("中止", "Abort"), systemImage: "stop.fill")
+                            .foregroundStyle(PiTaskTheme.errorColor)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PiTaskGhostButtonStyle())
 
                     Spacer()
 
@@ -223,7 +206,7 @@ struct TaskStreamCenterView: View {
                         composerText = ""
                         appState.sendFollowUp(taskId: taskId, message: msg)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PiTaskGhostButtonStyle())
                     .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     Button(L10n.t("实时纠偏", "Steer Now")) {
@@ -231,11 +214,13 @@ struct TaskStreamCenterView: View {
                         composerText = ""
                         appState.sendSteer(taskId: taskId, message: msg)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PiTaskPrimaryButtonStyle())
                     .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else {
-                    Text(status == .relaying ? L10n.t("正在结构化接力…", "Relaying segment…") : L10n.t("运行于独立任务目录（与代码库物理隔离）", "Isolated in Task Dir"))
-                        .font(.caption)
+                    Text(status == .relaying
+                         ? L10n.t("正在结构化接力…", "Relaying segment…")
+                         : L10n.t("运行于独立任务目录（与代码库物理隔离）· ⌘↵ 发送", "Isolated in Task Dir · ⌘↵ Send"))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
@@ -245,12 +230,13 @@ struct TaskStreamCenterView: View {
                     } label: {
                         Label(L10n.t("发送", "Send"), systemImage: "paperplane.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PiTaskPrimaryButtonStyle())
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || status == .relaying)
                 }
             }
         }
         .padding(12)
+        .background(PiTaskTheme.headerBackground)
     }
 }

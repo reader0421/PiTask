@@ -124,22 +124,22 @@ private struct CodeFenceBlockView: View {
                 .buttonStyle(.borderless)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.05))
+            .padding(.vertical, 6)
+            .background(PiTaskTheme.surfaceElevated.opacity(0.65))
 
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.75))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(PiTaskTheme.inputBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
         )
     }
 }

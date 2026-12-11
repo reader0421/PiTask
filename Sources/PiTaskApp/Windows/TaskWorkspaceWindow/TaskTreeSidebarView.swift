@@ -24,45 +24,49 @@ struct TaskTreeSidebarView: View {
                 .labelsHidden()
                 .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
 
-                Picker(L10n.t("状态", "Status"), selection: $appState.statusFilter) {
-                    Text(L10n.t("进行中", "Active")).tag(TaskStatusFilter.activeAndTodo)
-                    Text(L10n.t("已完成", "Done")).tag(TaskStatusFilter.done)
-                    Text(L10n.t("已归档", "Archived")).tag(TaskStatusFilter.archived)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                PiTaskSegmentedBar(
+                    selection: $appState.statusFilter,
+                    items: [
+                        PiTaskSegmentedItem(.activeAndTodo, title: L10n.t("进行中", "Active")),
+                        PiTaskSegmentedItem(.done, title: L10n.t("已完成", "Done")),
+                        PiTaskSegmentedItem(.archived, title: L10n.t("已归档", "Archived")),
+                    ],
+                    compact: true
+                )
                 .onChange(of: appState.statusFilter) { _, _ in appState.reloadAll() }
             }
             .padding(10)
 
-            Divider()
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
             if appState.taskTree.isEmpty {
-                ContentUnavailableView(
-                    L10n.t("暂无任务", "No Tasks"),
-                    systemImage: "checklist",
-                    description: Text(L10n.t("点击下方「新建任务」开始一条结构化 Pi 任务流。", "Create a task to start a structured Pi stream."))
+                PiTaskEmptyState(
+                    icon: "checklist",
+                    title: L10n.t("暂无任务", "No Tasks"),
+                    subtitle: L10n.t("点击下方「新建任务」开启一条结构化 Pi 任务流。", "Click New Task below to start a structured Pi stream."),
+                    accent: PiTaskModuleAccent.task.color
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(selection: $appState.selectedTaskId) {
-                    ForEach(appState.taskTree) { node in
-                        TaskTreeRowView(
-                            node: node,
-                            depth: 0,
-                            appState: appState,
-                            onAddSubtask: { parentId in
-                                newTaskParentId = parentId
-                                showNewTaskSheet = true
-                            }
-                        )
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(appState.taskTree) { node in
+                            TaskTreeRowView(
+                                node: node,
+                                depth: 0,
+                                appState: appState,
+                                onAddSubtask: { parentId in
+                                    newTaskParentId = parentId
+                                    showNewTaskSheet = true
+                                }
+                            )
+                        }
                     }
+                    .padding(8)
                 }
-                .listStyle(.sidebar)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Divider()
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
             HStack {
                 Button {
@@ -70,12 +74,12 @@ struct TaskTreeSidebarView: View {
                     showNewTaskSheet = true
                 } label: {
                     Label(L10n.t("新建任务", "New Task"), systemImage: "plus")
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderless)
-                Spacer()
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(10)
+            .background(PiTaskTheme.headerBackground)
         }
         .sheet(isPresented: $showNewTaskSheet) {
             CreateTaskSheetView(
@@ -94,40 +98,41 @@ private struct TaskTreeRowView: View {
     let onAddSubtask: (String) -> Void
 
     var body: some View {
-        Group {
-            HStack(spacing: 6) {
-                StreamStatusDot(status: appState.streamStatusByTask[node.task.id] ?? .stopped)
+        let isSelected = appState.selectedTaskId == node.task.id
+        VStack(spacing: 2) {
+            Button {
+                appState.selectedTaskId = node.task.id
+            } label: {
+                HStack(spacing: 7) {
+                    StreamStatusDot(status: appState.streamStatusByTask[node.task.id] ?? .stopped)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(node.task.title)
-                        .font(.subheadline.weight(depth == 0 ? .medium : .regular))
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(node.task.id)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                        if node.milestonesTotal > 0 {
-                            Text("\(node.milestonesDone)/\(node.milestonesTotal)")
-                                .font(.caption2.monospaced())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(node.task.title)
+                            .font(.system(size: 12.5, weight: depth == 0 ? .semibold : .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(node.task.id)
+                                .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
+                            if node.milestonesTotal > 0 {
+                                Text("\(node.milestonesDone)/\(node.milestonesTotal)")
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : .secondary)
+                            }
                         }
                     }
-                }
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-                if node.unreadInboxCount > 0 {
-                    Text("\(node.unreadInboxCount)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.2))
-                        .foregroundStyle(.orange)
-                        .clipShape(Capsule())
+                    if node.unreadInboxCount > 0 {
+                        PiTaskStatusBadge("\(node.unreadInboxCount)", tone: .warn)
+                    }
                 }
+                .padding(.leading, CGFloat(depth) * 14)
+                .pitaskSidebarRow(isSelected: isSelected, accent: PiTaskModuleAccent.task.color)
             }
-            .padding(.leading, CGFloat(depth) * 14)
-            .tag(node.task.id)
+            .buttonStyle(.plain)
             .contextMenu {
                 Button(L10n.t("新建子任务…", "Add Subtask…")) {
                     onAddSubtask(node.task.id)
@@ -161,8 +166,11 @@ private struct CreateTaskSheetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(parentId == nil ? L10n.t("新建任务", "New Task") : L10n.t("在 \(parentId!) 下新建子任务", "New Subtask under \(parentId!)"))
-                .font(.headline)
+            HStack(spacing: 8) {
+                PiTaskModuleIconBadge(.task, size: 24)
+                Text(parentId == nil ? L10n.t("新建任务", "New Task") : L10n.t("在 \(parentId!) 下新建子任务", "New Subtask under \(parentId!)"))
+                    .font(.system(size: 15, weight: .semibold))
+            }
 
             TextField(L10n.t("任务标题", "Task title"), text: $title)
                 .textFieldStyle(.roundedBorder)
@@ -176,25 +184,30 @@ private struct CreateTaskSheetView: View {
                 }
             }
 
-            Text(L10n.t("任务目标（写入任务 README.md）", "Goal (saved to Task README.md)"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            PiTaskSectionLabel(L10n.t("任务目标（写入任务 README.md）", "Goal (saved to Task README.md)"))
             TextEditor(text: $goal)
-                .frame(height: 80)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
+                .font(.system(size: 12.5))
+                .frame(height: 88)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(PiTaskTheme.inputBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
 
             HStack {
                 Button(L10n.t("取消", "Cancel")) { isPresented = false }
+                    .buttonStyle(PiTaskGhostButtonStyle())
                 Spacer()
                 Button(L10n.t("创建", "Create")) {
                     appState.createTask(title: title, parentId: parentId, projectId: selectedProjectId, goal: goal)
                     isPresented = false
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 440)
+        .background(PiTaskTheme.canvasBackground)
     }
 }

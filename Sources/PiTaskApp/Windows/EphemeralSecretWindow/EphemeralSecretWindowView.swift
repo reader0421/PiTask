@@ -9,68 +9,88 @@ struct EphemeralSecretWindowView: View {
     @State private var showNewSlotSheet = false
 
     var body: some View {
-        NavigationSplitView {
-            List(appState.allSecretSlots, selection: $selectedSlotId) { slot in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(slot.title)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                        Spacer()
-                        Text(slot.status.rawValue)
-                            .font(.caption2.bold())
-                            .foregroundStyle(slot.status == .ready ? .green : .orange)
+        VStack(spacing: 0) {
+            PiTaskWindowHeader(
+                title: L10n.t("临时环境变量", "Ephemeral Secrets"),
+                subtitle: L10n.t("本机 0600 零泄露注入槽 · 到期或任务完结自动焚毁", "0600 Local Zero-Leak Slots · Auto-Purged on TTL / Task Done"),
+                module: .secret
+            ) {
+                HStack(spacing: 6) {
+                    Button {
+                        showNewSlotSheet = true
+                    } label: {
+                        Label(L10n.t("新建槽位", "New Slot"), systemImage: "plus")
                     }
-                    HStack(spacing: 6) {
-                        Text(slot.id).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        Text(slot.scope.rawValue)
-                            .font(.caption2)
-                            .padding(.horizontal, 4)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(Capsule())
-                        Spacer()
-                        Text("\(slot.remainingSeconds() / 60)m")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                    .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.secret.color))
+
+                    Button {
+                        appState.burnAllSecretSlots()
+                        selectedSlotId = nil
+                    } label: {
+                        Label(L10n.t("全部焚毁", "Burn All"), systemImage: "flame.fill")
+                            .foregroundStyle(PiTaskTheme.errorColor)
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .disabled(appState.allSecretSlots.isEmpty)
+                }
+            }
+
+            PiTaskSplitLayout(sidebarWidth: 255, minSidebarWidth: 210, maxSidebarWidth: 340) {
+                if appState.allSecretSlots.isEmpty {
+                    PiTaskEmptyState(
+                        icon: "lock.shield",
+                        title: L10n.t("暂无生效的临时环境变量槽", "No Active Secret Slots"),
+                        subtitle: L10n.t("所有临时槽仅保存在本机 0600 文件，到期自动清理，永不进入模型上下文。", "Slots are stored locally with 0600 permissions."),
+                        accent: PiTaskModuleAccent.secret.color
+                    )
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(appState.allSecretSlots) { slot in
+                                Button {
+                                    selectedSlotId = slot.id
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack {
+                                            Text(slot.title)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            PiTaskStatusBadge(slot.status.rawValue, tone: slot.status == .ready ? .ok : .warn)
+                                        }
+                                        HStack(spacing: 6) {
+                                            Text(slot.id).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
+                                            Text(slot.scope.rawValue).font(.system(size: 10)).foregroundStyle(.secondary)
+                                            Spacer()
+                                            Text("\(slot.remainingSeconds() / 60)m")
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .pitaskSidebarRow(isSelected: selectedSlotId == slot.id, accent: PiTaskModuleAccent.secret.color)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(8)
                     }
                 }
-                .tag(slot.id)
-            }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-            .overlay {
-                if appState.allSecretSlots.isEmpty {
-                    ContentUnavailableView(
-                        L10n.t("暂无生效的临时环境变量槽", "No Active Secret Slots"),
-                        systemImage: "lock.shield",
-                        description: Text(L10n.t("所有临时槽仅保存在本机 0600 文件，到期自动清理，永不进入模型上下文。", "Slots are stored locally with 0600 permissions and auto-purged on TTL expiry."))
+            } detail: {
+                if let id = selectedSlotId, let slot = appState.allSecretSlots.first(where: { $0.id == id }) {
+                    SecretSlotEditorView(slot: slot, appState: appState)
+                        .id(slot.id)
+                } else {
+                    PiTaskEmptyState(
+                        icon: "key.fill",
+                        title: L10n.t("请选择临时环境变量槽", "Select a Secret Slot"),
+                        subtitle: L10n.t("支持一键粘贴 .env、掩码编辑、续期与一键焚毁。", "Supports one-click .env paste, masked editing, TTL extend, and burn."),
+                        accent: PiTaskModuleAccent.secret.color
                     )
                 }
             }
-        } detail: {
-            if let id = selectedSlotId, let slot = appState.allSecretSlots.first(where: { $0.id == id }) {
-                SecretSlotEditorView(slot: slot, appState: appState)
-                    .id(slot.id)
-            } else {
-                ContentUnavailableView(L10n.t("请选择临时环境变量槽", "Select a Secret Slot"), systemImage: "key.fill")
-            }
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                Button {
-                    showNewSlotSheet = true
-                } label: {
-                    Label(L10n.t("新建槽位", "New Slot"), systemImage: "plus")
-                }
-
-                Button(role: .destructive) {
-                    appState.burnAllSecretSlots()
-                    selectedSlotId = nil
-                } label: {
-                    Label(L10n.t("全部焚毁", "Burn All"), systemImage: "flame.fill")
-                }
-                .disabled(appState.allSecretSlots.isEmpty)
-            }
-        }
+        .background(PiTaskTheme.canvasBackground)
         .sheet(isPresented: $showNewSlotSheet) {
             CreateSecretSlotSheet(appState: appState, isPresented: $showNewSlotSheet) { createdId in
                 selectedSlotId = createdId

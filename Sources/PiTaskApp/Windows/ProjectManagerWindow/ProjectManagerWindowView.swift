@@ -10,61 +10,96 @@ struct ProjectManagerWindowView: View {
     @State private var config = PiTaskConfig()
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $selectedProjectId) {
-                Section(L10n.t("项目列表", "Projects")) {
-                    ForEach(appState.projects) { proj in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(proj.name).font(.subheadline.weight(.medium))
-                            Text(L10n.t("\(proj.slug) · \(proj.repositories.count) 个代码库", "\(proj.slug) · \(proj.repositories.count) repos"))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                        .tag(proj.id)
-                    }
-                }
-
-                Section(L10n.t("全局运行策略", "Global Preferences")) {
-                    Picker(L10n.t("子任务派发", "Subtask Dispatch"), selection: $config.subtaskDispatchMode) {
-                        Text(L10n.t("人工确认（推荐）", "Confirm (Recommended)")).tag(SubtaskDispatchMode.confirm)
-                        Text(L10n.t("自动开跑", "Auto Start")).tag(SubtaskDispatchMode.auto)
-                    }
-                    .onChange(of: config.subtaskDispatchMode) { _, _ in
-                        try? config.save(to: appState.env.paths)
-                    }
-
-                    Picker(L10n.t("默认唤醒策略", "Default Wake"), selection: $config.defaultWakePolicy) {
-                        Text(L10n.t("手动", "Manual")).tag(WakePolicy.manual)
-                        Text(L10n.t("高优唤醒", "On Attention")).tag(WakePolicy.onAttention)
-                        Text(L10n.t("总是唤醒", "Always")).tag(WakePolicy.always)
-                    }
-                    .onChange(of: config.defaultWakePolicy) { _, _ in
-                        try? config.save(to: appState.env.paths)
-                    }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 230, ideal: 260)
-        } detail: {
-            if let pid = selectedProjectId, let proj = appState.projects.first(where: { $0.id == pid }) {
-                ProjectDetailEditorView(project: proj, appState: appState)
-                    .id(proj.id)
-            } else {
-                ContentUnavailableView(L10n.t("选择或新建项目", "Select or Create a Project"), systemImage: "folder.badge.plus")
-            }
-        }
-        .onAppear {
-            config = (try? PiTaskConfig.load(from: appState.env.paths)) ?? PiTaskConfig()
-            if selectedProjectId == nil {
-                selectedProjectId = appState.projects.first?.id
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
+        VStack(spacing: 0) {
+            PiTaskWindowHeader(
+                title: L10n.t("项目管理", "Projects"),
+                subtitle: L10n.t("逻辑项目 × 0..N 代码库 × 外部联动动作", "Projects × 0..N Repos × External Actions"),
+                module: .project
+            ) {
                 Button {
                     showCreateSheet = true
                 } label: {
                     Label(L10n.t("新建项目", "New Project"), systemImage: "plus")
                 }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.project.color))
+            }
+
+            PiTaskSplitLayout(sidebarWidth: 260, minSidebarWidth: 220, maxSidebarWidth: 360) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        PiTaskSectionLabel(L10n.t("项目列表", "Projects"))
+                            .padding(.horizontal, 6)
+
+                        if appState.projects.isEmpty {
+                            Text(L10n.t("暂无项目，点击右上角「新建项目」创建。", "No projects yet."))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                        } else {
+                            VStack(spacing: 3) {
+                                ForEach(appState.projects) { proj in
+                                    Button {
+                                        selectedProjectId = proj.id
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(proj.name)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                            Text(L10n.t("\(proj.slug) · \(proj.repositories.count) 个代码库", "\(proj.slug) · \(proj.repositories.count) repos"))
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .pitaskSidebarRow(isSelected: selectedProjectId == proj.id, accent: PiTaskModuleAccent.project.color)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            PiTaskSectionLabel(L10n.t("全局运行策略", "Global Preferences"))
+                            Picker(L10n.t("子任务派发", "Subtask Dispatch"), selection: $config.subtaskDispatchMode) {
+                                Text(L10n.t("人工确认（推荐）", "Confirm")).tag(SubtaskDispatchMode.confirm)
+                                Text(L10n.t("自动开跑", "Auto Start")).tag(SubtaskDispatchMode.auto)
+                            }
+                            .onChange(of: config.subtaskDispatchMode) { _, _ in
+                                try? config.save(to: appState.env.paths)
+                            }
+
+                            Picker(L10n.t("默认唤醒策略", "Default Wake"), selection: $config.defaultWakePolicy) {
+                                Text(L10n.t("手动", "Manual")).tag(WakePolicy.manual)
+                                Text(L10n.t("高优唤醒", "Attention")).tag(WakePolicy.onAttention)
+                                Text(L10n.t("总是唤醒", "Always")).tag(WakePolicy.always)
+                            }
+                            .onChange(of: config.defaultWakePolicy) { _, _ in
+                                try? config.save(to: appState.env.paths)
+                            }
+                        }
+                        .pitaskCard(padding: 10)
+                    }
+                    .padding(10)
+                }
+            } detail: {
+                if let pid = selectedProjectId, let proj = appState.projects.first(where: { $0.id == pid }) {
+                    ProjectDetailEditorView(project: proj, appState: appState)
+                        .id(proj.id)
+                } else {
+                    PiTaskEmptyState(
+                        icon: "folder.badge.plus",
+                        title: L10n.t("选择或新建项目", "Select or Create a Project"),
+                        subtitle: L10n.t("每个项目可挂载 0..N 个磁盘代码库，也可作为无代码库逻辑项目使用。", "Each project can bind 0..N local repositories."),
+                        accent: PiTaskModuleAccent.project.color
+                    )
+                }
+            }
+        }
+        .background(PiTaskTheme.canvasBackground)
+        .onAppear {
+            config = (try? PiTaskConfig.load(from: appState.env.paths)) ?? PiTaskConfig()
+            if selectedProjectId == nil {
+                selectedProjectId = appState.projects.first?.id
             }
         }
         .sheet(isPresented: $showCreateSheet) {

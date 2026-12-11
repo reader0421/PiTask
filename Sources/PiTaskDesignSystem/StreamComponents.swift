@@ -23,10 +23,10 @@ public struct StreamStatusDot: View {
 
     private var dotColor: Color {
         switch status {
-        case .running: return .green
-        case .waitingInput: return .red
-        case .relaying: return .blue
-        case .error: return .orange
+        case .running: return PiTaskTheme.okColor
+        case .waitingInput: return PiTaskTheme.errorColor
+        case .relaying: return PiTaskTheme.accent
+        case .error: return PiTaskTheme.warnColor
         case .idle, .stopped: return .secondary.opacity(0.45)
         }
     }
@@ -63,9 +63,10 @@ public struct ThinkingBlockView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color.secondary.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.vertical, 7)
+        .background(PiTaskTheme.inputBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
     }
 }
 
@@ -99,8 +100,9 @@ public struct PiTaskToolCapsuleView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background((isError ? Color.red : Color.accentColor).opacity(0.09))
+        .background((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.10))
         .clipShape(Capsule())
+        .overlay(Capsule().stroke((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.25), lineWidth: 1))
     }
 
     private var iconName: String {
@@ -180,9 +182,10 @@ public struct StandardToolActivityRow: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .padding(.vertical, 6)
+        .background(PiTaskTheme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
     }
 }
 

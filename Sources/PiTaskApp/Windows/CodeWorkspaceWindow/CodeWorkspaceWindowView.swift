@@ -47,22 +47,93 @@ struct CodeWorkspaceWindowView: View {
     @State private var commitMessage = ""
     @State private var branches: [String] = []
     @State private var statusBanner: String?
+    @State private var repoSwitcherWidth: CGFloat = 228
+    @State private var explorerWidth: CGFloat = 285
+    @State private var repoDragStart: CGFloat?
+    @State private var explorerDragStart: CGFloat?
 
     private var openers: [OpenerDefinition] {
         (try? PiTaskConfig.load(from: appState.env.paths))?.openers ?? PiTaskConfig.defaultOpeners
     }
 
     var body: some View {
-        HSplitView {
-            projectRepoSwitcher
-                .frame(minWidth: 210, idealWidth: 240, maxWidth: 300, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            PiTaskWindowHeader(
+                title: L10n.t("综合代码检视", "Code Workspace"),
+                subtitle: selectedRepo?.path ?? L10n.t("多项目 × 多代码库空间", "Multi-Project / Multi-Repo"),
+                module: .code
+            ) {
+                HStack(spacing: 6) {
+                    if let repo = selectedRepo {
+                        Menu {
+                            ForEach(openers) { opener in
+                                Button(opener.name) {
+                                    try? appState.git.openWithOpener(opener, path: repo.path)
+                                }
+                            }
+                        } label: {
+                            Label(L10n.t("外部打开", "Open In"), systemImage: "arrow.up.forward.app")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(PiTaskTheme.cardBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
+                    }
 
-            repoExplorerColumn
-                .frame(minWidth: 250, idealWidth: 290, maxWidth: 380, maxHeight: .infinity)
+                    Button {
+                        Task {
+                            await refreshAllRepoStatuses()
+                            if let repo = selectedRepo { await loadRepoData(repo) }
+                        }
+                    } label: {
+                        Label(L10n.t("刷新 Git", "Refresh Git"), systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                }
+            }
 
-            monacoViewerColumn
-                .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                projectRepoSwitcher
+                    .frame(width: repoSwitcherWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(PiTaskTheme.sidebarBackground)
+
+                PiTaskSplitDivider(
+                    leadingBackground: PiTaskTheme.sidebarBackground,
+                    trailingBackground: PiTaskTheme.headerBackground,
+                    onDragBegan: { repoDragStart = repoSwitcherWidth },
+                    onDragChanged: { delta in
+                        let base = repoDragStart ?? repoSwitcherWidth
+                        repoSwitcherWidth = min(max(base + delta, 180), 320)
+                    },
+                    onDragEnded: { repoDragStart = nil }
+                )
+
+                repoExplorerColumn
+                    .frame(width: explorerWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(PiTaskTheme.headerBackground)
+
+                PiTaskSplitDivider(
+                    leadingBackground: PiTaskTheme.headerBackground,
+                    trailingBackground: PiTaskTheme.canvasBackground,
+                    onDragBegan: { explorerDragStart = explorerWidth },
+                    onDragChanged: { delta in
+                        let base = explorerDragStart ?? explorerWidth
+                        explorerWidth = min(max(base + delta, 220), 420)
+                    },
+                    onDragEnded: { explorerDragStart = nil }
+                )
+
+                monacoViewerColumn
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(PiTaskTheme.canvasBackground)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(PiTaskTheme.canvasBackground)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             await refreshAllRepoStatuses()
@@ -74,7 +145,6 @@ struct CodeWorkspaceWindowView: View {
             }
         }
         .onChange(of: appState.turnEndedCounter) { _, _ in
-            // Auto-refresh silently whenever any Pi task stream finishes a turn
             Task {
                 await refreshAllRepoStatuses()
                 if let repo = selectedRepo {
@@ -84,30 +154,6 @@ struct CodeWorkspaceWindowView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refreshAllRepoStatuses() }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                Button {
-                    Task {
-                        await refreshAllRepoStatuses()
-                        if let repo = selectedRepo { await loadRepoData(repo) }
-                    }
-                } label: {
-                    Label(L10n.t("刷新 Git", "Refresh Git"), systemImage: "arrow.clockwise")
-                }
-
-                if let repo = selectedRepo {
-                    Menu {
-                        ForEach(openers) { opener in
-                            Button(opener.name) {
-                                try? appState.git.openWithOpener(opener, path: repo.path)
-                            }
-                        }
-                    } label: {
-                        Label(L10n.t("外部打开…", "Open In…"), systemImage: "arrow.up.forward.app")
-                    }
-                }
-            }
         }
     }
 
@@ -170,16 +216,14 @@ struct CodeWorkspaceWindowView: View {
 
     private var repoExplorerColumn: some View {
         VStack(spacing: 0) {
-            Picker(L10n.t("视图", "Mode"), selection: $mode) {
-                ForEach(CodePaneMode.allCases) { m in
-                    Text(m.label).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            PiTaskSegmentedBar(
+                selection: $mode,
+                items: CodePaneMode.allCases.map { PiTaskSegmentedItem($0, title: $0.label) },
+                compact: true
+            )
             .padding(10)
 
-            Divider()
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
             if let repo = selectedRepo {
                 switch mode {

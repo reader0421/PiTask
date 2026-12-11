@@ -10,27 +10,32 @@ struct PiTaskApp: App {
         WindowGroup("PiTask", id: "task-workspace") {
             TaskWorkspaceWindowView(appState: appState)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)
 
         WindowGroup(L10n.t("代码检视", "Code Workspace"), id: "code-workspace") {
             CodeWorkspaceWindowView(appState: appState)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 820)
 
         Window(L10n.t("临时环境变量", "Ephemeral Secrets"), id: "ephemeral-secrets") {
             EphemeralSecretWindowView(appState: appState)
         }
-        .defaultSize(width: 780, height: 540)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 820, height: 560)
 
         Window(L10n.t("项目管理", "Projects"), id: "project-manager") {
             ProjectManagerWindowView(appState: appState)
         }
-        .defaultSize(width: 820, height: 580)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 860, height: 600)
 
         Window(L10n.t("定时调度", "Scheduler"), id: "scheduler") {
             SchedulerWindowView(appState: appState)
         }
-        .defaultSize(width: 860, height: 560)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 880, height: 580)
 
         MenuBarExtra {
             MenuBarContentView(appState: appState)

@@ -11,122 +11,154 @@ struct SchedulerWindowView: View {
     @State private var runningJobId: String?
 
     var body: some View {
-        NavigationSplitView {
-            List(jobs, selection: $selectedJobId) { job in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(job.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                        Spacer()
-                        Text(job.status.rawValue)
-                            .font(.caption2.bold())
-                            .foregroundStyle(job.status == .active ? .green : .secondary)
+        VStack(spacing: 0) {
+            PiTaskWindowHeader(
+                title: L10n.t("定时调度", "Scheduler"),
+                subtitle: L10n.t("0-Token 确定性 Shell 巡检 · 异常自动入箱", "0-Token Deterministic Shell Jobs"),
+                module: .scheduler
+            ) {
+                HStack(spacing: 6) {
+                    Button { reloadJobs() } label: {
+                        Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
                     }
-                    HStack(spacing: 6) {
-                        Text(job.id).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        Text("every \(job.intervalSeconds)s").font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
-                        if !job.lastStatus.isEmpty {
-                            Text(job.lastStatus)
-                                .font(.caption2.bold())
-                                .foregroundStyle(job.lastStatus == "ok" ? .green : .red)
-                        }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
+                    Button { showCreateSheet = true } label: {
+                        Label(L10n.t("新建定时任务", "New Job"), systemImage: "plus")
                     }
+                    .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.scheduler.color))
                 }
-                .tag(job.id)
             }
-            .navigationSplitViewColumnWidth(min: 240, ideal: 280)
-            .overlay {
+
+            PiTaskSplitLayout(sidebarWidth: 270, minSidebarWidth: 220, maxSidebarWidth: 360) {
                 if jobs.isEmpty {
-                    ContentUnavailableView(
-                        L10n.t("暂无定时任务", "No Scheduled Jobs"),
-                        systemImage: "clock.arrow.2.circlepath",
-                        description: Text(L10n.t("0-Token 确定性 Shell 定时任务按周期运行，异常或结果自动投递至目标任务收件箱。", "0-Token deterministic shell jobs run on schedule and deliver alerts to Task Inbox."))
+                    PiTaskEmptyState(
+                        icon: "clock.arrow.2.circlepath",
+                        title: L10n.t("暂无定时任务", "No Scheduled Jobs"),
+                        subtitle: L10n.t("0-Token 确定性 Shell 定时任务按周期运行，异常或结果自动投递至目标任务收件箱。", "0-Token deterministic shell jobs run on schedule and deliver alerts to Task Inbox."),
+                        accent: PiTaskModuleAccent.scheduler.color
                     )
-                }
-            }
-        } detail: {
-            if let id = selectedJobId, let job = jobs.first(where: { $0.id == id }) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(job.title).font(.title3.bold())
-                                Text("\(job.id) · \(job.scheduleKind.rawValue) (\(job.intervalSeconds)s) · Trigger: \(job.inboxTrigger.rawValue)")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button {
-                                runningJobId = job.id
-                                Task {
-                                    _ = try? await appState.scheduler.runNow(jobId: job.id)
-                                    runningJobId = nil
-                                    reloadJobs()
-                                    appState.reloadAll()
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(jobs) { job in
+                                Button {
+                                    selectedJobId = job.id
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack {
+                                            Text(job.title)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            PiTaskStatusBadge(job.status.rawValue, tone: job.status == .active ? .ok : .neutral)
+                                        }
+                                        HStack(spacing: 6) {
+                                            Text(job.id).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
+                                            Text("\(job.intervalSeconds)s").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                            Spacer()
+                                            if !job.lastStatus.isEmpty {
+                                                PiTaskStatusBadge(job.lastStatus, tone: job.lastStatus == "ok" ? .ok : .error)
+                                            }
+                                        }
+                                    }
+                                    .pitaskSidebarRow(isSelected: selectedJobId == job.id, accent: PiTaskModuleAccent.scheduler.color)
                                 }
-                            } label: {
-                                Label(runningJobId == job.id ? L10n.t("执行中…", "Running…") : L10n.t("立即执行", "Run Now"), systemImage: "play.fill")
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(runningJobId != nil)
+                        }
+                        .padding(8)
+                    }
+                }
+            } detail: {
+                if let id = selectedJobId, let job = jobs.first(where: { $0.id == id }) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(job.title).font(.system(size: 17, weight: .semibold))
+                                    Text("\(job.id) · \(job.scheduleKind.rawValue) (\(job.intervalSeconds)s) · Trigger: \(job.inboxTrigger.rawValue)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button {
+                                    runningJobId = job.id
+                                    Task {
+                                        _ = try? await appState.scheduler.runNow(jobId: job.id)
+                                        runningJobId = nil
+                                        reloadJobs()
+                                        appState.reloadAll()
+                                    }
+                                } label: {
+                                    Label(runningJobId == job.id ? L10n.t("执行中…", "Running…") : L10n.t("立即执行", "Run Now"), systemImage: "play.fill")
+                                }
+                                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.scheduler.color))
+                                .disabled(runningJobId != nil)
 
-                            Button(job.status == .active ? L10n.t("暂停", "Pause") : L10n.t("恢复", "Resume")) {
-                                let next: JobStatus = (job.status == .active) ? .paused : .active
-                                _ = try? appState.scheduler.updateJobStatus(job.id, status: next)
-                                reloadJobs()
+                                Button(job.status == .active ? L10n.t("暂停", "Pause") : L10n.t("恢复", "Resume")) {
+                                    let next: JobStatus = (job.status == .active) ? .paused : .active
+                                    _ = try? appState.scheduler.updateJobStatus(job.id, status: next)
+                                    reloadJobs()
+                                }
+                                .buttonStyle(PiTaskGhostButtonStyle())
                             }
-                            .buttonStyle(.bordered)
-                        }
 
-                        GroupBox(L10n.t("Shell 命令（0-Token 确定性脚本）", "Shell Command (0-Token Deterministic)")) {
-                            Text(job.shellCommand)
-                                .font(.callout.monospaced())
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        GroupBox(L10n.t("最近运行记录 (\(runs.count))", "Recent Runs (\(runs.count))")) {
-                            if runs.isEmpty {
-                                Text(L10n.t("暂无运行记录。", "No runs recorded yet."))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                PiTaskSectionLabel(L10n.t("Shell 命令（0-Token 确定性脚本）", "Shell Command (0-Token Deterministic)"))
+                                Text(job.shellCommand)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                            } else {
-                                VStack(alignment: .leading, spacing: 8) {
+                                    .background(PiTaskTheme.inputBackground)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .pitaskCard(padding: 12)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                PiTaskSectionLabel(L10n.t("最近运行记录 (\(runs.count))", "Recent Runs (\(runs.count))"))
+                                if runs.isEmpty {
+                                    Text(L10n.t("暂无运行记录。", "No runs recorded yet."))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                } else {
                                     ForEach(runs) { run in
-                                        VStack(alignment: .leading, spacing: 3) {
+                                        VStack(alignment: .leading, spacing: 4) {
                                             HStack {
-                                                Text("#\(run.id) [\(run.status)]")
-                                                    .font(.caption.monospaced().bold())
-                                                    .foregroundStyle(run.status == "ok" ? .green : .red)
+                                                PiTaskStatusBadge("#\(run.id) \(run.status)", tone: run.status == "ok" ? .ok : .error)
                                                 Text("exit=\(run.exitCode ?? -1) · \(run.durationMs)ms")
-                                                    .font(.caption2.monospaced())
+                                                    .font(.system(size: 11, design: .monospaced))
                                                     .foregroundStyle(.secondary)
                                                 Spacer()
-                                                Text(run.startedAt).font(.caption2).foregroundStyle(.tertiary)
+                                                Text(run.startedAt).font(.system(size: 10.5)).foregroundStyle(.tertiary)
                                             }
-                                            Text(run.summary).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                            Text(run.summary).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
                                         }
-                                        Divider()
+                                        .padding(.vertical, 4)
+                                        Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
                                     }
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .pitaskCard(padding: 12)
                         }
+                        .padding(20)
                     }
-                    .padding(20)
+                } else {
+                    PiTaskEmptyState(
+                        icon: "clock",
+                        title: L10n.t("请选择定时任务", "Select a Scheduled Job"),
+                        subtitle: L10n.t("可随时手动立即执行、暂停/恢复，或查看每次运行日志。", "Run immediately, pause/resume, or inspect run logs."),
+                        accent: PiTaskModuleAccent.scheduler.color
+                    )
                 }
-            } else {
-                ContentUnavailableView(L10n.t("请选择定时任务", "Select a Scheduled Job"), systemImage: "clock")
             }
         }
+        .background(PiTaskTheme.canvasBackground)
         .onAppear { reloadJobs() }
         .onChange(of: selectedJobId) { _, _ in reloadRuns() }
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                Button { reloadJobs() } label: { Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
-                Button { showCreateSheet = true } label: { Label(L10n.t("新建定时任务", "New Job"), systemImage: "plus") }
-            }
-        }
         .sheet(isPresented: $showCreateSheet) {
             CreateJobSheet(appState: appState, isPresented: $showCreateSheet) { createdId in
                 reloadJobs()
