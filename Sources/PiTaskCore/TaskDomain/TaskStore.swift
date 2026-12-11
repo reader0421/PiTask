@@ -65,14 +65,21 @@ public final class TaskStore: Sendable {
 
     public func buildTree(projectId: String? = nil, includeArchived: Bool = false) throws -> [TaskTreeNode] {
         let allTasks = try listTasks(projectId: projectId).filter { includeArchived || $0.status != .archived }
-        let milestoneRows = try db.query("SELECT task_id, status FROM milestones;")
+        let milestoneRows = try db.query("SELECT task_id, title, status FROM milestones ORDER BY sort_order ASC, id ASC;")
         var mTotal: [String: Int] = [:]
         var mDone: [String: Int] = [:]
+        var mBlocked: [String: Int] = [:]
+        var activeMilestoneByTask: [String: String] = [:]
         for row in milestoneRows {
             let tid = try row.string("task_id")
+            let st = try row.string("status")
             mTotal[tid, default: 0] += 1
-            if try row.string("status") == MilestoneStatus.done.rawValue {
+            if st == MilestoneStatus.done.rawValue {
                 mDone[tid, default: 0] += 1
+            } else if st == MilestoneStatus.blocked.rawValue {
+                mBlocked[tid, default: 0] += 1
+            } else if st == MilestoneStatus.active.rawValue, activeMilestoneByTask[tid] == nil {
+                activeMilestoneByTask[tid] = try row.string("title")
             }
         }
 
@@ -80,6 +87,27 @@ public final class TaskStore: Sendable {
         var unreadMap: [String: Int] = [:]
         for row in inboxRows {
             unreadMap[try row.string("to_task_id")] = try row.int("cnt")
+        }
+
+        let todoRows = try db.query("SELECT task_id, COUNT(*) AS cnt FROM todos WHERE status = 'open' AND task_id IS NOT NULL GROUP BY task_id;")
+        var openTodoMap: [String: Int] = [:]
+        for row in todoRows {
+            if let tid = try row.optionalString("task_id") {
+                openTodoMap[tid] = try row.int("cnt")
+            }
+        }
+
+        let ckptRows = try db.query("""
+            SELECT c.id, c.task_id, c.summary, c.level, c.meta_json, c.actor, c.created_at
+            FROM checkpoints c
+            INNER JOIN (
+                SELECT task_id, MAX(id) AS max_id FROM checkpoints GROUP BY task_id
+            ) latest ON c.id = latest.max_id;
+        """)
+        var latestCkptMap: [String: CheckpointRecord] = [:]
+        for row in ckptRows {
+            let ckpt = try decodeCheckpoint(row)
+            latestCkptMap[ckpt.taskId] = ckpt
         }
 
         let taskIdSet = Set(allTasks.map(\.id))
@@ -100,12 +128,37 @@ public final class TaskStore: Sendable {
                 task: task,
                 milestonesTotal: mTotal[task.id] ?? 0,
                 milestonesDone: mDone[task.id] ?? 0,
+                milestonesBlocked: mBlocked[task.id] ?? 0,
                 unreadInboxCount: unreadMap[task.id] ?? 0,
+                openTodosCount: openTodoMap[task.id] ?? 0,
+                activeMilestoneTitle: activeMilestoneByTask[task.id],
+                latestCheckpoint: latestCkptMap[task.id],
                 children: kids
             )
         }
 
         return roots.map(makeNode)
+    }
+
+    public func moveTaskSibling(taskId: String, direction: Int) throws {
+        let task = try requireTask(taskId)
+        let siblings: [TaskRecord]
+        if let parentId = task.parentId, !parentId.isEmpty {
+            siblings = try listTasks().filter { $0.parentId == parentId }
+        } else {
+            siblings = try listTasks().filter { $0.parentId == nil || $0.parentId?.isEmpty == true }
+        }
+        guard let idx = siblings.firstIndex(where: { $0.id == taskId }) else { return }
+        let targetIdx = idx + direction
+        guard targetIdx >= 0 && targetIdx < siblings.count else { return }
+        var reordered = siblings
+        reordered.swapAt(idx, targetIdx)
+        for (order, item) in reordered.enumerated() {
+            try db.execute(
+                "UPDATE tasks SET sort_order = ? WHERE id = ?;",
+                bindings: [.integer(Int64(order)), .text(item.id)]
+            )
+        }
     }
 
     @discardableResult
@@ -184,6 +237,7 @@ public final class TaskStore: Sendable {
     public func updateTask(
         _ id: String,
         title: String? = nil,
+        projectId: String? = nil,
         status: TaskStatus? = nil,
         wakePolicy: WakePolicy? = nil,
         archiveNote: String? = nil,
@@ -200,6 +254,9 @@ public final class TaskStore: Sendable {
                 throw PiTaskError.invalidInput("Task title cannot be empty.")
             }
             task.title = trimmed
+        }
+        if let projectId {
+            task.projectId = projectId
         }
         if let status {
             task.status = status
@@ -233,11 +290,12 @@ public final class TaskStore: Sendable {
             try db.execute(
                 """
                 UPDATE tasks
-                SET title = ?, status = ?, wake_policy = ?, path = ?, archive_note = ?, sort_order = ?, updated_at = ?
+                SET title = ?, project_id = ?, status = ?, wake_policy = ?, path = ?, archive_note = ?, sort_order = ?, updated_at = ?
                 WHERE id = ?;
                 """,
                 bindings: [
                     .text(task.title),
+                    .text(task.projectId),
                     .text(task.status.rawValue),
                     .text(task.wakePolicy.rawValue),
                     .text(task.path),

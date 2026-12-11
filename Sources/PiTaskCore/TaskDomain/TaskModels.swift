@@ -42,14 +42,44 @@ public struct TaskTreeNode: Codable, Sendable, Equatable, Identifiable {
     public var task: TaskRecord
     public var milestonesTotal: Int
     public var milestonesDone: Int
+    public var milestonesBlocked: Int
     public var unreadInboxCount: Int
+    public var openTodosCount: Int
+    public var activeMilestoneTitle: String?
+    public var latestCheckpoint: CheckpointRecord?
     public var children: [TaskTreeNode]
+
+    public init(
+        task: TaskRecord,
+        milestonesTotal: Int = 0,
+        milestonesDone: Int = 0,
+        milestonesBlocked: Int = 0,
+        unreadInboxCount: Int = 0,
+        openTodosCount: Int = 0,
+        activeMilestoneTitle: String? = nil,
+        latestCheckpoint: CheckpointRecord? = nil,
+        children: [TaskTreeNode] = []
+    ) {
+        self.task = task
+        self.milestonesTotal = milestonesTotal
+        self.milestonesDone = milestonesDone
+        self.milestonesBlocked = milestonesBlocked
+        self.unreadInboxCount = unreadInboxCount
+        self.openTodosCount = openTodosCount
+        self.activeMilestoneTitle = activeMilestoneTitle
+        self.latestCheckpoint = latestCheckpoint
+        self.children = children
+    }
 
     enum CodingKeys: String, CodingKey {
         case task
         case milestonesTotal = "milestones_total"
         case milestonesDone = "milestones_done"
+        case milestonesBlocked = "milestones_blocked"
         case unreadInboxCount = "unread_inbox_count"
+        case openTodosCount = "open_todos_count"
+        case activeMilestoneTitle = "active_milestone_title"
+        case latestCheckpoint = "latest_checkpoint"
         case children
     }
 }

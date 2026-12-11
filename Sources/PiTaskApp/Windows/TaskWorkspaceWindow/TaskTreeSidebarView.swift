@@ -1,213 +1,667 @@
+import AppKit
 import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
 
 struct TaskTreeSidebarView: View {
     @Bindable var appState: PiTaskAppState
+
+    @State private var searchText = ""
+    @State private var selectedStatuses: Set<TaskStatus> = [.active, .todo]
+    @State private var expandedTaskIDs: Set<String> = []
     @State private var showNewTaskSheet = false
     @State private var newTaskParentId: String?
 
+    private var isAllStatusesSelected: Bool {
+        selectedStatuses.count == TaskStatus.allCases.count
+    }
+
+    private var filteredTree: [TaskTreeNode] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func filterNodes(_ nodes: [TaskTreeNode]) -> [TaskTreeNode] {
+            nodes.compactMap { node in
+                let filteredChildren = filterNodes(node.children)
+                let matchesStatus = selectedStatuses.contains(node.task.status)
+                let matchesQuery = q.isEmpty
+                    || node.task.id.lowercased().contains(q)
+                    || node.task.title.lowercased().contains(q)
+                    || (node.latestCheckpoint?.summary.lowercased().contains(q) ?? false)
+                    || (node.activeMilestoneTitle?.lowercased().contains(q) ?? false)
+                if (matchesStatus && matchesQuery) || !filteredChildren.isEmpty {
+                    var copy = node
+                    copy.children = filteredChildren
+                    return copy
+                }
+                return nil
+            }
+        }
+        return filterNodes(appState.allTaskTree)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            // Project & Status filters
-            VStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            // Search + New Task (+ ⌘N)
+            HStack(spacing: 8) {
+                PiTaskSearchField(L10n.t("搜索 ID / 标题 / 检查点...", "Search ID / Title / Checkpoint..."), text: $searchText)
+                Button {
+                    newTaskParentId = nil
+                    showNewTaskSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+                .keyboardShortcut("n", modifiers: .command)
+                .help(L10n.t("新建任务 (⌘N)", "New Task (⌘N)"))
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+
+            // Optional Project Filter
+            if !appState.projects.isEmpty {
                 Picker(L10n.t("项目", "Project"), selection: $appState.projectFilter) {
                     Text(L10n.t("全部项目", "All Projects")).tag(ProjectFilter.all)
                     Text(L10n.t("无归属项目", "No Project")).tag(ProjectFilter.none)
-                    if !appState.projects.isEmpty {
-                        Divider()
-                        ForEach(appState.projects) { proj in
-                            Text(proj.name).tag(ProjectFilter.project(proj.id))
-                        }
+                    Divider()
+                    ForEach(appState.projects.filter { !$0.archived }) { proj in
+                        Text(proj.name).tag(ProjectFilter.project(proj.id))
                     }
                 }
-                .labelsHidden()
+                .pickerStyle(.menu)
+                .pitaskPickerChrome(compact: true)
+                .padding(.horizontal, 10)
                 .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
-
-                PiTaskSegmentedBar(
-                    selection: $appState.statusFilter,
-                    items: [
-                        PiTaskSegmentedItem(.activeAndTodo, title: L10n.t("进行中", "Active")),
-                        PiTaskSegmentedItem(.done, title: L10n.t("已完成", "Done")),
-                        PiTaskSegmentedItem(.archived, title: L10n.t("已归档", "Archived")),
-                    ],
-                    compact: true
-                )
-                .onChange(of: appState.statusFilter) { _, _ in appState.reloadAll() }
             }
-            .padding(10)
 
-            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+            // Multi-select Status Filter Chips (Workbench style)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach([TaskStatus.active, .todo, .done, .archived], id: \.self) { status in
+                        let isSelected = selectedStatuses.contains(status)
+                        let count = appState.allTasks.filter { $0.status == status }.count
+                        let color = statusFilterColor(status)
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                if isSelected {
+                                    selectedStatuses.remove(status)
+                                    if selectedStatuses.isEmpty {
+                                        selectedStatuses = [.active, .todo]
+                                    }
+                                } else {
+                                    selectedStatuses.insert(status)
+                                }
+                            }
+                        } label: {
+                            filterCountChip(
+                                title: statusLabel(status),
+                                count: count,
+                                color: color,
+                                isSelected: isSelected
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
 
-            if appState.taskTree.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            if isAllStatusesSelected {
+                                selectedStatuses = [.active, .todo]
+                            } else {
+                                selectedStatuses = Set(TaskStatus.allCases)
+                            }
+                        }
+                    } label: {
+                        filterCountChip(
+                            title: L10n.t("全部", "All"),
+                            count: appState.allTasks.count,
+                            color: PiTaskModuleAccent.task.color,
+                            isSelected: isAllStatusesSelected
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(isAllStatusesSelected ? L10n.t("再次点击恢复默认（进行中 + 待办）", "Click again for default (Active + Todo)") : L10n.t("选中全部状态", "Show all statuses"))
+                }
+                .padding(.horizontal, 10)
+            }
+
+            Rectangle()
+                .fill(PiTaskTheme.subtleBorder)
+                .frame(height: 1)
+
+            if filteredTree.isEmpty {
                 PiTaskEmptyState(
                     icon: "checklist",
-                    title: L10n.t("暂无任务", "No Tasks"),
-                    subtitle: L10n.t("点击下方「新建任务」开启一条结构化 Pi 任务流。", "Click New Task below to start a structured Pi stream."),
+                    title: L10n.t("暂无匹配任务", "No Matching Tasks"),
+                    subtitle: L10n.t("调整筛选条件或按 ⌘N 创建任务", "Adjust filters or press ⌘N to create a task"),
                     accent: PiTaskModuleAccent.task.color
                 )
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(appState.taskTree) { node in
-                            TaskTreeRowView(
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        let rootSiblingIds = filteredTree.map(\.task.id)
+                        ForEach(filteredTree) { node in
+                            WorkbenchStyleTaskTreeRow(
                                 node: node,
                                 depth: 0,
+                                siblingIds: rootSiblingIds,
                                 appState: appState,
-                                onAddSubtask: { parentId in
+                                expandedTaskIDs: $expandedTaskIDs,
+                                onSelectTask: { taskId in
+                                    appState.selectedTaskId = taskId
+                                },
+                                onCreateSubtask: { parentId in
                                     newTaskParentId = parentId
                                     showNewTaskSheet = true
                                 }
                             )
                         }
                     }
-                    .padding(8)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
                 }
+                .scrollIndicators(.hidden)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+            Rectangle()
+                .fill(PiTaskTheme.subtleBorder)
+                .frame(height: 1)
 
-            HStack {
-                Button {
-                    newTaskParentId = nil
-                    showNewTaskSheet = true
-                } label: {
-                    Label(L10n.t("新建任务", "New Task"), systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
-            }
-            .padding(10)
-            .background(PiTaskTheme.headerBackground)
+            sidebarStatusFooter
+        }
+        .onAppear {
+            seedDefaultExpansion()
+        }
+        .onChange(of: appState.allTaskTree.count) { _, _ in
+            seedDefaultExpansion()
         }
         .sheet(isPresented: $showNewTaskSheet) {
             CreateTaskSheetView(
                 appState: appState,
-                parentId: newTaskParentId,
+                defaultParentId: newTaskParentId,
                 isPresented: $showNewTaskSheet
-            )
+            ) { newTaskId, initialStatus in
+                selectedStatuses.insert(initialStatus)
+                if let pid = newTaskParentId, !pid.isEmpty {
+                    expandedTaskIDs.insert(pid)
+                }
+                appState.selectedTaskId = newTaskId
+            }
+        }
+    }
+
+    private func seedDefaultExpansion() {
+        if expandedTaskIDs.isEmpty {
+            expandedTaskIDs = Set(appState.allTaskTree.filter { $0.task.status == .active }.map { $0.task.id })
+        }
+    }
+
+    private var sidebarStatusFooter: some View {
+        let activeCount = appState.allTasks.filter { $0.status == .active }.count
+        let todoCount = appState.allTasks.filter { $0.status == .todo }.count
+        let dotColor: Color = activeCount > 0 ? PiTaskTheme.okColor : .secondary
+
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+            Text(L10n.t("进行中 \(activeCount) · 待办 \(todoCount)", "Active \(activeCount) · Todo \(todoCount)"))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let refreshed = appState.lastRefreshedAt {
+                Text(ISO8601Clock.formatLocalShort(refreshed))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .padding(.top, 2)
+    }
+
+    private func filterCountChip(title: String, count: Int, color: Color, isSelected: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+            Text("\(count)")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 0.5)
+                .background(
+                    (isSelected ? color : Color.secondary).opacity(0.18),
+                    in: Capsule()
+                )
+        }
+        .foregroundStyle(isSelected ? color : .secondary)
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isSelected ? color.opacity(0.13) : PiTaskTheme.inputBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(isSelected ? color.opacity(0.4) : PiTaskTheme.subtleBorder, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+    }
+
+    private func statusLabel(_ status: TaskStatus) -> String {
+        switch status {
+        case .active: return L10n.t("进行中", "Active")
+        case .todo: return L10n.t("待办", "Todo")
+        case .done: return L10n.t("已完成", "Done")
+        case .archived: return L10n.t("已归档", "Archived")
+        }
+    }
+
+    private func statusFilterColor(_ status: TaskStatus) -> Color {
+        switch status {
+        case .active: return PiTaskTheme.okColor
+        case .todo: return PiTaskTheme.infoColor
+        case .done: return PiTaskModuleAccent.task.color
+        case .archived: return .secondary
         }
     }
 }
 
-private struct TaskTreeRowView: View {
+// MARK: - Task Tree Row (Full-Height Expand Hit Zone + Rich Indicators + Context Menu)
+
+private struct WorkbenchStyleTaskTreeRow: View {
     let node: TaskTreeNode
     let depth: Int
+    let siblingIds: [String]
     @Bindable var appState: PiTaskAppState
-    let onAddSubtask: (String) -> Void
+    @Binding var expandedTaskIDs: Set<String>
+    let onSelectTask: (String) -> Void
+    let onCreateSubtask: (String) -> Void
+
+    @State private var isHovered = false
+    @State private var isChevronHovered = false
+
+    private var isSelected: Bool { appState.selectedTaskId == node.task.id }
+    private var isExpanded: Bool { expandedTaskIDs.contains(node.task.id) }
+    private var streamStatus: TaskStreamStatus { appState.streamStatusByTask[node.task.id] ?? .stopped }
+    private var isLiveStreamActive: Bool {
+        streamStatus == .running || streamStatus == .relaying || streamStatus == .waitingInput
+    }
 
     var body: some View {
-        let isSelected = appState.selectedTaskId == node.task.id
-        VStack(spacing: 2) {
-            Button {
-                appState.selectedTaskId = node.task.id
-            } label: {
-                HStack(spacing: 7) {
-                    StreamStatusDot(status: appState.streamStatusByTask[node.task.id] ?? .stopped)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 0) {
+                if depth > 0 {
+                    Color.clear
+                        .frame(width: CGFloat(depth) * 14)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            onSelectTask(node.task.id)
+                        }
+                }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(node.task.title)
-                            .font(.system(size: 12.5, weight: depth == 0 ? .semibold : .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        HStack(spacing: 6) {
-                            Text(node.task.id)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                            if node.milestonesTotal > 0 {
-                                Text("\(node.milestonesDone)/\(node.milestonesTotal)")
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : .secondary)
+                if !node.children.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            if isExpanded {
+                                expandedTaskIDs.remove(node.task.id)
+                            } else {
+                                expandedTaskIDs.insert(node.task.id)
                             }
+                        }
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isChevronHovered ? Color.primary : Color.secondary)
+                            .frame(width: 22)
+                            .frame(maxHeight: .infinity)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isChevronHovered ? Color.primary.opacity(0.08) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isChevronHovered = $0 }
+                    .help(isExpanded ? L10n.t("收起子任务", "Collapse subtasks") : L10n.t("展开子任务", "Expand subtasks"))
+                } else {
+                    Color.clear
+                        .frame(width: 22)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            onSelectTask(node.task.id)
+                        }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        if isLiveStreamActive {
+                            StreamStatusDot(status: streamStatus)
+                        } else {
+                            Circle()
+                                .fill(leadingDotColor)
+                                .frame(width: 6.5, height: 6.5)
+                        }
+
+                        Text(node.task.title)
+                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.92))
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if streamStatus == .waitingInput {
+                            Text(L10n.t("待确认", "Confirm"))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(PiTaskTheme.errorColor.opacity(0.18), in: Capsule())
+                                .foregroundStyle(PiTaskTheme.errorColor)
                         }
                     }
 
-                    Spacer(minLength: 4)
+                    if let msTitle = node.activeMilestoneTitle, !msTitle.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "flag.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(PiTaskModuleAccent.task.color.opacity(0.9))
+                            Text(msTitle)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
 
-                    if node.unreadInboxCount > 0 {
-                        PiTaskStatusBadge("\(node.unreadInboxCount)", tone: .warn)
+                    if let ckpt = node.latestCheckpoint,
+                       !ckpt.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform.path.ecg")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(checkpointLevelColor(ckpt.level))
+                            Text(ckpt.summary)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color.primary.opacity(0.7))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(node.task.id)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+
+                        if node.task.status == .done || node.task.status == .archived {
+                            Text(node.task.status == .done ? L10n.t("已完成", "Done") : L10n.t("已归档", "Archived"))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (node.task.status == .done ? PiTaskModuleAccent.task.color : Color.secondary).opacity(0.14),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(node.task.status == .done ? PiTaskModuleAccent.task.color : .secondary)
+                        }
+
+                        if node.milestonesTotal > 0 {
+                            Text("\(node.milestonesDone)/\(node.milestonesTotal)")
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (node.milestonesBlocked > 0 ? PiTaskTheme.errorColor : (node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : Color.secondary)).opacity(0.15),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(node.milestonesBlocked > 0 ? PiTaskTheme.errorColor : (node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : .secondary))
+                        }
+
+                        if node.unreadInboxCount > 0 {
+                            Text(L10n.t("回执 \(node.unreadInboxCount)", "Inbox \(node.unreadInboxCount)"))
+                                .font(.system(size: 9.5, weight: .bold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(PiTaskTheme.warnColor.opacity(0.18), in: Capsule())
+                                .foregroundStyle(PiTaskTheme.warnColor)
+                        }
+
+                        if node.openTodosCount > 0 {
+                            Text(L10n.t("待办 \(node.openTodosCount)", "Todo \(node.openTodosCount)"))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(PiTaskTheme.warnColor)
+                        }
+
+                        Spacer(minLength: 0)
                     }
                 }
-                .padding(.leading, CGFloat(depth) * 14)
-                .pitaskSidebarRow(isSelected: isSelected, accent: PiTaskModuleAccent.task.color)
+                .padding(.leading, 2)
+                .padding(.trailing, 8)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onSelectTask(node.task.id)
+                }
             }
-            .buttonStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? PiTaskModuleAccent.task.color.opacity(0.16)
+                            : (isHovered ? PiTaskTheme.surfaceElevated.opacity(0.72) : Color.clear)
+                    )
+            )
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(PiTaskModuleAccent.task.color)
+                        .frame(width: 2.5)
+                        .padding(.vertical, 6)
+                }
+            }
+            .onHover { isHovered = $0 }
             .contextMenu {
                 Button(L10n.t("新建子任务…", "Add Subtask…")) {
-                    onAddSubtask(node.task.id)
+                    onCreateSubtask(node.task.id)
                 }
                 Divider()
-                Button(L10n.t("标记完成", "Mark Done")) {
-                    _ = try? appState.env.tasks.updateTask(node.task.id, status: .done)
-                    appState.reloadAll()
+                if let idx = siblingIds.firstIndex(of: node.task.id) {
+                    Button(L10n.t("上移", "Move Up")) {
+                        appState.moveTaskSibling(taskId: node.task.id, direction: -1)
+                    }
+                    .disabled(idx == 0)
+
+                    Button(L10n.t("下移", "Move Down")) {
+                        appState.moveTaskSibling(taskId: node.task.id, direction: 1)
+                    }
+                    .disabled(idx >= siblingIds.count - 1)
+                    Divider()
                 }
-                Button(L10n.t("归档任务", "Archive")) {
-                    _ = try? appState.env.tasks.updateTask(node.task.id, status: .archived)
-                    appState.reloadAll()
+                Menu(L10n.t("修改状态", "Set Status")) {
+                    ForEach([TaskStatus.active, .todo, .done, .archived], id: \.self) { st in
+                        Button(statusLabel(st)) {
+                            appState.updateTaskStatus(taskId: node.task.id, status: st)
+                        }
+                    }
+                }
+                Divider()
+                Button(L10n.t("在访达中打开任务目录", "Reveal Task Folder in Finder")) {
+                    let dir = appState.env.paths.dataDir.appendingPathComponent(node.task.path, isDirectory: true)
+                    NSWorkspace.shared.open(dir)
+                }
+                Button(L10n.t("复制任务 ID (\(node.task.id))", "Copy Task ID (\(node.task.id))")) {
+                    appState.copyToClipboard(node.task.id)
                 }
             }
 
-            ForEach(node.children) { child in
-                TaskTreeRowView(node: child, depth: depth + 1, appState: appState, onAddSubtask: onAddSubtask)
+            if isExpanded && !node.children.isEmpty {
+                let childSiblingIds = node.children.map(\.task.id)
+                ForEach(node.children) { child in
+                    WorkbenchStyleTaskTreeRow(
+                        node: child,
+                        depth: depth + 1,
+                        siblingIds: childSiblingIds,
+                        appState: appState,
+                        expandedTaskIDs: $expandedTaskIDs,
+                        onSelectTask: onSelectTask,
+                        onCreateSubtask: onCreateSubtask
+                    )
+                }
             }
+        }
+    }
+
+    private var leadingDotColor: Color {
+        if let level = node.latestCheckpoint?.level {
+            return checkpointLevelColor(level)
+        }
+        switch node.task.status {
+        case .active: return PiTaskTheme.okColor
+        case .todo: return PiTaskTheme.infoColor
+        case .done: return PiTaskModuleAccent.task.color
+        case .archived: return .secondary
+        }
+    }
+
+    private func checkpointLevelColor(_ level: CheckpointLevel) -> Color {
+        switch level {
+        case .ok: return PiTaskTheme.okColor
+        case .warn: return PiTaskTheme.warnColor
+        case .error: return PiTaskTheme.errorColor
+        }
+    }
+
+    private func statusLabel(_ status: TaskStatus) -> String {
+        switch status {
+        case .active: return L10n.t("进行中", "Active")
+        case .todo: return L10n.t("待办", "Todo")
+        case .done: return L10n.t("已完成", "Done")
+        case .archived: return L10n.t("已归档", "Archived")
         }
     }
 }
 
+// MARK: - Create Task Sheet (Workbench Style)
+
 private struct CreateTaskSheetView: View {
     @Bindable var appState: PiTaskAppState
-    let parentId: String?
+    let defaultParentId: String?
     @Binding var isPresented: Bool
+    var onCreated: ((String, TaskStatus) -> Void)? = nil
 
     @State private var title = ""
     @State private var goal = ""
+    @State private var parentId = ""
     @State private var selectedProjectId = ""
+    @State private var status: TaskStatus = .active
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                PiTaskModuleIconBadge(.task, size: 24)
-                Text(parentId == nil ? L10n.t("新建任务", "New Task") : L10n.t("在 \(parentId!) 下新建子任务", "New Subtask under \(parentId!)"))
-                    .font(.system(size: 15, weight: .semibold))
+            HStack {
+                HStack(spacing: 8) {
+                    PiTaskModuleIconBadge(.task, size: 26)
+                    Text(parentId.isEmpty ? L10n.t("新建任务", "New Task") : L10n.t("新建子任务 · \(parentId)", "New Subtask · \(parentId)"))
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                Spacer()
+                Button {
+                    isPresented = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(PiTaskTheme.surfaceElevated, in: Circle())
+                }
+                .buttonStyle(.plain)
             }
 
-            TextField(L10n.t("任务标题", "Task title"), text: $title)
-                .textFieldStyle(.roundedBorder)
+            PiTaskFormField(L10n.t("任务标题", "Task Title")) {
+                PiTaskTextField(L10n.t("例如：支付回调链路异常排查与补偿", "e.g. Payment callback retry investigation"), text: $title)
+            }
 
-            if parentId == nil {
-                Picker(L10n.t("所属项目", "Project"), selection: $selectedProjectId) {
-                    Text(L10n.t("无归属项目", "No Project")).tag("")
-                    ForEach(appState.projects) { proj in
-                        Text("\(proj.name) (\(proj.slug))").tag(proj.id)
+            HStack(spacing: 12) {
+                PiTaskFormField(L10n.t("初始状态", "Initial Status")) {
+                    PiTaskSegmentedBar(
+                        selection: $status,
+                        items: [
+                            PiTaskSegmentedItem(TaskStatus.active, title: L10n.t("进行中", "Active")),
+                            PiTaskSegmentedItem(TaskStatus.todo, title: L10n.t("待办", "Todo")),
+                        ],
+                        compact: true
+                    )
+                }
+                .frame(width: 150)
+
+                PiTaskFormField(L10n.t("关联项目（可选）", "Project (Optional)")) {
+                    Picker("", selection: $selectedProjectId) {
+                        Text(L10n.t("无归属项目", "No Project")).tag("")
+                        ForEach(appState.projects.filter { !$0.archived }) { proj in
+                            Text("\(proj.name) (\(proj.slug))").tag(proj.id)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    .pitaskPickerChrome(compact: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
-            PiTaskSectionLabel(L10n.t("任务目标（写入任务 README.md）", "Goal (saved to Task README.md)"))
-            TextEditor(text: $goal)
-                .font(.system(size: 12.5))
-                .frame(height: 88)
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .background(PiTaskTheme.inputBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
+            PiTaskFormField(L10n.t("归属父任务（可选）", "Parent Task (Optional)")) {
+                Picker("", selection: $parentId) {
+                    Text(L10n.t("无（根任务）", "None (Root Task)")).tag("")
+                    ForEach(appState.allTasks.filter { $0.status != .archived }) { t in
+                        Text("\(t.id) · \(t.title)").tag(t.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .pitaskPickerChrome(compact: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            PiTaskFormField(L10n.t("任务目标（写入任务 README.md，可选）", "Goal (written to Task README.md)")) {
+                TextEditor(text: $goal)
+                    .font(.system(size: 12.5))
+                    .frame(height: 84)
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .background(PiTaskTheme.inputBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
+            }
 
             HStack {
+                Spacer()
                 Button(L10n.t("取消", "Cancel")) { isPresented = false }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                Spacer()
-                Button(L10n.t("创建", "Create")) {
-                    appState.createTask(title: title, parentId: parentId, projectId: selectedProjectId, goal: goal)
-                    isPresented = false
+                    .keyboardShortcut(.cancelAction)
+
+                Button {
+                    if let createdId = appState.createTask(
+                        title: title,
+                        parentId: parentId.isEmpty ? nil : parentId,
+                        projectId: selectedProjectId,
+                        status: status,
+                        goal: goal
+                    ) {
+                        onCreated?(createdId, status)
+                        isPresented = false
+                    }
+                } label: {
+                    Label(L10n.t("创建任务", "Create Task"), systemImage: "plus")
                 }
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 440)
-        .background(PiTaskTheme.canvasBackground)
+        .frame(width: 480)
+        .background(PiTaskTheme.cardBackground)
+        .onAppear {
+            if let defaultParentId, !defaultParentId.isEmpty {
+                parentId = defaultParentId
+            }
+        }
     }
 }

@@ -8,8 +8,8 @@ struct TaskWorkspaceWindowView: View {
     @Environment(\.openWindow) private var openWindow
 
     @State private var showInspector = true
-    @State private var sidebarWidth: CGFloat = 268
-    @State private var inspectorWidth: CGFloat = 340
+    @State private var sidebarWidth: CGFloat = 296
+    @State private var inspectorWidth: CGFloat = 380
     @State private var sidebarDragStart: CGFloat?
     @State private var inspectorDragStart: CGFloat?
 
@@ -120,7 +120,7 @@ struct TaskWorkspaceWindowView: View {
                     onDragBegan: { sidebarDragStart = sidebarWidth },
                     onDragChanged: { delta in
                         let base = sidebarDragStart ?? sidebarWidth
-                        sidebarWidth = min(max(base + delta, 220), 360)
+                        sidebarWidth = min(max(base + delta, 230), 440)
                     },
                     onDragEnded: { sidebarDragStart = nil }
                 )
@@ -136,7 +136,7 @@ struct TaskWorkspaceWindowView: View {
                         onDragBegan: { inspectorDragStart = inspectorWidth },
                         onDragChanged: { delta in
                             let base = inspectorDragStart ?? inspectorWidth
-                            inspectorWidth = min(max(base - delta, 290), 460)
+                            inspectorWidth = min(max(base - delta, 300), 560)
                         },
                         onDragEnded: { inspectorDragStart = nil }
                     )

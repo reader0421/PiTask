@@ -5,19 +5,24 @@ import SwiftUI
 
 private enum InspectorTab: String, CaseIterable, Identifiable {
     case overview
+    case files
     case milestones
-    case inbox
     case checkpoints
-    case listsAndSecrets
+    case inbox
+    case todos
+    case lists
+
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .overview: return L10n.t("概览", "Overview")
+        case .files: return L10n.t("文件", "Files")
         case .milestones: return L10n.t("里程碑", "Milestones")
-        case .inbox: return L10n.t("收件箱", "Inbox")
         case .checkpoints: return L10n.t("检查点", "Checkpoints")
-        case .listsAndSecrets: return L10n.t("清单", "Lists")
+        case .inbox: return L10n.t("收件箱", "Inbox")
+        case .todos: return L10n.t("待办", "Todos")
+        case .lists: return L10n.t("清单", "Lists")
         }
     }
 }
@@ -25,186 +30,728 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
 struct TaskInspectorPaneView: View {
     @Bindable var appState: PiTaskAppState
     @State private var tab: InspectorTab = .overview
-    @State private var newMilestoneTitle = ""
+    @State private var fileTreeNodes: [TaskFileNode] = []
+    @State private var scannedTaskDir: String = ""
+    @State private var selectedFileURL: URL?
+    @State private var selectedListID: Int64?
+    @State private var checkpointVisibleLimit = 20
+
+    // Inline / Sheet quick-create states
+    @State private var showAddMilestoneSheet = false
     @State private var newCheckpointSummary = ""
+    @State private var newCheckpointLevel: CheckpointLevel = .ok
     @State private var newTodoTitle = ""
 
     var body: some View {
         if let brief = appState.activeBrief {
-            VStack(spacing: 0) {
-                PiTaskSegmentedBar(
-                    selection: $tab,
-                    items: [
-                        PiTaskSegmentedItem(.overview, title: InspectorTab.overview.label),
-                        PiTaskSegmentedItem(.milestones, title: InspectorTab.milestones.label, badge: brief.milestones.isEmpty ? nil : "\(brief.milestones.count)"),
-                        PiTaskSegmentedItem(.inbox, title: InspectorTab.inbox.label, badge: brief.unreadInbox.isEmpty ? nil : "\(brief.unreadInbox.count)"),
-                        PiTaskSegmentedItem(.checkpoints, title: InspectorTab.checkpoints.label),
-                        PiTaskSegmentedItem(.listsAndSecrets, title: InspectorTab.listsAndSecrets.label),
-                    ],
-                    compact: true
-                )
-                .padding(10)
+            VStack(alignment: .leading, spacing: 0) {
+                // Flush borderless header + tab bar (Workbench style)
+                VStack(alignment: .leading, spacing: 10) {
+                    taskDetailHeader(brief)
 
-                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        PiTaskSegmentedBar(
+                            selection: $tab,
+                            items: InspectorTab.allCases.map { item in
+                                PiTaskSegmentedItem(item, title: item.label, badge: tabBadge(item, brief: brief))
+                            },
+                            compact: true
+                        )
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+                .background(PiTaskTheme.sidebarBackground)
+
+                Rectangle()
+                    .fill(PiTaskTheme.subtleBorder)
+                    .frame(height: 1)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         switch tab {
                         case .overview:
-                            overviewSection(brief)
+                            overviewTab(brief)
+                        case .files:
+                            filesTab(brief)
                         case .milestones:
-                            milestonesSection(brief)
-                        case .inbox:
-                            inboxSection(brief)
+                            milestonesTab(brief)
                         case .checkpoints:
-                            checkpointsAndTodosSection(brief)
-                        case .listsAndSecrets:
-                            listsAndSecretsSection(brief)
+                            checkpointsTab(brief)
+                        case .inbox:
+                            inboxTab(brief)
+                        case .todos:
+                            todosTab(brief)
+                        case .lists:
+                            listsAndSecretsTab(brief)
                         }
                     }
-                    .padding(12)
+                    .padding(14)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .onAppear {
+                syncFileTreeIfNeeded(taskDir: brief.taskDir)
+            }
+            .onChange(of: brief.taskDir) { _, newDir in
+                selectedFileURL = nil
+                selectedListID = nil
+                checkpointVisibleLimit = 20
+                syncFileTreeIfNeeded(taskDir: newDir)
+            }
+            .onChange(of: appState.turnEndedCounter) { _, _ in
+                rescanFileTree(taskDir: brief.taskDir)
+            }
+            .sheet(isPresented: $showAddMilestoneSheet) {
+                AddMilestoneSheetView(appState: appState, taskId: brief.task.id)
             }
         } else {
             PiTaskEmptyState(
-                icon: "info.circle",
-                title: L10n.t("未选择任务", "No Task Selected"),
-                subtitle: L10n.t("选中左侧任务后可在此查看里程碑 DAG、收件箱、检查点与宽表清单。", "Select a task to inspect milestones, inbox, checkpoints, and lists."),
+                icon: "doc.text.magnifyingglass",
+                title: L10n.t("选择一个任务", "Select a Task"),
+                subtitle: L10n.t("在左侧任务树中选择任务，即可查看任务文档、文件树、里程碑、收件箱、清单与检查点。", "Select a task to view README, files, milestones, inbox, lists, and checkpoints."),
                 accent: PiTaskModuleAccent.task.color
             )
         }
     }
 
-    // MARK: - Overview
+    private func syncFileTreeIfNeeded(taskDir: String) {
+        guard scannedTaskDir != taskDir else { return }
+        rescanFileTree(taskDir: taskDir)
+    }
+
+    private func rescanFileTree(taskDir: String) {
+        let dirURL = URL(fileURLWithPath: taskDir, isDirectory: true)
+        if FileManager.default.fileExists(atPath: dirURL.path) {
+            fileTreeNodes = TaskFileNode.scan(rootURL: dirURL)
+        } else {
+            fileTreeNodes = []
+        }
+        scannedTaskDir = taskDir
+    }
+
+    private func tabBadge(_ item: InspectorTab, brief: TaskBrief) -> String? {
+        switch item {
+        case .overview:
+            return nil
+        case .files:
+            let count = fileTreeNodes.reduce(0) { $0 + $1.fileCount }
+            return count > 0 ? "\(count)" : nil
+        case .milestones:
+            return brief.milestones.isEmpty ? nil : "\(brief.milestones.count)"
+        case .checkpoints:
+            return brief.recentCheckpoints.isEmpty ? nil : "\(brief.recentCheckpoints.count)"
+        case .inbox:
+            return brief.unreadInbox.isEmpty ? nil : "\(brief.unreadInbox.count)"
+        case .todos:
+            return brief.openTodos.isEmpty ? nil : "\(brief.openTodos.count)"
+        case .lists:
+            let total = brief.activeLists.count + brief.availableSecrets.count
+            return total > 0 ? "\(total)" : nil
+        }
+    }
+
+    // MARK: - Flush Borderless Task Header (Workbench Style)
+
+    private func taskDetailHeader(_ brief: TaskBrief) -> some View {
+        let linkedProject = appState.projects.first {
+            !brief.task.projectId.isEmpty && ($0.id == brief.task.projectId || $0.slug == brief.task.projectId)
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(brief.task.id)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(PiTaskModuleAccent.task.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(PiTaskModuleAccent.task.color.opacity(0.14))
+                    )
+                Text(brief.task.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+
+                Button {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: brief.taskDir, isDirectory: true))
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("在访达中打开任务目录", "Open Task Folder in Finder"))
+            }
+
+            // Status Menu + Parent Badge + Project Menu
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach([TaskStatus.active, .todo, .done, .archived], id: \.self) { st in
+                        Button(statusLabel(st)) {
+                            appState.updateTaskStatus(taskId: brief.task.id, status: st)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        PiTaskStatusBadge(statusLabel(brief.task.status), tone: taskStatusTone(brief.task.status), showDot: true)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                if let parent = brief.parent {
+                    Button {
+                        appState.selectedTaskId = parent.id
+                    } label: {
+                        PiTaskStatusBadge(L10n.t("父: \(parent.id)", "Parent: \(parent.id)"), tone: .neutral)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("跳转到父任务 \(parent.id)", "Jump to parent \(parent.id)"))
+                }
+
+                Menu {
+                    Button {
+                        appState.updateTaskProject(taskId: brief.task.id, projectId: "")
+                    } label: {
+                        if brief.task.projectId.isEmpty {
+                            Label(L10n.t("未关联项目", "No Project"), systemImage: "checkmark")
+                        } else {
+                            Text(L10n.t("未关联项目", "No Project"))
+                        }
+                    }
+                    Divider()
+                    ForEach(appState.projects.filter { !$0.archived }) { project in
+                        let isSelected = brief.task.projectId == project.id || brief.task.projectId == project.slug
+                        Button {
+                            appState.updateTaskProject(taskId: brief.task.id, projectId: project.id)
+                        } label: {
+                            if isSelected {
+                                Label(project.name, systemImage: "checkmark")
+                            } else {
+                                Text(project.name)
+                            }
+                        }
+                    }
+                } label: {
+                    let currentProjectName: String = {
+                        guard !brief.task.projectId.isEmpty else { return L10n.t("关联项目 ▾", "Project ▾") }
+                        if let proj = linkedProject {
+                            return "\(proj.name) ▾"
+                        }
+                        return "\(brief.task.projectId) ▾"
+                    }()
+                    PiTaskStatusBadge(currentProjectName, tone: brief.task.projectId.isEmpty ? .neutral : .info)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.t("设置或修改此任务所属的项目", "Assign project"))
+
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    // MARK: - Overview Tab (Workbench Summary Tiles + Highlight Cards + Rendered README)
 
     @ViewBuilder
-    private func overviewSection(_ brief: TaskBrief) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PiTaskSectionLabel(L10n.t("任务工作目录", "Task Directory"))
-            Text(brief.taskDir)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            Button {
-                NSWorkspace.shared.open(URL(fileURLWithPath: brief.taskDir, isDirectory: true))
-            } label: {
-                Label(L10n.t("在访达中打开", "Reveal in Finder"), systemImage: "folder")
-            }
-            .buttonStyle(PiTaskGhostButtonStyle())
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .pitaskCard(padding: 12)
+    private func overviewTab(_ brief: TaskBrief) -> some View {
+        let doneMilestones = brief.milestones.filter { $0.status == .done }.count
+        let activeMilestone = brief.milestones.first(where: { $0.status == .active })?.title
+        let fileCount = fileTreeNodes.reduce(0) { $0 + $1.fileCount }
 
-        VStack(alignment: .leading, spacing: 8) {
-            PiTaskSectionLabel(L10n.t("关联代码库", "Bound Repositories"))
-            if let repos = brief.project?.repositories, !repos.isEmpty {
+        // 2-column summary tiles grid
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            overviewSummaryTile(
+                title: L10n.t("里程碑", "Milestones"),
+                value: "\(doneMilestones)/\(brief.milestones.count)",
+                subtitle: activeMilestone ?? (brief.milestones.isEmpty ? L10n.t("暂无", "None") : L10n.t("全部已完成", "All Done")),
+                icon: "flag.fill",
+                accent: PiTaskModuleAccent.task.color
+            ) { tab = .milestones }
+
+            overviewSummaryTile(
+                title: L10n.t("任务文件", "Task Files"),
+                value: "\(fileCount)",
+                subtitle: L10n.t("点击浏览文件树", "Browse files"),
+                icon: "folder.fill",
+                accent: PiTaskTheme.warnColor
+            ) { tab = .files }
+
+            overviewSummaryTile(
+                title: L10n.t("收件箱", "Inbox"),
+                value: brief.unreadInbox.isEmpty ? L10n.t("0 未读", "0 unread") : L10n.t("\(brief.unreadInbox.count) 未读", "\(brief.unreadInbox.count) unread"),
+                subtitle: brief.unreadInbox.isEmpty ? L10n.t("已清空", "All clear") : L10n.t("待处理回执", "Pending items"),
+                icon: "tray.fill",
+                accent: brief.unreadInbox.isEmpty ? .secondary : PiTaskTheme.warnColor
+            ) { tab = .inbox }
+
+            overviewSummaryTile(
+                title: L10n.t("待办", "Todos"),
+                value: "\(brief.openTodos.count)",
+                subtitle: brief.openTodos.isEmpty ? L10n.t("无未完成待办", "No open todos") : L10n.t("进行中待办", "Open todos"),
+                icon: "checklist",
+                accent: brief.openTodos.isEmpty ? .secondary : PiTaskTheme.infoColor
+            ) { tab = .todos }
+
+            overviewSummaryTile(
+                title: L10n.t("清单 / 凭据", "Lists / Secrets"),
+                value: "\(brief.activeLists.count) · \(brief.availableSecrets.count)",
+                subtitle: L10n.t("清单 \(brief.activeLists.count) · 凭据槽 \(brief.availableSecrets.count)", "Lists \(brief.activeLists.count) · Secrets \(brief.availableSecrets.count)"),
+                icon: "tablecells",
+                accent: PiTaskModuleAccent.secret.color
+            ) { tab = .lists }
+
+            overviewSummaryTile(
+                title: L10n.t("检查点", "Checkpoints"),
+                value: "\(brief.recentCheckpoints.count)",
+                subtitle: brief.recentCheckpoints.first.map { ISO8601Clock.formatLocalShort($0.createdAt) } ?? L10n.t("暂无记录", "None"),
+                icon: "waveform.path.ecg",
+                accent: PiTaskTheme.okColor
+            ) { tab = .checkpoints }
+        }
+
+        // Latest Checkpoint Highlight Card
+        if let latest = brief.recentCheckpoints.first {
+            latestCheckpointCard(latest)
+                .contentShape(Rectangle())
+                .onTapGesture { tab = .checkpoints }
+        }
+
+        // Unread Inbox Banner Card
+        if !brief.unreadInbox.isEmpty {
+            unreadInboxBannerCard(brief)
+        }
+
+        // Bound Repositories Strip
+        if let repos = brief.project?.repositories, !repos.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                PiTaskSectionLabel(L10n.t("关联代码库 (\(repos.count))", "Bound Repositories (\(repos.count))"))
                 ForEach(repos, id: \.id) { repo in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(repo.name).font(.system(size: 12, weight: .semibold))
-                            Text(repo.path).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PiTaskModuleAccent.code.color)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(repo.name)
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                            Text(repo.path)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         Button {
                             NSWorkspace.shared.open(URL(fileURLWithPath: repo.path, isDirectory: true))
                         } label: {
                             Image(systemName: "arrow.up.forward.square")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
+                        .help(L10n.t("在访达中打开", "Reveal in Finder"))
                     }
                 }
-            } else {
-                Text(L10n.t("未绑定代码库（无代码库任务）", "No bound repositories (Repo-Optional task)"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .pitaskCard(padding: 12)
-
-        VStack(alignment: .leading, spacing: 8) {
-            PiTaskSectionLabel("README.md")
-            Text(brief.readmeExcerpt.isEmpty ? L10n.t("（暂无内容）", "(Empty)") : brief.readmeExcerpt)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .pitaskCard(padding: 12)
-    }
-
-    // MARK: - Milestones (DAG)
-
-    @ViewBuilder
-    private func milestonesSection(_ brief: TaskBrief) -> some View {
-        let doneCount = brief.milestones.filter { $0.status == .done }.count
-        if !brief.milestones.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    PiTaskSectionLabel(L10n.t("里程碑进度", "Milestone Progress"))
-                    Spacer()
-                    Text("\(doneCount)/\(brief.milestones.count)")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(PiTaskTheme.okColor)
-                }
-                PiTaskProgressBar(value: Double(doneCount) / Double(brief.milestones.count) * 100.0)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .pitaskCard(padding: 12)
         }
 
-        HStack(spacing: 6) {
-            TextField(L10n.t("新里程碑标题…", "New milestone title…"), text: $newMilestoneTitle)
-                .textFieldStyle(.roundedBorder)
-            Button(L10n.t("添加", "Add")) {
-                let title = newMilestoneTitle
-                newMilestoneTitle = ""
-                appState.addMilestone(taskId: brief.task.id, title: title)
+        // Rendered README.md Card
+        let readmeURL = URL(fileURLWithPath: brief.taskDir, isDirectory: true).appendingPathComponent("README.md")
+        let readmeFull = (try? String(contentsOf: readmeURL, encoding: .utf8)) ?? brief.readmeExcerpt
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.richtext")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PiTaskModuleAccent.task.color)
+                Text("README.md")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                Spacer()
+                Button {
+                    appState.copyToClipboard(readmeURL.path)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("复制 README 路径", "Copy README path"))
+
+                Button {
+                    NSWorkspace.shared.open(readmeURL)
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("外部编辑 README.md", "Open README.md"))
             }
-            .buttonStyle(PiTaskPrimaryButtonStyle())
-            .disabled(newMilestoneTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+            if readmeFull.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(L10n.t("（暂无内容）", "(Empty)"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            } else {
+                StreamingMarkdownView(String(readmeFull.prefix(16_000)))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pitaskCard(padding: 12)
+    }
+
+    private func overviewSummaryTile(
+        title: String,
+        value: String,
+        subtitle: String,
+        icon: String,
+        accent: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                    Text(title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                }
+                Text(value)
+                    .font(.system(size: 15, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pitaskCard(padding: 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func latestCheckpointCard(_ ckpt: CheckpointRecord) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                PiTaskStatusBadge(ckpt.level.rawValue.uppercased(), tone: levelTone(ckpt.level), showDot: true)
+                Text(L10n.t("最新检查点", "Latest Checkpoint"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(ISO8601Clock.formatLocalShort(ckpt.createdAt))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            Text(ckpt.summary)
+                .font(.system(size: 12.5))
+                .lineSpacing(3)
+                .textSelection(.enabled)
+            if let pct = ckpt.pct {
+                HStack(spacing: 8) {
+                    PiTaskProgressBar(value: Double(pct), tint: PiTaskTheme.okColor, height: 5)
+                    Text("\(pct)%")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pitaskCard(padding: 12)
+    }
+
+    private func unreadInboxBannerCard(_ brief: TaskBrief) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Label(L10n.t("未读回执 (\(brief.unreadInbox.count))", "Unread Inbox (\(brief.unreadInbox.count))"), systemImage: "tray.full.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(PiTaskTheme.warnColor)
+                Spacer()
+                Button(L10n.t("喂入对话", "Feed")) {
+                    appState.feedUnreadInboxToStream(taskId: brief.task.id)
+                }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.warnColor))
+
+                Button(L10n.t("全部已读", "Ack All")) {
+                    appState.ackAllInbox(taskId: brief.task.id)
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+            }
+            ForEach(brief.unreadInbox.prefix(3)) { item in
+                HStack(alignment: .top, spacing: 6) {
+                    Text("\(item.fromTaskId) · \(item.kind.rawValue)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text(item.summary)
+                        .font(.system(size: 11.5))
+                        .lineLimit(2)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pitaskCard(padding: 12, highlighted: true, accent: PiTaskTheme.warnColor)
+    }
+
+    // MARK: - Files Tab
+
+    @ViewBuilder
+    private func filesTab(_ brief: TaskBrief) -> some View {
+        let rootURL = URL(fileURLWithPath: brief.taskDir, isDirectory: true)
+        HStack {
+            Text(brief.task.path.isEmpty ? brief.taskDir : brief.task.path)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button {
+                rescanFileTree(taskDir: brief.taskDir)
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(PiTaskGhostButtonStyle())
+            .help(L10n.t("刷新文件树", "Refresh Files"))
+        }
+
+        TaskFileExplorerView(
+            nodes: fileTreeNodes,
+            rootURL: rootURL,
+            selectedURL: $selectedFileURL,
+            onCopyText: { appState.copyToClipboard($0) }
+        )
+    }
+
+    // MARK: - Milestones Tab (Workbench DAG Cards)
+
+    @ViewBuilder
+    private func milestonesTab(_ brief: TaskBrief) -> some View {
+        let doneCount = brief.milestones.filter { $0.status == .done }.count
+
+        HStack {
+            if !brief.milestones.isEmpty {
+                HStack(spacing: 6) {
+                    Text(L10n.t("完成进度", "Progress"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text("\(doneCount)/\(brief.milestones.count)")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(doneCount == brief.milestones.count ? PiTaskTheme.okColor : .primary)
+                }
+            } else {
+                PiTaskSectionLabel(L10n.t("里程碑 DAG", "Milestones DAG"))
+            }
+            Spacer()
+            Button {
+                showAddMilestoneSheet = true
+            } label: {
+                Label(L10n.t("新增里程碑", "Add Milestone"), systemImage: "plus")
+            }
+            .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+        }
+
+        if !brief.milestones.isEmpty {
+            PiTaskProgressBar(
+                value: Double(doneCount) / Double(brief.milestones.count) * 100.0,
+                tint: PiTaskTheme.okColor,
+                height: 5
+            )
         }
 
         if brief.milestones.isEmpty {
-            Text(L10n.t("暂未定义里程碑。", "No milestones defined yet."))
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+            PiTaskEmptyState(
+                icon: "flag",
+                title: L10n.t("暂无里程碑", "No Milestones"),
+                subtitle: L10n.t("点击右上角新增里程碑，支持前置依赖 DAG 校验。", "Add milestones with optional DAG dependencies."),
+                accent: PiTaskModuleAccent.task.color
+            )
+            .frame(minHeight: 220)
         } else {
-            ForEach(brief.milestones) { m in
-                HStack(alignment: .top, spacing: 8) {
-                    Button {
-                        let next: MilestoneStatus = (m.status == .done) ? .pending : .done
-                        appState.updateMilestoneStatus(taskId: brief.task.id, milestoneId: m.id, status: next)
-                    } label: {
-                        Image(systemName: m.status == .done ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(m.status == .done ? PiTaskTheme.okColor : .secondary)
-                    }
-                    .buttonStyle(.plain)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(m.id).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
-                            Text(m.title).font(.system(size: 12.5, weight: .medium))
-                        }
-                        HStack(spacing: 6) {
-                            PiTaskStatusBadge(m.status.rawValue, tone: m.status == .done ? .ok : (m.status == .blocked ? .error : .neutral))
-                            if m.ready {
-                                PiTaskStatusBadge(L10n.t("就绪", "ready"), tone: .ok, showDot: true)
-                            } else if !m.blockedBy.isEmpty {
-                                PiTaskStatusBadge(L10n.t("阻塞：\(m.blockedBy.joined(separator: ", "))", "blocked: \(m.blockedBy.joined(separator: ", "))"), tone: .warn)
+            ForEach(brief.milestones) { ms in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        milestoneStatusBadge(ms)
+                        Text(ms.id)
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if ms.status != .done {
+                            Button(L10n.t("完成", "Done")) {
+                                appState.updateMilestoneStatus(taskId: brief.task.id, milestoneId: ms.id, status: .done)
                             }
+                            .buttonStyle(PiTaskGhostButtonStyle())
                         }
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { ms.status },
+                                set: { appState.updateMilestoneStatus(taskId: brief.task.id, milestoneId: ms.id, status: $0) }
+                            )
+                        ) {
+                            Text(L10n.t("待开始", "Pending")).tag(MilestoneStatus.pending)
+                            Text(L10n.t("进行中", "Active")).tag(MilestoneStatus.active)
+                            Text(L10n.t("受阻", "Blocked")).tag(MilestoneStatus.blocked)
+                            Text(L10n.t("已完成", "Done")).tag(MilestoneStatus.done)
+                        }
+                        .labelsHidden()
+                        .frame(width: 82)
                     }
-                    Spacer()
+
+                    Text(ms.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+
+                    if !ms.note.isEmpty {
+                        Text(ms.note)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                    }
+
+                    if !ms.blockedBy.isEmpty {
+                        Text(L10n.t("等待前置：\(ms.blockedBy.joined(separator: ", "))", "Blocked by: \(ms.blockedBy.joined(separator: ", "))"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PiTaskTheme.warnColor)
+                    } else if ms.ready && ms.status == .pending {
+                        Text(L10n.t("前置已就绪，可开始推进", "Ready to start"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PiTaskTheme.okColor)
+                    }
                 }
-                .pitaskCard(padding: 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pitaskCard(
+                    padding: 12,
+                    highlighted: ms.status == .blocked,
+                    accent: PiTaskTheme.errorColor
+                )
             }
         }
     }
 
-    // MARK: - Inbox & Wake Policy
+    private func milestoneStatusBadge(_ ms: MilestoneRecord) -> some View {
+        switch ms.status {
+        case .done:
+            return PiTaskStatusBadge(L10n.t("已完成", "Done"), tone: .ok, showDot: true)
+        case .active:
+            return PiTaskStatusBadge(L10n.t("进行中", "Active"), tone: .info, showDot: true)
+        case .blocked:
+            return PiTaskStatusBadge(L10n.t("受阻", "Blocked"), tone: .error, showDot: true)
+        case .pending:
+            return PiTaskStatusBadge(ms.ready ? L10n.t("就绪", "Ready") : L10n.t("待开始", "Pending"), tone: ms.ready ? .ok : .neutral)
+        }
+    }
+
+    // MARK: - Checkpoints Tab (Workbench Paginated Cards)
 
     @ViewBuilder
-    private func inboxSection(_ brief: TaskBrief) -> some View {
+    private func checkpointsTab(_ brief: TaskBrief) -> some View {
+        let totalCount = brief.recentCheckpoints.count
+        let visibleCount = min(checkpointVisibleLimit, totalCount)
+        let visibleItems = Array(brief.recentCheckpoints.prefix(visibleCount))
+        let remainingCount = max(0, totalCount - visibleCount)
+
+        // Quick Add Checkpoint
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                PiTaskTextField(L10n.t("记录阶段检查点摘要…", "Record checkpoint summary…"), text: $newCheckpointSummary)
+                Picker("", selection: $newCheckpointLevel) {
+                    Text("OK").tag(CheckpointLevel.ok)
+                    Text("WARN").tag(CheckpointLevel.warn)
+                    Text("ERR").tag(CheckpointLevel.error)
+                }
+                .labelsHidden()
+                .frame(width: 68)
+                Button(L10n.t("记录", "Add")) {
+                    let s = newCheckpointSummary
+                    newCheckpointSummary = ""
+                    appState.addCheckpoint(taskId: brief.task.id, summary: s, level: newCheckpointLevel, pct: nil)
+                }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+                .disabled(newCheckpointSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+
+        if brief.recentCheckpoints.isEmpty {
+            PiTaskEmptyState(
+                icon: "checkmark.seal",
+                title: L10n.t("暂无检查点记录", "No Checkpoints Yet"),
+                accent: PiTaskModuleAccent.task.color
+            )
+            .frame(minHeight: 200)
+        } else {
+            HStack {
+                Text(L10n.t("共 \(totalCount) 条检查点（当前显示 \(visibleCount) 条）", "\(totalCount) checkpoints (showing \(visibleCount))"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if remainingCount > 0 {
+                    Button(L10n.t("展开全部", "Show All")) {
+                        checkpointVisibleLimit = totalCount
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                }
+            }
+
+            ForEach(visibleItems) { cp in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        PiTaskStatusBadge(cp.level.rawValue.uppercased(), tone: levelTone(cp.level), showDot: true)
+                        Text("#\(cp.id)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Text(cp.actor)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(ISO8601Clock.formatLocalShort(cp.createdAt))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(cp.summary)
+                        .font(.system(size: 12.5))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                    if let pct = cp.pct {
+                        HStack(spacing: 8) {
+                            PiTaskProgressBar(value: Double(pct), tint: PiTaskTheme.okColor, height: 4)
+                            Text("\(pct)%")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pitaskCard(padding: 12)
+            }
+
+            if remainingCount > 0 {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(L10n.t("加载更多（+\(min(20, remainingCount))）", "Load More (+\(min(20, remainingCount)))")) {
+                        checkpointVisibleLimit += 20
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    // MARK: - Inbox Tab
+
+    @ViewBuilder
+    private func inboxTab(_ brief: TaskBrief) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             PiTaskSectionLabel(L10n.t("自动唤醒策略", "Auto-Wake Policy"))
             PiTaskSegmentedBar(
@@ -223,111 +770,193 @@ struct TaskInspectorPaneView: View {
         .pitaskCard(padding: 12)
 
         if !brief.unreadInbox.isEmpty {
-            Button {
-                appState.feedUnreadInboxToStream(taskId: brief.task.id)
-            } label: {
-                Label(L10n.t("将 \(brief.unreadInbox.count) 条未读消息喂入对话流", "Feed \(brief.unreadInbox.count) Unread to Stream"), systemImage: "paperplane")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 8) {
+                Button {
+                    appState.feedUnreadInboxToStream(taskId: brief.task.id)
+                } label: {
+                    Label(L10n.t("喂入对话流 (\(brief.unreadInbox.count))", "Feed to Stream (\(brief.unreadInbox.count))"), systemImage: "paperplane")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+
+                Button(L10n.t("全部已读", "Ack All")) {
+                    appState.ackAllInbox(taskId: brief.task.id)
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
             }
-            .buttonStyle(PiTaskPrimaryButtonStyle())
         }
 
         if brief.unreadInbox.isEmpty {
-            Text(L10n.t("暂无未读收件箱消息。", "No unread inbox messages."))
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+            PiTaskEmptyState(
+                icon: "tray",
+                title: L10n.t("暂无未读收件箱消息", "No Unread Inbox Messages"),
+                accent: PiTaskModuleAccent.task.color
+            )
+            .frame(minHeight: 200)
         } else {
-            ForEach(brief.unreadInbox) { msg in
+            ForEach(brief.unreadInbox) { item in
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        PiTaskStatusBadge("#\(msg.id) · \(msg.kind.rawValue)", tone: msg.level == .error ? .error : (msg.level == .warn ? .warn : .info))
+                    HStack(spacing: 6) {
+                        PiTaskStatusBadge(item.kind.rawValue, tone: .neutral)
+                        PiTaskStatusBadge(item.level.rawValue.uppercased(), tone: levelTone(item.level), showDot: true)
+                        Text(item.fromTaskId)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
                         Spacer()
                         Button(L10n.t("已读", "Ack")) {
-                            appState.ackInboxMessage(id: msg.id)
+                            appState.ackInboxMessage(id: item.id)
                         }
                         .buttonStyle(PiTaskGhostButtonStyle())
                     }
-                    Text(msg.summary)
-                        .font(.system(size: 12))
+                    Text(item.summary)
+                        .font(.system(size: 12.5))
+                        .textSelection(.enabled)
+                    Text(ISO8601Clock.formatLocalShort(item.createdAt))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
                 }
-                .pitaskCard(padding: 10, highlighted: true, accent: PiTaskTheme.warnColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pitaskCard(padding: 12, highlighted: true, accent: PiTaskTheme.warnColor)
             }
         }
     }
 
-    // MARK: - Checkpoints & Todos
+    // MARK: - Todos Tab
 
     @ViewBuilder
-    private func checkpointsAndTodosSection(_ brief: TaskBrief) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PiTaskSectionLabel(L10n.t("检查点心跳", "Checkpoints"))
-            HStack(spacing: 6) {
-                TextField(L10n.t("记录阶段进展…", "Record checkpoint…"), text: $newCheckpointSummary)
-                    .textFieldStyle(.roundedBorder)
-                Button(L10n.t("记录", "Add")) {
-                    let s = newCheckpointSummary
-                    newCheckpointSummary = ""
-                    appState.addCheckpoint(taskId: brief.task.id, summary: s, pct: nil)
-                }
-                .buttonStyle(PiTaskPrimaryButtonStyle())
-                .disabled(newCheckpointSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    private func todosTab(_ brief: TaskBrief) -> some View {
+        HStack(spacing: 6) {
+            PiTaskTextField(L10n.t("新建待办事项…", "New todo item…"), text: $newTodoTitle)
+            Button(L10n.t("添加", "Add")) {
+                let t = newTodoTitle
+                newTodoTitle = ""
+                appState.addTodo(taskId: brief.task.id, title: t)
             }
-
-            ForEach(brief.recentCheckpoints) { cp in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        PiTaskStatusBadge(cp.level.rawValue.uppercased(), tone: cp.level == .error ? .error : (cp.level == .warn ? .warn : .ok))
-                        if let pct = cp.pct {
-                            PiTaskStatusBadge("\(pct)%", tone: .info)
-                        }
-                        Spacer()
-                        Text(cp.createdAt).font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
-                    Text(cp.summary).font(.system(size: 12))
-                }
-                .padding(.vertical, 4)
-                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
-            }
+            .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+            .disabled(newTodoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .pitaskCard(padding: 12)
 
-        VStack(alignment: .leading, spacing: 8) {
-            PiTaskSectionLabel(L10n.t("待办事项", "Open Todos"))
-            HStack(spacing: 6) {
-                TextField(L10n.t("新建待办…", "New todo…"), text: $newTodoTitle)
-                    .textFieldStyle(.roundedBorder)
-                Button(L10n.t("添加", "Add")) {
-                    let t = newTodoTitle
-                    newTodoTitle = ""
-                    appState.addTodo(taskId: brief.task.id, title: t)
-                }
-                .buttonStyle(PiTaskPrimaryButtonStyle())
-                .disabled(newTodoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-
+        if brief.openTodos.isEmpty {
+            PiTaskEmptyState(
+                icon: "checklist",
+                title: L10n.t("暂无未完成待办", "No Open Todos"),
+                accent: PiTaskModuleAccent.task.color
+            )
+            .frame(minHeight: 200)
+        } else {
             ForEach(brief.openTodos) { td in
-                HStack {
+                HStack(alignment: .top, spacing: 8) {
                     Button {
                         appState.completeTodo(id: td.id)
                     } label: {
                         Image(systemName: "circle")
+                            .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    Text(td.title).font(.system(size: 12))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(td.title)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .textSelection(.enabled)
+                        if !td.dueAt.isEmpty {
+                            Text(L10n.t("截止：\(td.dueAt)", "Due: \(td.dueAt)"))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(PiTaskTheme.warnColor)
+                        }
+                    }
                     Spacer()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pitaskCard(padding: 10)
+            }
+        }
+    }
+
+    // MARK: - Lists & Ephemeral Secrets Tab
+
+    @ViewBuilder
+    private func listsAndSecretsTab(_ brief: TaskBrief) -> some View {
+        // Structured Lists (Workbench switcher chips)
+        VStack(alignment: .leading, spacing: 10) {
+            PiTaskSectionLabel(L10n.t("结构化宽表清单 (\(brief.activeLists.count))", "Structured Lists (\(brief.activeLists.count))"))
+            if brief.activeLists.isEmpty {
+                Text(L10n.t("暂无关联清单，可通过 `pitask list create` 创建。", "No structured lists yet."))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            } else {
+                let activeList = brief.activeLists.first(where: { $0.id == selectedListID }) ?? brief.activeLists.first
+                if brief.activeLists.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(brief.activeLists, id: \.id) { list in
+                                let isSelected = activeList?.id == list.id
+                                Button {
+                                    selectedListID = list.id
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(list.title)
+                                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                        Text("\(list.activeRecordCount)")
+                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .padding(.horizontal, 4.5)
+                                            .padding(.vertical, 0.5)
+                                            .background((isSelected ? PiTaskModuleAccent.task.color : Color.secondary).opacity(0.16), in: Capsule())
+                                    }
+                                    .foregroundStyle(isSelected ? PiTaskModuleAccent.task.color : .primary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(isSelected ? PiTaskModuleAccent.task.color.opacity(0.14) : PiTaskTheme.inputBackground)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .stroke(isSelected ? PiTaskModuleAccent.task.color.opacity(0.4) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                if let list = activeList {
+                    let records = appState.activeListsRecords[list.id] ?? []
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(list.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Spacer()
+                            PiTaskStatusBadge("\(list.activeRecordCount) 条", tone: .neutral)
+                        }
+                        if records.isEmpty {
+                            Text(L10n.t("（暂无记录）", "(No records)"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(records.prefix(20)) { rec in
+                                let rowText = rec.data.sorted { $0.key < $1.key }
+                                    .map { "\($0.key): \($0.value.displayString)" }
+                                    .joined(separator: " · ")
+                                Text("#\(rec.id) \(rowText)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .padding(.vertical, 3)
+                                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+                            }
+                        }
+                    }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .pitaskCard(padding: 12)
-    }
 
-    // MARK: - Structured Lists & Ephemeral Secrets
-
-    @ViewBuilder
-    private func listsAndSecretsSection(_ brief: TaskBrief) -> some View {
+        // Ephemeral Secret Slots
         VStack(alignment: .leading, spacing: 8) {
-            PiTaskSectionLabel(L10n.t("关联临时环境变量槽", "Ephemeral Secret Slots"))
+            PiTaskSectionLabel(L10n.t("关联临时环境变量槽 (\(brief.availableSecrets.count))", "Ephemeral Secret Slots (\(brief.availableSecrets.count))"))
             if brief.availableSecrets.isEmpty {
                 Text(L10n.t("当前任务/项目暂无生效的临时凭据槽。", "No active secret slots bound to this task or project."))
                     .font(.system(size: 11.5))
@@ -360,37 +989,102 @@ struct TaskInspectorPaneView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .pitaskCard(padding: 12)
+    }
 
-        VStack(alignment: .leading, spacing: 8) {
-            PiTaskSectionLabel(L10n.t("结构化宽表清单", "Structured Lists"))
-            if brief.activeLists.isEmpty {
-                Text(L10n.t("当前任务暂无结构化清单。", "No structured lists created for this task."))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(brief.activeLists, id: \.id) { list in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(list.title).font(.system(size: 12, weight: .semibold))
-                            Spacer()
-                            PiTaskStatusBadge("\(list.activeRecordCount) rows", tone: .neutral)
-                        }
-                        let records = appState.activeListsRecords[list.id] ?? []
-                        ForEach(records.prefix(10)) { rec in
-                            let rowText = rec.data.sorted { $0.key < $1.key }
-                                .map { "\($0.key): \($0.value.displayString)" }
-                                .joined(separator: " · ")
-                            Text("#\(rec.id) \(rowText)")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+    // MARK: - Helpers
+
+    private func statusLabel(_ status: TaskStatus) -> String {
+        switch status {
+        case .active: return L10n.t("进行中", "Active")
+        case .todo: return L10n.t("待办", "Todo")
+        case .done: return L10n.t("已完成", "Done")
+        case .archived: return L10n.t("已归档", "Archived")
+        }
+    }
+
+    private func taskStatusTone(_ status: TaskStatus) -> PiTaskBadgeTone {
+        switch status {
+        case .active: return .ok
+        case .todo: return .info
+        case .done: return .tinted(PiTaskModuleAccent.task.color)
+        case .archived: return .neutral
+        }
+    }
+
+    private func levelTone(_ level: CheckpointLevel) -> PiTaskBadgeTone {
+        switch level {
+        case .ok: return .ok
+        case .warn: return .warn
+        case .error: return .error
+        }
+    }
+}
+
+// MARK: - Add Milestone Sheet (Workbench Style)
+
+private struct AddMilestoneSheetView: View {
+    @Bindable var appState: PiTaskAppState
+    @Environment(\.dismiss) private var dismiss
+
+    let taskId: String
+    @State private var title = ""
+    @State private var status: MilestoneStatus = .pending
+    @State private var dependsText = ""
+    @State private var note = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text(L10n.t("新增里程碑", "Add Milestone"))
+                    .font(.system(size: 15, weight: .semibold))
+                PiTaskStatusBadge(taskId, tone: .tinted(PiTaskModuleAccent.task.color))
+                Spacer()
+            }
+
+            PiTaskFormField(L10n.t("里程碑标题", "Title")) {
+                PiTaskTextField(L10n.t("例如：完成全量对账与切读验证", "e.g. Complete reconciliation & cutover"), text: $title)
+            }
+
+            PiTaskFormField(L10n.t("初始状态", "Initial Status")) {
+                PiTaskSegmentedBar(
+                    selection: $status,
+                    items: [
+                        PiTaskSegmentedItem(MilestoneStatus.pending, title: L10n.t("待开始", "Pending")),
+                        PiTaskSegmentedItem(MilestoneStatus.active, title: L10n.t("进行中", "Active")),
+                        PiTaskSegmentedItem(MilestoneStatus.blocked, title: L10n.t("受阻", "Blocked")),
+                    ],
+                    compact: true
+                )
+            }
+
+            PiTaskFormField(L10n.t("前置依赖 ID（逗号分隔，如 M-1, M-2）", "Depends On (comma-separated, e.g. M-1, M-2)")) {
+                PiTaskTextField("M-1, M-2", text: $dependsText, monospaced: true)
+            }
+
+            PiTaskFormField(L10n.t("备注（可选）", "Note (Optional)")) {
+                PiTaskTextField(L10n.t("验收口径或风险说明", "Acceptance criteria or notes"), text: $note)
+            }
+
+            HStack {
+                Spacer()
+                Button(L10n.t("取消", "Cancel")) { dismiss() }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Button(L10n.t("创建", "Create")) {
+                    let deps = dependsText
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    appState.addMilestone(taskId: taskId, title: title, status: status, dependsOn: deps, note: note)
+                    dismiss()
                 }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .pitaskCard(padding: 12)
+        .padding(20)
+        .frame(width: 440)
+        .background(PiTaskTheme.cardBackground)
     }
 }

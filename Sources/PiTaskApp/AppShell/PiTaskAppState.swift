@@ -33,6 +33,9 @@ public final class PiTaskAppState {
     // Workspace & Navigation
     public var projects: [ProjectDefinition] = []
     public var taskTree: [TaskTreeNode] = []
+    public var allTaskTree: [TaskTreeNode] = []
+    public var allTasks: [TaskRecord] = []
+    public var lastRefreshedAt: String?
     public var projectFilter: ProjectFilter = .all
     public var statusFilter: TaskStatusFilter = .activeAndTodo
     public var selectedTaskId: String? {
@@ -151,11 +154,15 @@ public final class PiTaskAppState {
             case let .project(pid): projectIdFilter = pid
             }
             let includeArchived = (statusFilter == .archived)
-            let rawTree = try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: includeArchived)
+            let fullTree = try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: true)
+            allTaskTree = fullTree
+            allTasks = try env.tasks.listTasks(projectId: projectIdFilter)
+            let rawTree = includeArchived ? fullTree : try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: false)
             taskTree = filterTree(rawTree, by: statusFilter)
             allSecretSlots = try env.secrets.list()
+            lastRefreshedAt = ISO8601Clock.nowString()
 
-            if selectedTaskId == nil, let first = taskTree.first {
+            if selectedTaskId == nil, let first = taskTree.first ?? allTaskTree.first {
                 selectedTaskId = first.task.id
             } else {
                 reloadSelectedTaskContext()
@@ -207,7 +214,14 @@ public final class PiTaskAppState {
 
     // MARK: - Task & Milestone Actions
 
-    public func createTask(title: String, parentId: String? = nil, projectId: String = "", goal: String = "") {
+    @discardableResult
+    public func createTask(
+        title: String,
+        parentId: String? = nil,
+        projectId: String = "",
+        status: TaskStatus = .active,
+        goal: String = ""
+    ) -> String? {
         do {
             let projSlug = projectId.isEmpty ? nil : (try? env.projects.find(projectId))?.slug
             let task = try env.tasks.createTask(
@@ -215,11 +229,40 @@ public final class PiTaskAppState {
                 parentId: parentId,
                 projectId: projectId,
                 projectSlug: projSlug,
-                status: .active,
+                status: status,
                 goal: goal
             )
             reloadAll()
             selectedTaskId = task.id
+            return task.id
+        } catch {
+            errorBanner = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func updateTaskStatus(taskId: String, status: TaskStatus) {
+        do {
+            _ = try env.tasks.updateTask(taskId, status: status)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func updateTaskProject(taskId: String, projectId: String) {
+        do {
+            _ = try env.tasks.updateTask(taskId, projectId: projectId)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func moveTaskSibling(taskId: String, direction: Int) {
+        do {
+            try env.tasks.moveTaskSibling(taskId: taskId, direction: direction)
+            reloadAll()
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -234,9 +277,15 @@ public final class PiTaskAppState {
         }
     }
 
-    public func addMilestone(taskId: String, title: String) {
+    public func addMilestone(
+        taskId: String,
+        title: String,
+        status: MilestoneStatus = .pending,
+        dependsOn: [String] = [],
+        note: String = ""
+    ) {
         do {
-            _ = try env.tasks.addMilestone(taskId: taskId, title: title)
+            _ = try env.tasks.addMilestone(taskId: taskId, title: title, status: status, note: note, dependsOn: dependsOn)
             reloadAll()
         } catch {
             errorBanner = error.localizedDescription
@@ -261,10 +310,22 @@ public final class PiTaskAppState {
         }
     }
 
-    public func addCheckpoint(taskId: String, summary: String, pct: Int?) {
+    public func ackAllInbox(taskId: String) {
         do {
-            _ = try env.tasks.addCheckpoint(taskId: taskId, summary: summary, level: .ok, pct: pct, actor: "user")
-            reloadSelectedTaskContext()
+            let unread = try env.tasks.listInbox(taskId: taskId, state: .unread)
+            for item in unread {
+                _ = try env.tasks.ackInbox(id: item.id)
+            }
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func addCheckpoint(taskId: String, summary: String, level: CheckpointLevel = .ok, pct: Int?) {
+        do {
+            _ = try env.tasks.addCheckpoint(taskId: taskId, summary: summary, level: level, pct: pct, actor: "user")
+            reloadAll()
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -273,7 +334,7 @@ public final class PiTaskAppState {
     public func addTodo(taskId: String, title: String) {
         do {
             _ = try env.todos.add(title: title, taskId: taskId, projectId: activeBrief?.task.projectId ?? "", actor: "user")
-            reloadSelectedTaskContext()
+            reloadAll()
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -282,7 +343,7 @@ public final class PiTaskAppState {
     public func completeTodo(id: String) {
         do {
             _ = try env.todos.updateStatus(id: id, status: .done)
-            reloadSelectedTaskContext()
+            reloadAll()
         } catch {
             errorBanner = error.localizedDescription
         }
