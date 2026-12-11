@@ -667,20 +667,20 @@ struct TaskInspectorPaneView: View {
                             }
                             .buttonStyle(PiTaskGhostButtonStyle())
                         }
-                        Picker(
-                            "",
+                        PiTaskSelect(
                             selection: Binding(
                                 get: { ms.status },
                                 set: { appState.updateMilestoneStatus(taskId: brief.task.id, milestoneId: ms.id, status: $0) }
-                            )
-                        ) {
-                            Text(L10n.t("待开始", "Pending")).tag(MilestoneStatus.pending)
-                            Text(L10n.t("进行中", "Active")).tag(MilestoneStatus.active)
-                            Text(L10n.t("受阻", "Blocked")).tag(MilestoneStatus.blocked)
-                            Text(L10n.t("已完成", "Done")).tag(MilestoneStatus.done)
-                        }
-                        .labelsHidden()
-                        .frame(width: 82)
+                            ),
+                            options: [
+                                PiTaskSelectOption(MilestoneStatus.pending, title: L10n.t("待开始", "Pending")),
+                                PiTaskSelectOption(MilestoneStatus.active, title: L10n.t("进行中", "Active")),
+                                PiTaskSelectOption(MilestoneStatus.blocked, title: L10n.t("受阻", "Blocked")),
+                                PiTaskSelectOption(MilestoneStatus.done, title: L10n.t("已完成", "Done")),
+                            ],
+                            compact: true
+                        )
+                        .frame(width: 88)
                     }
 
                     Text(ms.title)
@@ -741,13 +741,16 @@ struct TaskInspectorPaneView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 PiTaskTextField(L10n.t("记录阶段检查点摘要…", "Record checkpoint summary…"), text: $newCheckpointSummary)
-                Picker("", selection: $newCheckpointLevel) {
-                    Text("OK").tag(CheckpointLevel.ok)
-                    Text("WARN").tag(CheckpointLevel.warn)
-                    Text("ERR").tag(CheckpointLevel.error)
-                }
-                .labelsHidden()
-                .frame(width: 68)
+                PiTaskSelect(
+                    selection: $newCheckpointLevel,
+                    options: [
+                        PiTaskSelectOption(CheckpointLevel.ok, title: "OK"),
+                        PiTaskSelectOption(CheckpointLevel.warn, title: "WARN"),
+                        PiTaskSelectOption(CheckpointLevel.error, title: "ERR"),
+                    ],
+                    compact: true
+                )
+                .frame(width: 78)
                 Button(L10n.t("记录", "Add")) {
                     let s = newCheckpointSummary
                     newCheckpointSummary = ""

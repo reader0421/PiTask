@@ -119,25 +119,17 @@ struct CodeCommitGraphView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Picker("分支", selection: $selectedBranch) {
-                Text("全部分支").tag("")
-                if !localBranches.isEmpty {
-                    Section("本地分支") {
-                        ForEach(localBranches, id: \.self) { name in
-                            Text(name).tag(name)
-                        }
-                    }
-                }
-                if !remoteBranches.isEmpty {
-                    Section("远端分支") {
-                        ForEach(remoteBranches, id: \.self) { name in
-                            Text(name).tag(name)
-                        }
-                    }
-                }
-            }
-            .labelsHidden()
-            .frame(width: 170)
+            let branchOptions: [PiTaskSelectOption<String>] = [PiTaskSelectOption("", title: "全部分支")]
+                + localBranches.map { PiTaskSelectOption($0, title: $0) }
+                + remoteBranches.map { PiTaskSelectOption($0, title: "远端 · \($0)") }
+            PiTaskSelect(
+                selection: $selectedBranch,
+                options: branchOptions,
+                placeholder: "全部分支",
+                icon: "arrow.triangle.branch",
+                compact: true
+            )
+            .frame(width: 185)
             .onChange(of: selectedBranch) { _, _ in
                 Task { await loadInitial() }
             }

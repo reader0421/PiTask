@@ -106,23 +106,22 @@ struct CodeBranchCompareView: View {
 
     private var compareToolbar: some View {
         HStack(spacing: 8) {
+            let sourceOptions: [PiTaskSelectOption<String>] = refs.local.map { PiTaskSelectOption($0, title: $0) }
+                + refs.remote.map { PiTaskSelectOption($0, title: "远端 · \($0)") }
+            let targetOptions: [PiTaskSelectOption<String>] = refs.remote.map { PiTaskSelectOption($0, title: "远端 · \($0)") }
+                + refs.local.map { PiTaskSelectOption($0, title: $0) }
+
             Text("来源")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-            Picker("来源分支", selection: $source) {
-                if !refs.local.isEmpty {
-                    Section("本地分支") {
-                        ForEach(refs.local, id: \.self) { Text($0).tag($0) }
-                    }
-                }
-                if !refs.remote.isEmpty {
-                    Section("远端分支") {
-                        ForEach(refs.remote, id: \.self) { Text($0).tag($0) }
-                    }
-                }
-            }
-            .pitaskPickerChrome(compact: true)
-            .frame(width: 185)
+            PiTaskSelect(
+                selection: $source,
+                options: sourceOptions,
+                placeholder: "选择来源分支",
+                icon: "arrow.triangle.branch",
+                compact: true
+            )
+            .frame(width: 195)
             .onChange(of: source) { _, _ in Task { await runCompare() } }
 
             Image(systemName: "arrow.right")
@@ -132,20 +131,14 @@ struct CodeBranchCompareView: View {
             Text("目标")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-            Picker("目标分支", selection: $target) {
-                if !refs.remote.isEmpty {
-                    Section("远端分支") {
-                        ForEach(refs.remote, id: \.self) { Text($0).tag($0) }
-                    }
-                }
-                if !refs.local.isEmpty {
-                    Section("本地分支") {
-                        ForEach(refs.local, id: \.self) { Text($0).tag($0) }
-                    }
-                }
-            }
-            .pitaskPickerChrome(compact: true)
-            .frame(width: 185)
+            PiTaskSelect(
+                selection: $target,
+                options: targetOptions,
+                placeholder: "选择目标分支",
+                icon: "arrow.triangle.branch",
+                compact: true
+            )
+            .frame(width: 195)
             .onChange(of: target) { _, _ in Task { await runCompare() } }
 
             Button {

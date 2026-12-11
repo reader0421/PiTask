@@ -58,23 +58,35 @@ struct ProjectManagerWindowView: View {
 
                         Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             PiTaskSectionLabel(L10n.t("全局运行策略", "Global Preferences"))
-                            Picker(L10n.t("子任务派发", "Subtask Dispatch"), selection: $config.subtaskDispatchMode) {
-                                Text(L10n.t("人工确认（推荐）", "Confirm")).tag(SubtaskDispatchMode.confirm)
-                                Text(L10n.t("自动开跑", "Auto Start")).tag(SubtaskDispatchMode.auto)
-                            }
-                            .onChange(of: config.subtaskDispatchMode) { _, _ in
-                                try? config.save(to: appState.env.paths)
+                            PiTaskFormField(L10n.t("子任务派发", "Subtask Dispatch")) {
+                                PiTaskSelect(
+                                    selection: $config.subtaskDispatchMode,
+                                    options: [
+                                        PiTaskSelectOption(SubtaskDispatchMode.confirm, title: L10n.t("人工确认（推荐）", "Confirm")),
+                                        PiTaskSelectOption(SubtaskDispatchMode.auto, title: L10n.t("自动开跑", "Auto Start")),
+                                    ],
+                                    compact: true
+                                )
+                                .onChange(of: config.subtaskDispatchMode) { _, _ in
+                                    try? config.save(to: appState.env.paths)
+                                }
                             }
 
-                            Picker(L10n.t("默认唤醒策略", "Default Wake"), selection: $config.defaultWakePolicy) {
-                                Text(L10n.t("手动", "Manual")).tag(WakePolicy.manual)
-                                Text(L10n.t("高优唤醒", "Attention")).tag(WakePolicy.onAttention)
-                                Text(L10n.t("总是唤醒", "Always")).tag(WakePolicy.always)
-                            }
-                            .onChange(of: config.defaultWakePolicy) { _, _ in
-                                try? config.save(to: appState.env.paths)
+                            PiTaskFormField(L10n.t("默认唤醒策略", "Default Wake")) {
+                                PiTaskSelect(
+                                    selection: $config.defaultWakePolicy,
+                                    options: [
+                                        PiTaskSelectOption(WakePolicy.manual, title: L10n.t("手动", "Manual")),
+                                        PiTaskSelectOption(WakePolicy.onAttention, title: L10n.t("高优唤醒", "Attention")),
+                                        PiTaskSelectOption(WakePolicy.always, title: L10n.t("总是唤醒", "Always")),
+                                    ],
+                                    compact: true
+                                )
+                                .onChange(of: config.defaultWakePolicy) { _, _ in
+                                    try? config.save(to: appState.env.paths)
+                                }
                             }
                         }
                         .pitaskCard(padding: 10)
@@ -238,12 +250,15 @@ private struct ProjectDetailEditorView: View {
 
                         HStack {
                             TextField("Label", text: $newActionName).textFieldStyle(.roundedBorder).frame(width: 110)
-                            Picker("Kind", selection: $newActionKind) {
-                                Text("URL").tag(ExternalActionDefinition.Kind.url)
-                                Text("Command").tag(ExternalActionDefinition.Kind.command)
-                            }
-                            .labelsHidden()
-                            .frame(width: 90)
+                            PiTaskSelect(
+                                selection: $newActionKind,
+                                options: [
+                                    PiTaskSelectOption(ExternalActionDefinition.Kind.url, title: "URL"),
+                                    PiTaskSelectOption(ExternalActionDefinition.Kind.command, title: "Command"),
+                                ],
+                                compact: true
+                            )
+                            .frame(width: 98)
                             TextField("Template e.g. app://open?proj={{project_slug}}", text: $newActionTemplate)
                                 .textFieldStyle(.roundedBorder)
                             Button("Add") {

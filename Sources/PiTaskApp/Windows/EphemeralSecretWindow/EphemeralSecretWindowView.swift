@@ -233,29 +233,45 @@ private struct CreateSecretSlotSheet: View {
             TextField(L10n.t("槽位 ID（留空自动生成）", "Slot ID (optional, auto-generated)"), text: $id).textFieldStyle(.roundedBorder)
             TextField(L10n.t("名称说明", "Title"), text: $title).textFieldStyle(.roundedBorder)
 
-            Picker(L10n.t("作用域", "Scope"), selection: $scope) {
-                Text(L10n.t("全局", "Global")).tag(EphemeralConfigScope.global)
-                Text(L10n.t("项目级", "Project")).tag(EphemeralConfigScope.project)
-                Text(L10n.t("任务级", "Task")).tag(EphemeralConfigScope.task)
+            PiTaskFormField(L10n.t("作用域", "Scope")) {
+                PiTaskSegmentedBar(
+                    selection: $scope,
+                    items: [
+                        PiTaskSegmentedItem(EphemeralConfigScope.global, title: L10n.t("全局", "Global")),
+                        PiTaskSegmentedItem(EphemeralConfigScope.project, title: L10n.t("项目级", "Project")),
+                        PiTaskSegmentedItem(EphemeralConfigScope.task, title: L10n.t("任务级", "Task")),
+                    ],
+                    compact: true
+                )
             }
-            .pickerStyle(.segmented)
 
-            Picker(L10n.t("类型", "Kind"), selection: $kind) {
-                Text(L10n.t("环境变量", "Env Vars")).tag(EphemeralConfigKind.env)
-                Text(L10n.t("临时文件", "Temp File")).tag(EphemeralConfigKind.file)
+            PiTaskFormField(L10n.t("类型", "Kind")) {
+                PiTaskSegmentedBar(
+                    selection: $kind,
+                    items: [
+                        PiTaskSegmentedItem(EphemeralConfigKind.env, title: L10n.t("环境变量", "Env Vars")),
+                        PiTaskSegmentedItem(EphemeralConfigKind.file, title: L10n.t("临时文件", "Temp File")),
+                    ],
+                    compact: true
+                )
             }
-            .pickerStyle(.segmented)
 
             if kind == .env {
-                TextField(L10n.t("逗号分隔键名（如 STRIPE_KEY,DB_URL）", "Comma-separated keys (e.g. STRIPE_KEY,DB_URL)"), text: $keysText)
-                    .textFieldStyle(.roundedBorder)
+                PiTaskTextField(L10n.t("逗号分隔键名（如 STRIPE_KEY,DB_URL）", "Comma-separated keys (e.g. STRIPE_KEY,DB_URL)"), text: $keysText, monospaced: true)
             }
 
-            Picker(L10n.t("有效期", "TTL"), selection: $ttlHours) {
-                Text(L10n.t("1 小时", "1h")).tag(1)
-                Text(L10n.t("4 小时", "4h")).tag(4)
-                Text(L10n.t("24 小时", "24h")).tag(24)
-                Text(L10n.t("7 天", "7d")).tag(168)
+            PiTaskFormField(L10n.t("有效期", "TTL")) {
+                PiTaskSelect(
+                    selection: $ttlHours,
+                    options: [
+                        PiTaskSelectOption(1, title: L10n.t("1 小时", "1h")),
+                        PiTaskSelectOption(4, title: L10n.t("4 小时", "4h")),
+                        PiTaskSelectOption(24, title: L10n.t("24 小时", "24h")),
+                        PiTaskSelectOption(168, title: L10n.t("7 天", "7d")),
+                    ],
+                    icon: "clock",
+                    compact: true
+                )
             }
 
             HStack {

@@ -59,16 +59,18 @@ struct TaskTreeSidebarView: View {
 
             // Optional Project Filter
             if !appState.projects.isEmpty {
-                Picker(L10n.t("项目", "Project"), selection: $appState.projectFilter) {
-                    Text(L10n.t("全部项目", "All Projects")).tag(ProjectFilter.all)
-                    Text(L10n.t("无归属项目", "No Project")).tag(ProjectFilter.none)
-                    Divider()
-                    ForEach(appState.projects.filter { !$0.archived }) { proj in
-                        Text(proj.name).tag(ProjectFilter.project(proj.id))
-                    }
+                let projectOptions: [PiTaskSelectOption<ProjectFilter>] = [
+                    PiTaskSelectOption(.all, title: L10n.t("全部项目", "All Projects")),
+                    PiTaskSelectOption(.none, title: L10n.t("无归属项目", "No Project")),
+                ] + appState.projects.filter { !$0.archived }.map {
+                    PiTaskSelectOption(.project($0.id), title: $0.name)
                 }
-                .pickerStyle(.menu)
-                .pitaskPickerChrome(compact: true)
+                PiTaskSelect(
+                    selection: $appState.projectFilter,
+                    options: projectOptions,
+                    icon: "folder",
+                    compact: true
+                )
                 .padding(.horizontal, 10)
                 .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
             }
@@ -599,28 +601,24 @@ private struct CreateTaskSheetView: View {
                 .frame(width: 150)
 
                 PiTaskFormField(L10n.t("关联项目（可选）", "Project (Optional)")) {
-                    Picker("", selection: $selectedProjectId) {
-                        Text(L10n.t("无归属项目", "No Project")).tag("")
-                        ForEach(appState.projects.filter { !$0.archived }) { proj in
-                            Text("\(proj.name) (\(proj.slug))").tag(proj.id)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .pitaskPickerChrome(compact: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    PiTaskSelect(
+                        selection: $selectedProjectId,
+                        options: [PiTaskSelectOption("", title: L10n.t("无归属项目", "No Project"))]
+                            + appState.projects.filter { !$0.archived }.map { PiTaskSelectOption($0.id, title: "\($0.name) (\($0.slug))") },
+                        icon: "folder",
+                        compact: true
+                    )
                 }
             }
 
             PiTaskFormField(L10n.t("归属父任务（可选）", "Parent Task (Optional)")) {
-                Picker("", selection: $parentId) {
-                    Text(L10n.t("无（根任务）", "None (Root Task)")).tag("")
-                    ForEach(appState.allTasks.filter { $0.status != .archived }) { t in
-                        Text("\(t.id) · \(t.title)").tag(t.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .pitaskPickerChrome(compact: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                PiTaskSelect(
+                    selection: $parentId,
+                    options: [PiTaskSelectOption("", title: L10n.t("无（根任务）", "None (Root Task)"))]
+                        + appState.allTasks.filter { $0.status != .archived }.map { PiTaskSelectOption($0.id, title: "\($0.id) · \($0.title)") },
+                    icon: "checklist",
+                    compact: true
+                )
             }
 
             PiTaskFormField(L10n.t("任务目标（写入任务 README.md，可选）", "Goal (written to Task README.md)")) {

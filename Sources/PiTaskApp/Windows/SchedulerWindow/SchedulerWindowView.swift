@@ -209,10 +209,12 @@ private struct CreateJobSheet: View {
             }
             TextField(L10n.t("告警投递的目标任务 ID（可选）", "Target Task ID for Inbox alerts (optional)"), text: $targetTaskId)
                 .textFieldStyle(.roundedBorder)
-            Picker(L10n.t("入箱触发条件", "Inbox Trigger"), selection: $inboxTrigger) {
-                ForEach(JobInboxTrigger.allCases, id: \.self) { t in
-                    Text(t.rawValue).tag(t)
-                }
+            PiTaskFormField(L10n.t("入箱触发条件", "Inbox Trigger")) {
+                PiTaskSelect(
+                    selection: $inboxTrigger,
+                    options: JobInboxTrigger.allCases.map { PiTaskSelectOption($0, title: $0.rawValue) },
+                    compact: true
+                )
             }
 
             HStack {
