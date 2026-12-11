@@ -92,13 +92,14 @@ public struct PiTaskWindowHeader<Center: View, Trailing: View>: View {
             }
             .padding(.leading, reserveTrafficLights ? 78 : 14)
             .padding(.trailing, 14)
-            .frame(height: 42)
+            .frame(height: 40)
             .background(PiTaskTheme.headerBackground)
 
             Rectangle()
                 .fill(PiTaskTheme.subtleBorder)
                 .frame(height: 1)
         }
+        .background(PiTaskWindowDoubleClickZoomBridge())
     }
 }
 
@@ -433,27 +434,29 @@ private struct PiTaskSidebarRowModifier: ViewModifier {
     @State private var isHovered = false
 
     func body(content: Content) -> some View {
-        HStack(spacing: 0) {
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .fill(isSelected ? accent : Color.clear)
-                .frame(width: 2.5)
-                .padding(.vertical, 5)
-            content
-                .padding(.leading, 8)
-                .padding(.trailing, 10)
-                .padding(.vertical, 7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? accent.opacity(0.14) : (isHovered ? PiTaskTheme.surfaceElevated.opacity(0.75) : Color.clear))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(isSelected ? accent.opacity(0.28) : Color.clear, lineWidth: 1)
-        )
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
+        content
+            .padding(.leading, 10)
+            .padding(.trailing, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? accent.opacity(0.14) : (isHovered ? PiTaskTheme.surfaceElevated.opacity(0.75) : Color.clear))
+            )
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(accent)
+                        .frame(width: 2.5)
+                        .padding(.vertical, 5)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isSelected ? accent.opacity(0.28) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
     }
 }
 
@@ -780,5 +783,88 @@ public struct PiTaskFormField<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Enables native full-size content view & double-click-to-zoom on hidden-titlebar windows.
+private struct PiTaskWindowDoubleClickZoomBridge: NSViewRepresentable {
+    final class Coordinator {
+        weak var window: NSWindow?
+        var monitor: Any?
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        @MainActor
+        func attach(to window: NSWindow?) {
+            guard let window else { return }
+            window.styleMask.insert(.fullSizeContentView)
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.backgroundColor = NSColor(PiTaskTheme.canvasBackground)
+
+            guard self.window !== window else { return }
+            self.window = window
+
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak window] event in
+                guard let window,
+                      event.window === window,
+                      event.clickCount == 2 else {
+                    return event
+                }
+
+                let windowHeight = window.frame.height
+                let clickY = event.locationInWindow.y
+                guard clickY >= (windowHeight - 42) else {
+                    return event
+                }
+
+                if let hitView = window.contentView?.superview?.hitTest(event.locationInWindow) {
+                    var current: NSView? = hitView
+                    while let v = current {
+                        if v is NSControl {
+                            return event
+                        }
+                        current = v.superview
+                    }
+                }
+
+                window.performZoom(nil)
+                return event
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            context.coordinator.attach(to: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            context.coordinator.attach(to: nsView.window)
+        }
+    }
+}
+
+public extension View {
+    /// Extends content cleanly into macOS hidden-titlebar top safe area for unified single-bar window chrome.
+    func pitaskWindowChrome() -> some View {
+        self.ignoresSafeArea(.container, edges: .top)
     }
 }

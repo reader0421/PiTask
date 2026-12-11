@@ -9,6 +9,7 @@ struct PiTaskApp: App {
     var body: some Scene {
         WindowGroup("PiTask", id: "task-workspace") {
             TaskWorkspaceWindowView(appState: appState)
+                .pitaskWindowChrome()
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)
@@ -16,6 +17,7 @@ struct PiTaskApp: App {
         WindowGroup(L10n.t("代码", "Code"), id: "code-workspace") {
             CodeWorkspaceWindowView()
                 .environment(appState)
+                .pitaskWindowChrome()
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 820)
@@ -24,6 +26,7 @@ struct PiTaskApp: App {
             if let repoID {
                 CodeRepositoryWindowView(repositoryID: repoID)
                     .environment(appState)
+                    .pitaskWindowChrome()
             }
         }
         .windowStyle(.hiddenTitleBar)
@@ -31,18 +34,21 @@ struct PiTaskApp: App {
 
         Window(L10n.t("临时环境变量", "Ephemeral Secrets"), id: "ephemeral-secrets") {
             EphemeralSecretWindowView(appState: appState)
+                .pitaskWindowChrome()
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 820, height: 560)
 
         Window(L10n.t("项目管理", "Projects"), id: "project-manager") {
             ProjectManagerWindowView(appState: appState)
+                .pitaskWindowChrome()
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 860, height: 600)
 
         Window(L10n.t("定时调度", "Scheduler"), id: "scheduler") {
             SchedulerWindowView(appState: appState)
+                .pitaskWindowChrome()
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 880, height: 580)
