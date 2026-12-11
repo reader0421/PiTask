@@ -1,0 +1,150 @@
+import AppKit
+import SwiftUI
+
+/// Native AppKit `NSTextView` composer modeled after Claude Desktop / ChatGPT / Codex:
+/// - `Return` submits immediately (respecting CJK IME `hasMarkedText()` so pinyin confirmation never accidentally submits!)
+/// - `Shift+Return` inserts a newline
+/// - Dynamically grows from 1 line up to `maxHeight`, then scrolls smoothly
+public struct BigThreeComposerTextView: NSViewRepresentable {
+    @Binding public var text: String
+    public let placeholder: String
+    public let minHeight: CGFloat
+    public let maxHeight: CGFloat
+    public let onSubmit: () -> Void
+
+    @Binding public var measuredHeight: CGFloat
+
+    public init(
+        text: Binding<String>,
+        measuredHeight: Binding<CGFloat>,
+        placeholder: String,
+        minHeight: CGFloat = 34,
+        maxHeight: CGFloat = 180,
+        onSubmit: @escaping () -> Void
+    ) {
+        self._text = text
+        self._measuredHeight = measuredHeight
+        self.placeholder = placeholder
+        self.minHeight = minHeight
+        self.maxHeight = maxHeight
+        self.onSubmit = onSubmit
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    public func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+
+        let textView = ComposerNSTextView()
+        textView.delegate = context.coordinator
+        textView.onSubmit = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onSubmit()
+        }
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.drawsBackground = false
+        textView.font = NSFont.systemFont(ofSize: 13.5)
+        textView.textColor = NSColor.labelColor
+        textView.insertionPointColor = NSColor.labelColor
+        textView.textContainerInset = NSSize(width: 2, height: 6)
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.lineFragmentPadding = 2
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        textView.defaultParagraphStyle = paragraph
+        textView.typingAttributes = [
+            .font: NSFont.systemFont(ofSize: 13.5),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraph,
+        ]
+
+        scrollView.documentView = textView
+        context.coordinator.textView = textView
+        textView.string = text
+        context.coordinator.recalculateHeight()
+        return scrollView
+    }
+
+    public func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = context.coordinator.textView else { return }
+        if textView.string != text {
+            textView.string = text
+            context.coordinator.recalculateHeight()
+        }
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: BigThreeComposerTextView
+        weak var textView: ComposerNSTextView?
+
+        init(_ parent: BigThreeComposerTextView) {
+            self.parent = parent
+        }
+
+        public func textDidChange(_ notification: Notification) {
+            guard let tv = textView else { return }
+            if parent.text != tv.string {
+                parent.text = tv.string
+            }
+            recalculateHeight()
+        }
+
+        func recalculateHeight() {
+            guard let tv = textView,
+                  let layoutManager = tv.layoutManager,
+                  let container = tv.textContainer
+            else { return }
+            layoutManager.ensureLayout(for: container)
+            let usedRect = layoutManager.usedRect(for: container)
+            let target = min(max(usedRect.height + 14, parent.minHeight), parent.maxHeight)
+            if abs(parent.measuredHeight - target) > 0.5 {
+                DispatchQueue.main.async {
+                    self.parent.measuredHeight = target
+                }
+            }
+        }
+    }
+}
+
+final class ComposerNSTextView: NSTextView {
+    var onSubmit: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        // Return / Numpad Enter
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if isReturn {
+            // Never intercept Return while Chinese/Japanese IME composition is active!
+            if hasMarkedText() {
+                super.keyDown(with: event)
+                return
+            }
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if modifiers.contains(.shift) || modifiers.contains(.option) {
+                insertNewline(nil)
+                return
+            }
+            onSubmit?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}

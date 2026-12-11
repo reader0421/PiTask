@@ -292,9 +292,41 @@ public final class PiTaskAppState {
         Task {
             do {
                 _ = try await runtime.prompt(taskId: taskId, message: trimmed)
+                await refreshLiveModelLabel(for: taskId)
             } catch {
                 self.errorBanner = error.localizedDescription
             }
+        }
+    }
+
+    public func refreshLiveModelLabel(for taskId: String) async {
+        guard let sess = await runtime.existingSession(for: taskId) else { return }
+        if let state = try? await sess.getState(),
+           case let .object(data) = state.data,
+           case let .object(model) = data["model"]
+        {
+            if case let .string(name) = model["name"], !name.isEmpty {
+                currentModelLabel = name
+            } else if case let .string(id) = model["id"], !id.isEmpty {
+                currentModelLabel = id
+            }
+        }
+    }
+
+    public func copyAttachmentToTaskArtifacts(taskId: String, sourceURL: URL) -> String? {
+        guard let task = try? env.tasks.requireTask(taskId) else { return nil }
+        let artifactsDir = env.paths.resolveRelativeDataPath(task.path).appendingPathComponent("artifacts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: artifactsDir, withIntermediateDirectories: true)
+        let dest = artifactsDir.appendingPathComponent(sourceURL.lastPathComponent)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            try? FileManager.default.removeItem(at: dest)
+        }
+        do {
+            try FileManager.default.copyItem(at: sourceURL, to: dest)
+            return dest.path
+        } catch {
+            errorBanner = error.localizedDescription
+            return nil
         }
     }
 
