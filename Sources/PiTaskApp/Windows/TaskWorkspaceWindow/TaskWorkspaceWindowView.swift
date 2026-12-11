@@ -16,7 +16,7 @@ struct TaskWorkspaceWindowView: View {
                     Text(err)
                         .font(.caption)
                     Spacer()
-                    Button("Dismiss") { appState.errorBanner = nil }
+                    Button(L10n.t("关闭", "Dismiss")) { appState.errorBanner = nil }
                         .buttonStyle(.borderless)
                         .font(.caption)
                 }
@@ -45,37 +45,37 @@ struct TaskWorkspaceWindowView: View {
                 Button {
                     appState.reloadAll()
                 } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                    Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
                 }
 
                 Button {
                     openWindow(id: "code-workspace")
                 } label: {
-                    Label("Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                    Label(L10n.t("代码检视", "Code"), systemImage: "chevron.left.forwardslash.chevron.right")
                 }
 
                 Button {
                     openWindow(id: "project-manager")
                 } label: {
-                    Label("Projects", systemImage: "folder.badge.gearshape")
+                    Label(L10n.t("项目管理", "Projects"), systemImage: "folder.badge.gearshape")
                 }
 
                 Button {
                     openWindow(id: "scheduler")
                 } label: {
-                    Label("Scheduler", systemImage: "clock.arrow.2.circlepath")
+                    Label(L10n.t("定时调度", "Scheduler"), systemImage: "clock.arrow.2.circlepath")
                 }
 
                 Button {
                     openWindow(id: "ephemeral-secrets")
                 } label: {
-                    Label("Secrets (\(appState.allSecretSlots.count))", systemImage: "lock.shield")
+                    Label(L10n.t("临时凭据 (\(appState.allSecretSlots.count))", "Secrets (\(appState.allSecretSlots.count))"), systemImage: "lock.shield")
                 }
 
                 Button {
                     showInspector.toggle()
                 } label: {
-                    Label("Inspector", systemImage: "sidebar.right")
+                    Label(L10n.t("详情栏", "Inspector"), systemImage: "sidebar.right")
                 }
             }
         }

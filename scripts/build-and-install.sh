@@ -42,7 +42,12 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
+  <string>zh-Hans</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
   <key>CFBundleExecutable</key>
   <string>PiTaskApp</string>
   <key>CFBundleIdentifier</key>

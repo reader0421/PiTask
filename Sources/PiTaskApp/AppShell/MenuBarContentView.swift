@@ -1,4 +1,5 @@
 import PiTaskCore
+import PiTaskDesignSystem
 import SwiftUI
 
 struct MenuBarContentView: View {
@@ -19,13 +20,13 @@ struct MenuBarContentView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Label("Running Streams: \(appState.runningTaskCount)", systemImage: "play.circle.fill")
-                    .foregroundStyle(appState.runningTaskCount > 0 ? .green : .secondary)
-                Label("Waiting Input: \(appState.waitingInputCount)", systemImage: "hand.raised.fill")
-                    .foregroundStyle(appState.waitingInputCount > 0 ? .red : .secondary)
-                Label("Unread Inbox: \(appState.totalUnreadInboxCount)", systemImage: "tray.full.fill")
-                    .foregroundStyle(appState.totalUnreadInboxCount > 0 ? .orange : .secondary)
-                Label("Active Secret Slots: \(appState.allSecretSlots.count)", systemImage: "lock.shield.fill")
+                Label(L10n.t("运行中任务流：\(appState.runningTaskCount)", "Running Streams: \(appState.runningTaskCount)"), systemImage: "play.circle.fill")
+                    .foregroundStyle(appState.runningTaskCount > 0 ? Color.green : Color.secondary)
+                Label(L10n.t("等待人工确认：\(appState.waitingInputCount)", "Waiting Input: \(appState.waitingInputCount)"), systemImage: "hand.raised.fill")
+                    .foregroundStyle(appState.waitingInputCount > 0 ? Color.red : Color.secondary)
+                Label(L10n.t("未读收件箱：\(appState.totalUnreadInboxCount)", "Unread Inbox: \(appState.totalUnreadInboxCount)"), systemImage: "tray.full.fill")
+                    .foregroundStyle(appState.totalUnreadInboxCount > 0 ? Color.orange : Color.secondary)
+                Label(L10n.t("生效中临时凭据槽：\(appState.allSecretSlots.count)", "Active Secret Slots: \(appState.allSecretSlots.count)"), systemImage: "lock.shield.fill")
                     .foregroundStyle(appState.allSecretSlots.isEmpty ? Color.secondary : Color.blue)
             }
             .font(.subheadline)
@@ -36,7 +37,7 @@ struct MenuBarContentView: View {
                 openWindow(id: "task-workspace")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label("Open Task Workspace", systemImage: "rectangle.split.3x1")
+                Label(L10n.t("打开任务主工作台", "Open Task Workspace"), systemImage: "rectangle.split.3x1")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
@@ -45,7 +46,7 @@ struct MenuBarContentView: View {
                 openWindow(id: "code-workspace")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label("Open Code Workspace", systemImage: "chevron.left.forwardslash.chevron.right")
+                Label(L10n.t("打开综合代码检视窗", "Open Code Workspace"), systemImage: "chevron.left.forwardslash.chevron.right")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
@@ -54,7 +55,7 @@ struct MenuBarContentView: View {
                 openWindow(id: "project-manager")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label("Open Projects", systemImage: "folder.badge.gearshape")
+                Label(L10n.t("打开项目管理", "Open Projects"), systemImage: "folder.badge.gearshape")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
@@ -63,7 +64,7 @@ struct MenuBarContentView: View {
                 openWindow(id: "scheduler")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label("Open Scheduler", systemImage: "clock.arrow.2.circlepath")
+                Label(L10n.t("打开定时调度", "Open Scheduler"), systemImage: "clock.arrow.2.circlepath")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
@@ -72,14 +73,14 @@ struct MenuBarContentView: View {
                 openWindow(id: "ephemeral-secrets")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {
-                Label("Open Ephemeral Secrets", systemImage: "key.fill")
+                Label(L10n.t("打开临时环境变量", "Open Ephemeral Secrets"), systemImage: "key.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
 
             Divider()
 
-            Button("Quit PiTask") {
+            Button(L10n.t("退出 PiTask", "Quit PiTask")) {
                 NSApp.terminate(nil)
             }
             .buttonStyle(.borderless)

@@ -1,14 +1,25 @@
 import AppKit
 import PiTaskCore
+import PiTaskDesignSystem
 import SwiftUI
 
 private enum InspectorTab: String, CaseIterable, Identifiable {
-    case overview = "Overview"
-    case milestones = "Milestones"
-    case inbox = "Inbox"
-    case checkpoints = "Checkpoints"
-    case listsAndSecrets = "Lists & Secrets"
+    case overview
+    case milestones
+    case inbox
+    case checkpoints
+    case listsAndSecrets
     var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .overview: return L10n.t("概览", "Overview")
+        case .milestones: return L10n.t("里程碑", "Milestones")
+        case .inbox: return L10n.t("收件箱", "Inbox")
+        case .checkpoints: return L10n.t("检查点", "Checkpoints")
+        case .listsAndSecrets: return L10n.t("清单与凭据", "Lists & Secrets")
+        }
+    }
 }
 
 struct TaskInspectorPaneView: View {
@@ -21,9 +32,9 @@ struct TaskInspectorPaneView: View {
     var body: some View {
         if let brief = appState.activeBrief {
             VStack(spacing: 0) {
-                Picker("Inspector", selection: $tab) {
+                Picker(L10n.t("详情", "Inspector"), selection: $tab) {
                     ForEach(InspectorTab.allCases) { item in
-                        Text(LocalizedStringKey(item.rawValue)).tag(item)
+                        Text(item.label).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -51,7 +62,7 @@ struct TaskInspectorPaneView: View {
                 }
             }
         } else {
-            ContentUnavailableView("No Task Selected", systemImage: "info.circle")
+            ContentUnavailableView(L10n.t("未选择任务", "No Task Selected"), systemImage: "info.circle")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -60,7 +71,7 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func overviewSection(_ brief: TaskBrief) -> some View {
-        GroupBox("Task Directory") {
+        GroupBox(L10n.t("任务工作目录", "Task Directory")) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(brief.taskDir)
                     .font(.caption.monospaced())
@@ -68,7 +79,7 @@ struct TaskInspectorPaneView: View {
                 Button {
                     NSWorkspace.shared.open(URL(fileURLWithPath: brief.taskDir, isDirectory: true))
                 } label: {
-                    Label("Reveal in Finder", systemImage: "folder")
+                    Label(L10n.t("在访达中打开", "Reveal in Finder"), systemImage: "folder")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -76,7 +87,7 @@ struct TaskInspectorPaneView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
 
-        GroupBox("Bound Repositories") {
+        GroupBox(L10n.t("关联代码库", "Bound Repositories")) {
             if let repos = brief.project?.repositories, !repos.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(repos, id: \.id) { repo in
@@ -97,7 +108,7 @@ struct TaskInspectorPaneView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                Text("No bound repositories (Repo-Optional task)")
+                Text(L10n.t("未绑定代码库（无代码库任务）", "No bound repositories (Repo-Optional task)"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,7 +116,7 @@ struct TaskInspectorPaneView: View {
         }
 
         GroupBox("README.md") {
-            Text(brief.readmeExcerpt.isEmpty ? "(Empty)" : brief.readmeExcerpt)
+            Text(brief.readmeExcerpt.isEmpty ? L10n.t("（暂无内容）", "(Empty)") : brief.readmeExcerpt)
                 .font(.caption)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -117,9 +128,9 @@ struct TaskInspectorPaneView: View {
     @ViewBuilder
     private func milestonesSection(_ brief: TaskBrief) -> some View {
         HStack {
-            TextField("New milestone title…", text: $newMilestoneTitle)
+            TextField(L10n.t("新里程碑标题…", "New milestone title…"), text: $newMilestoneTitle)
                 .textFieldStyle(.roundedBorder)
-            Button("Add") {
+            Button(L10n.t("添加", "Add")) {
                 let title = newMilestoneTitle
                 newMilestoneTitle = ""
                 appState.addMilestone(taskId: brief.task.id, title: title)
@@ -128,7 +139,7 @@ struct TaskInspectorPaneView: View {
         }
 
         if brief.milestones.isEmpty {
-            Text("No milestones defined yet.")
+            Text(L10n.t("暂未定义里程碑。", "No milestones defined yet."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
@@ -179,14 +190,14 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func inboxSection(_ brief: TaskBrief) -> some View {
-        GroupBox("Auto-Wake Policy") {
-            Picker("Wake Policy", selection: Binding(
+        GroupBox(L10n.t("自动唤醒策略", "Auto-Wake Policy")) {
+            Picker(L10n.t("唤醒策略", "Wake Policy"), selection: Binding(
                 get: { brief.task.wakePolicy },
                 set: { appState.updateTaskWakePolicy(taskId: brief.task.id, policy: $0) }
             )) {
-                Text("Manual").tag(WakePolicy.manual)
-                Text("On Attention").tag(WakePolicy.onAttention)
-                Text("Always").tag(WakePolicy.always)
+                Text(L10n.t("手动", "Manual")).tag(WakePolicy.manual)
+                Text(L10n.t("高优唤醒", "On Attention")).tag(WakePolicy.onAttention)
+                Text(L10n.t("总是唤醒", "Always")).tag(WakePolicy.always)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -196,14 +207,14 @@ struct TaskInspectorPaneView: View {
             Button {
                 appState.feedUnreadInboxToStream(taskId: brief.task.id)
             } label: {
-                Label("Feed \(brief.unreadInbox.count) Unread to Stream", systemImage: "paperplane")
+                Label(L10n.t("将 \(brief.unreadInbox.count) 条未读消息喂入对话流", "Feed \(brief.unreadInbox.count) Unread to Stream"), systemImage: "paperplane")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
         }
 
         if brief.unreadInbox.isEmpty {
-            Text("No unread inbox messages.")
+            Text(L10n.t("暂无未读收件箱消息。", "No unread inbox messages."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
@@ -234,12 +245,12 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func checkpointsAndTodosSection(_ brief: TaskBrief) -> some View {
-        GroupBox("Checkpoints") {
+        GroupBox(L10n.t("检查点心跳", "Checkpoints")) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    TextField("Record checkpoint…", text: $newCheckpointSummary)
+                    TextField(L10n.t("记录阶段进展…", "Record checkpoint…"), text: $newCheckpointSummary)
                         .textFieldStyle(.roundedBorder)
-                    Button("Add") {
+                    Button(L10n.t("记录", "Add")) {
                         let s = newCheckpointSummary
                         newCheckpointSummary = ""
                         appState.addCheckpoint(taskId: brief.task.id, summary: s, pct: nil)
@@ -267,12 +278,12 @@ struct TaskInspectorPaneView: View {
             }
         }
 
-        GroupBox("Open Todos") {
+        GroupBox(L10n.t("待办事项", "Open Todos")) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    TextField("New todo…", text: $newTodoTitle)
+                    TextField(L10n.t("新建待办…", "New todo…"), text: $newTodoTitle)
                         .textFieldStyle(.roundedBorder)
-                    Button("Add") {
+                    Button(L10n.t("添加", "Add")) {
                         let t = newTodoTitle
                         newTodoTitle = ""
                         appState.addTodo(taskId: brief.task.id, title: t)
@@ -300,9 +311,9 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func listsAndSecretsSection(_ brief: TaskBrief) -> some View {
-        GroupBox("Ephemeral Secret Slots") {
+        GroupBox(L10n.t("关联临时环境变量槽", "Ephemeral Secret Slots")) {
             if brief.availableSecrets.isEmpty {
-                Text("No active secret slots bound to this task or project.")
+                Text(L10n.t("当前任务/项目暂无生效的临时凭据槽。", "No active secret slots bound to this task or project."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -335,9 +346,9 @@ struct TaskInspectorPaneView: View {
             }
         }
 
-        GroupBox("Structured Lists") {
+        GroupBox(L10n.t("结构化宽表清单", "Structured Lists")) {
             if brief.activeLists.isEmpty {
-                Text("No structured lists created for this task.")
+                Text(L10n.t("当前任务暂无结构化清单。", "No structured lists created for this task."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

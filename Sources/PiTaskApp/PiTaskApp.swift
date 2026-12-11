@@ -12,22 +12,22 @@ struct PiTaskApp: App {
         }
         .defaultSize(width: 1360, height: 860)
 
-        WindowGroup("Code Workspace", id: "code-workspace") {
+        WindowGroup(L10n.t("代码检视", "Code Workspace"), id: "code-workspace") {
             CodeWorkspaceWindowView(appState: appState)
         }
         .defaultSize(width: 1280, height: 820)
 
-        Window("Ephemeral Secrets", id: "ephemeral-secrets") {
+        Window(L10n.t("临时环境变量", "Ephemeral Secrets"), id: "ephemeral-secrets") {
             EphemeralSecretWindowView(appState: appState)
         }
         .defaultSize(width: 780, height: 540)
 
-        Window("Projects", id: "project-manager") {
+        Window(L10n.t("项目管理", "Projects"), id: "project-manager") {
             ProjectManagerWindowView(appState: appState)
         }
         .defaultSize(width: 820, height: 580)
 
-        Window("Scheduler", id: "scheduler") {
+        Window(L10n.t("定时调度", "Scheduler"), id: "scheduler") {
             SchedulerWindowView(appState: appState)
         }
         .defaultSize(width: 860, height: 560)

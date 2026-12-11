@@ -1,5 +1,6 @@
 import AppKit
 import PiTaskCore
+import PiTaskDesignSystem
 import SwiftUI
 
 struct ProjectManagerWindowView: View {
@@ -11,11 +12,11 @@ struct ProjectManagerWindowView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $selectedProjectId) {
-                Section("Projects") {
+                Section(L10n.t("项目列表", "Projects")) {
                     ForEach(appState.projects) { proj in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(proj.name).font(.subheadline.weight(.medium))
-                            Text("\(proj.slug) · \(proj.repositories.count) repos")
+                            Text(L10n.t("\(proj.slug) · \(proj.repositories.count) 个代码库", "\(proj.slug) · \(proj.repositories.count) repos"))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                         }
@@ -23,19 +24,19 @@ struct ProjectManagerWindowView: View {
                     }
                 }
 
-                Section("Global Preferences") {
-                    Picker("Subtask Dispatch", selection: $config.subtaskDispatchMode) {
-                        Text("Confirm (Recommended)").tag(SubtaskDispatchMode.confirm)
-                        Text("Auto Start").tag(SubtaskDispatchMode.auto)
+                Section(L10n.t("全局运行策略", "Global Preferences")) {
+                    Picker(L10n.t("子任务派发", "Subtask Dispatch"), selection: $config.subtaskDispatchMode) {
+                        Text(L10n.t("人工确认（推荐）", "Confirm (Recommended)")).tag(SubtaskDispatchMode.confirm)
+                        Text(L10n.t("自动开跑", "Auto Start")).tag(SubtaskDispatchMode.auto)
                     }
                     .onChange(of: config.subtaskDispatchMode) { _, _ in
                         try? config.save(to: appState.env.paths)
                     }
 
-                    Picker("Default Wake", selection: $config.defaultWakePolicy) {
-                        Text("Manual").tag(WakePolicy.manual)
-                        Text("On Attention").tag(WakePolicy.onAttention)
-                        Text("Always").tag(WakePolicy.always)
+                    Picker(L10n.t("默认唤醒策略", "Default Wake"), selection: $config.defaultWakePolicy) {
+                        Text(L10n.t("手动", "Manual")).tag(WakePolicy.manual)
+                        Text(L10n.t("高优唤醒", "On Attention")).tag(WakePolicy.onAttention)
+                        Text(L10n.t("总是唤醒", "Always")).tag(WakePolicy.always)
                     }
                     .onChange(of: config.defaultWakePolicy) { _, _ in
                         try? config.save(to: appState.env.paths)
@@ -48,7 +49,7 @@ struct ProjectManagerWindowView: View {
                 ProjectDetailEditorView(project: proj, appState: appState)
                     .id(proj.id)
             } else {
-                ContentUnavailableView("Select or Create a Project", systemImage: "folder.badge.plus")
+                ContentUnavailableView(L10n.t("选择或新建项目", "Select or Create a Project"), systemImage: "folder.badge.plus")
             }
         }
         .onAppear {
@@ -62,7 +63,7 @@ struct ProjectManagerWindowView: View {
                 Button {
                     showCreateSheet = true
                 } label: {
-                    Label("New Project", systemImage: "plus")
+                    Label(L10n.t("新建项目", "New Project"), systemImage: "plus")
                 }
             }
         }
@@ -106,18 +107,18 @@ private struct ProjectDetailEditorView: View {
                         _ = try? appState.env.projects.update(project.slug, archived: true)
                         appState.reloadAll()
                     } label: {
-                        Text("Archive")
+                        Text(L10n.t("归档项目", "Archive"))
                     }
                     .buttonStyle(.bordered)
                 }
 
-                GroupBox("General") {
+                GroupBox(L10n.t("基本信息", "General")) {
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField("Project Name", text: $name).textFieldStyle(.roundedBorder)
-                        TextField("Description", text: $description).textFieldStyle(.roundedBorder)
+                        TextField(L10n.t("项目名称", "Project Name"), text: $name).textFieldStyle(.roundedBorder)
+                        TextField(L10n.t("项目说明", "Description"), text: $description).textFieldStyle(.roundedBorder)
                         HStack {
                             Spacer()
-                            Button("Save") {
+                            Button(L10n.t("保存", "Save")) {
                                 _ = try? appState.env.projects.update(project.slug, name: name, description: description)
                                 appState.reloadAll()
                             }
@@ -126,10 +127,10 @@ private struct ProjectDetailEditorView: View {
                     }
                 }
 
-                GroupBox("Bound Repositories (0..N, Git Optional)") {
+                GroupBox(L10n.t("绑定代码库（0..N，不强制 Git）", "Bound Repositories (0..N, Git Optional)")) {
                     VStack(alignment: .leading, spacing: 8) {
                         if project.repositories.isEmpty {
-                            Text("No repositories bound yet.")
+                            Text(L10n.t("尚未绑定任何本地代码库或目录。", "No repositories bound yet."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
@@ -172,14 +173,14 @@ private struct ProjectDetailEditorView: View {
                                 appState.reloadAll()
                             }
                         } label: {
-                            Label("Add Local Directory / Repo…", systemImage: "folder.badge.plus")
+                            Label(L10n.t("添加本地目录 / 代码库…", "Add Local Directory / Repo…"), systemImage: "folder.badge.plus")
                         }
                         .buttonStyle(.bordered)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                GroupBox("External Actions (Plugin-Free Interop)") {
+                GroupBox(L10n.t("外部联动动作（无插件双向互联）", "External Actions (Plugin-Free Interop)")) {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(project.externalActions) { act in
                             HStack {
@@ -240,15 +241,15 @@ private struct CreateProjectSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("New Project").font(.headline)
-            TextField("Slug (lowercase, e.g. payments)", text: $slug).textFieldStyle(.roundedBorder)
-            TextField("Display Name", text: $name).textFieldStyle(.roundedBorder)
-            TextField("Description (optional)", text: $description).textFieldStyle(.roundedBorder)
+            Text(L10n.t("新建项目", "New Project")).font(.headline)
+            TextField(L10n.t("标识 Slug（小写英文，如 payments）", "Slug (lowercase, e.g. payments)"), text: $slug).textFieldStyle(.roundedBorder)
+            TextField(L10n.t("显示名称", "Display Name"), text: $name).textFieldStyle(.roundedBorder)
+            TextField(L10n.t("项目简介（可选）", "Description (optional)"), text: $description).textFieldStyle(.roundedBorder)
 
             HStack {
-                Button("Cancel") { isPresented = false }
+                Button(L10n.t("取消", "Cancel")) { isPresented = false }
                 Spacer()
-                Button("Create") {
+                Button(L10n.t("创建", "Create")) {
                     if let created = try? appState.env.projects.create(
                         slug: slug,
                         name: name.isEmpty ? slug : name,

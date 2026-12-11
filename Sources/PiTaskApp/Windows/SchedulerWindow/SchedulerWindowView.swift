@@ -1,4 +1,5 @@
 import PiTaskCore
+import PiTaskDesignSystem
 import SwiftUI
 
 struct SchedulerWindowView: View {
@@ -37,9 +38,9 @@ struct SchedulerWindowView: View {
             .overlay {
                 if jobs.isEmpty {
                     ContentUnavailableView(
-                        "No Scheduled Jobs",
+                        L10n.t("暂无定时任务", "No Scheduled Jobs"),
                         systemImage: "clock.arrow.2.circlepath",
-                        description: Text("0-Token deterministic shell jobs run on schedule and deliver alerts to Task Inbox.")
+                        description: Text(L10n.t("0-Token 确定性 Shell 定时任务按周期运行，异常或结果自动投递至目标任务收件箱。", "0-Token deterministic shell jobs run on schedule and deliver alerts to Task Inbox."))
                     )
                 }
             }
@@ -64,12 +65,12 @@ struct SchedulerWindowView: View {
                                     appState.reloadAll()
                                 }
                             } label: {
-                                Label(runningJobId == job.id ? "Running…" : "Run Now", systemImage: "play.fill")
+                                Label(runningJobId == job.id ? L10n.t("执行中…", "Running…") : L10n.t("立即执行", "Run Now"), systemImage: "play.fill")
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(runningJobId != nil)
 
-                            Button(job.status == .active ? "Pause" : "Resume") {
+                            Button(job.status == .active ? L10n.t("暂停", "Pause") : L10n.t("恢复", "Resume")) {
                                 let next: JobStatus = (job.status == .active) ? .paused : .active
                                 _ = try? appState.scheduler.updateJobStatus(job.id, status: next)
                                 reloadJobs()
@@ -77,16 +78,16 @@ struct SchedulerWindowView: View {
                             .buttonStyle(.bordered)
                         }
 
-                        GroupBox("Shell Command (0-Token Deterministic)") {
+                        GroupBox(L10n.t("Shell 命令（0-Token 确定性脚本）", "Shell Command (0-Token Deterministic)")) {
                             Text(job.shellCommand)
                                 .font(.callout.monospaced())
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        GroupBox("Recent Runs (\(runs.count))") {
+                        GroupBox(L10n.t("最近运行记录 (\(runs.count))", "Recent Runs (\(runs.count))")) {
                             if runs.isEmpty {
-                                Text("No runs recorded yet.")
+                                Text(L10n.t("暂无运行记录。", "No runs recorded yet."))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -115,15 +116,15 @@ struct SchedulerWindowView: View {
                     .padding(20)
                 }
             } else {
-                ContentUnavailableView("Select a Scheduled Job", systemImage: "clock")
+                ContentUnavailableView(L10n.t("请选择定时任务", "Select a Scheduled Job"), systemImage: "clock")
             }
         }
         .onAppear { reloadJobs() }
         .onChange(of: selectedJobId) { _, _ in reloadRuns() }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
-                Button { reloadJobs() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                Button { showCreateSheet = true } label: { Label("New Job", systemImage: "plus") }
+                Button { reloadJobs() } label: { Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
+                Button { showCreateSheet = true } label: { Label(L10n.t("新建定时任务", "New Job"), systemImage: "plus") }
             }
         }
         .sheet(isPresented: $showCreateSheet) {
@@ -164,28 +165,28 @@ private struct CreateJobSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("New 0-Token Scheduled Job").font(.headline)
-            TextField("Job Title", text: $title).textFieldStyle(.roundedBorder)
-            TextField("Shell Command (e.g. curl -sf https://api.example.com/health)", text: $shellCommand)
+            Text(L10n.t("新建 0-Token 定时任务", "New 0-Token Scheduled Job")).font(.headline)
+            TextField(L10n.t("任务标题", "Job Title"), text: $title).textFieldStyle(.roundedBorder)
+            TextField(L10n.t("Shell 命令（如 curl -sf https://api.example.com/health）", "Shell Command (e.g. curl -sf https://api.example.com/health)"), text: $shellCommand)
                 .textFieldStyle(.roundedBorder)
             HStack {
-                Text("Interval (seconds):")
+                Text(L10n.t("执行间隔（秒）：", "Interval (seconds):"))
                 TextField("300", value: $intervalSeconds, format: .number)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 90)
             }
-            TextField("Target Task ID for Inbox alerts (optional)", text: $targetTaskId)
+            TextField(L10n.t("告警投递的目标任务 ID（可选）", "Target Task ID for Inbox alerts (optional)"), text: $targetTaskId)
                 .textFieldStyle(.roundedBorder)
-            Picker("Inbox Trigger", selection: $inboxTrigger) {
+            Picker(L10n.t("入箱触发条件", "Inbox Trigger"), selection: $inboxTrigger) {
                 ForEach(JobInboxTrigger.allCases, id: \.self) { t in
                     Text(t.rawValue).tag(t)
                 }
             }
 
             HStack {
-                Button("Cancel") { isPresented = false }
+                Button(L10n.t("取消", "Cancel")) { isPresented = false }
                 Spacer()
-                Button("Create") {
+                Button(L10n.t("创建", "Create")) {
                     if let job = try? appState.scheduler.createJob(
                         title: title,
                         shellCommand: shellCommand,

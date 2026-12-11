@@ -1,5 +1,6 @@
 import AppKit
 import PiTaskCore
+import PiTaskDesignSystem
 import SwiftUI
 
 struct EphemeralSecretWindowView: View {
@@ -39,9 +40,9 @@ struct EphemeralSecretWindowView: View {
             .overlay {
                 if appState.allSecretSlots.isEmpty {
                     ContentUnavailableView(
-                        "No Active Secret Slots",
+                        L10n.t("暂无生效的临时环境变量槽", "No Active Secret Slots"),
                         systemImage: "lock.shield",
-                        description: Text("Slots are stored locally with 0600 permissions and auto-purged on TTL expiry.")
+                        description: Text(L10n.t("所有临时槽仅保存在本机 0600 文件，到期自动清理，永不进入模型上下文。", "Slots are stored locally with 0600 permissions and auto-purged on TTL expiry."))
                     )
                 }
             }
@@ -50,7 +51,7 @@ struct EphemeralSecretWindowView: View {
                 SecretSlotEditorView(slot: slot, appState: appState)
                     .id(slot.id)
             } else {
-                ContentUnavailableView("Select a Secret Slot", systemImage: "key.fill")
+                ContentUnavailableView(L10n.t("请选择临时环境变量槽", "Select a Secret Slot"), systemImage: "key.fill")
             }
         }
         .toolbar {
@@ -58,14 +59,14 @@ struct EphemeralSecretWindowView: View {
                 Button {
                     showNewSlotSheet = true
                 } label: {
-                    Label("New Slot", systemImage: "plus")
+                    Label(L10n.t("新建槽位", "New Slot"), systemImage: "plus")
                 }
 
                 Button(role: .destructive) {
                     appState.burnAllSecretSlots()
                     selectedSlotId = nil
                 } label: {
-                    Label("Burn All", systemImage: "flame.fill")
+                    Label(L10n.t("全部焚毁", "Burn All"), systemImage: "flame.fill")
                 }
                 .disabled(appState.allSecretSlots.isEmpty)
             }
@@ -113,7 +114,7 @@ private struct SecretSlotEditorView: View {
                     Button(role: .destructive) {
                         appState.deleteSecretSlot(id: slot.id)
                     } label: {
-                        Label("Burn", systemImage: "flame.fill")
+                        Label(L10n.t("立即焚毁", "Burn"), systemImage: "flame.fill")
                     }
                     .buttonStyle(.bordered)
                 }
@@ -122,7 +123,7 @@ private struct SecretSlotEditorView: View {
 
                 if slot.kind == .env {
                     HStack {
-                        Text("Environment Variables").font(.headline)
+                        Text(L10n.t("环境变量键值", "Environment Variables")).font(.headline)
                         Spacer()
                         Button {
                             if let clip = NSPasteboard.general.string(forType: .string) {
@@ -130,7 +131,7 @@ private struct SecretSlotEditorView: View {
                                 for (k, v) in parsed { values[k] = v }
                             }
                         } label: {
-                            Label("Paste .env from Clipboard", systemImage: "doc.on.clipboard")
+                            Label(L10n.t("从剪贴板一键粘贴 .env", "Paste .env from Clipboard"), systemImage: "doc.on.clipboard")
                         }
                         .buttonStyle(.bordered)
                     }
@@ -177,7 +178,7 @@ private struct SecretSlotEditorView: View {
 
                 HStack {
                     Spacer()
-                    Button("Save (0600 Local)") {
+                    Button(L10n.t("保存至本机（0600）", "Save (0600 Local)")) {
                         appState.saveSecretSlot(
                             id: slot.id,
                             values: slot.kind == .env ? values : nil,
@@ -207,40 +208,40 @@ private struct CreateSecretSlotSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("New Ephemeral Secret Slot").font(.headline)
+            Text(L10n.t("新建临时环境变量槽", "New Ephemeral Secret Slot")).font(.headline)
 
-            TextField("Slot ID (optional, auto-generated)", text: $id).textFieldStyle(.roundedBorder)
-            TextField("Title", text: $title).textFieldStyle(.roundedBorder)
+            TextField(L10n.t("槽位 ID（留空自动生成）", "Slot ID (optional, auto-generated)"), text: $id).textFieldStyle(.roundedBorder)
+            TextField(L10n.t("名称说明", "Title"), text: $title).textFieldStyle(.roundedBorder)
 
-            Picker("Scope", selection: $scope) {
-                Text("Global").tag(EphemeralConfigScope.global)
-                Text("Project").tag(EphemeralConfigScope.project)
-                Text("Task").tag(EphemeralConfigScope.task)
+            Picker(L10n.t("作用域", "Scope"), selection: $scope) {
+                Text(L10n.t("全局", "Global")).tag(EphemeralConfigScope.global)
+                Text(L10n.t("项目级", "Project")).tag(EphemeralConfigScope.project)
+                Text(L10n.t("任务级", "Task")).tag(EphemeralConfigScope.task)
             }
             .pickerStyle(.segmented)
 
-            Picker("Kind", selection: $kind) {
-                Text("Env Vars").tag(EphemeralConfigKind.env)
-                Text("Temp File").tag(EphemeralConfigKind.file)
+            Picker(L10n.t("类型", "Kind"), selection: $kind) {
+                Text(L10n.t("环境变量", "Env Vars")).tag(EphemeralConfigKind.env)
+                Text(L10n.t("临时文件", "Temp File")).tag(EphemeralConfigKind.file)
             }
             .pickerStyle(.segmented)
 
             if kind == .env {
-                TextField("Comma-separated keys (e.g. STRIPE_KEY,DB_URL)", text: $keysText)
+                TextField(L10n.t("逗号分隔键名（如 STRIPE_KEY,DB_URL）", "Comma-separated keys (e.g. STRIPE_KEY,DB_URL)"), text: $keysText)
                     .textFieldStyle(.roundedBorder)
             }
 
-            Picker("TTL", selection: $ttlHours) {
-                Text("1h").tag(1)
-                Text("4h").tag(4)
-                Text("24h").tag(24)
-                Text("7d").tag(168)
+            Picker(L10n.t("有效期", "TTL"), selection: $ttlHours) {
+                Text(L10n.t("1 小时", "1h")).tag(1)
+                Text(L10n.t("4 小时", "4h")).tag(4)
+                Text(L10n.t("24 小时", "24h")).tag(24)
+                Text(L10n.t("7 天", "7d")).tag(168)
             }
 
             HStack {
-                Button("Cancel") { isPresented = false }
+                Button(L10n.t("取消", "Cancel")) { isPresented = false }
                 Spacer()
-                Button("Create") {
+                Button(L10n.t("创建", "Create")) {
                     let fields = keysText
                         .split(separator: ",")
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -28,9 +28,9 @@ struct TaskStreamCenterView: View {
                                     Image(systemName: "bubble.left.and.text.bubble.right")
                                         .font(.largeTitle)
                                         .foregroundStyle(.tertiary)
-                                    Text("One Task, One Stream")
+                                    Text(L10n.t("单任务单连续流", "One Task, One Stream"))
                                         .font(.headline)
-                                    Text("Send a prompt below to launch `pi --mode rpc` isolated in this task's directory.")
+                                    Text(L10n.t("在下方输入指令，将在该任务独立目录内启动 `pi --mode rpc`。", "Send a prompt below to launch `pi --mode rpc` isolated in this task's directory."))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -89,9 +89,9 @@ struct TaskStreamCenterView: View {
             }
         } else {
             ContentUnavailableView(
-                "Select or Create a Task",
+                L10n.t("选择或新建任务", "Select or Create a Task"),
                 systemImage: "sidebar.left",
-                description: Text("Each task maintains a single continuous Pi stream with structured memory.")
+                description: Text(L10n.t("每个任务拥有唯一一条连续对话流与结构化任务记忆。", "Each task maintains a single continuous Pi stream with structured memory."))
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -118,7 +118,7 @@ struct TaskStreamCenterView: View {
                             .background(Color.accentColor.opacity(0.14))
                             .clipShape(Capsule())
                     }
-                    Text("Seg #\(brief.activeSegmentIndex)")
+                    Text(L10n.t("第 \(brief.activeSegmentIndex) 段", "Seg #\(brief.activeSegmentIndex)"))
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -150,12 +150,12 @@ struct TaskStreamCenterView: View {
             Button {
                 appState.triggerStructuredRelay(taskId: taskId)
             } label: {
-                Label("Structured Relay", systemImage: "bolt.horizontal.circle")
+                Label(L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
                     .font(.caption.weight(.medium))
             }
             .buttonStyle(.bordered)
             .disabled(status != .idle && status != .stopped)
-            .help("Flush structured state to SQLite and rotate to a fresh Pi context segment")
+            .help(L10n.t("先将任务状态落盘至 SQLite，再开启新段注入最新 TaskBrief", "Flush structured state to SQLite and rotate to a fresh Pi context segment"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -167,7 +167,7 @@ struct TaskStreamCenterView: View {
         case let .message(_, _, role, text, thinking, _):
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(role == "user" ? "You" : "Pi")
+                    Text(role == "user" ? L10n.t("我", "You") : "Pi")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(role == "user" ? .blue : .secondary)
                     Spacer()
@@ -212,13 +212,13 @@ struct TaskStreamCenterView: View {
                     Button(role: .destructive) {
                         appState.abortStream(taskId: taskId)
                     } label: {
-                        Label("Abort", systemImage: "stop.fill")
+                        Label(L10n.t("中止", "Abort"), systemImage: "stop.fill")
                     }
                     .buttonStyle(.bordered)
 
                     Spacer()
 
-                    Button("Queue Follow-up") {
+                    Button(L10n.t("排入下一轮", "Queue Follow-up")) {
                         let msg = composerText
                         composerText = ""
                         appState.sendFollowUp(taskId: taskId, message: msg)
@@ -226,7 +226,7 @@ struct TaskStreamCenterView: View {
                     .buttonStyle(.bordered)
                     .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Button("Steer Now") {
+                    Button(L10n.t("实时纠偏", "Steer Now")) {
                         let msg = composerText
                         composerText = ""
                         appState.sendSteer(taskId: taskId, message: msg)
@@ -234,7 +234,7 @@ struct TaskStreamCenterView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else {
-                    Text(status == .relaying ? "Relaying segment…" : "Isolated in Task Dir")
+                    Text(status == .relaying ? L10n.t("正在结构化接力…", "Relaying segment…") : L10n.t("运行于独立任务目录（与代码库物理隔离）", "Isolated in Task Dir"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -243,7 +243,7 @@ struct TaskStreamCenterView: View {
                         composerText = ""
                         appState.sendPrompt(taskId: taskId, message: msg)
                     } label: {
-                        Label("Send", systemImage: "paperplane.fill")
+                        Label(L10n.t("发送", "Send"), systemImage: "paperplane.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)

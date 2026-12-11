@@ -4,11 +4,20 @@ import PiTaskDesignSystem
 import SwiftUI
 
 private enum CodePaneMode: String, CaseIterable, Identifiable {
-    case changes = "Changes"
-    case files = "Files"
-    case search = "Search"
-    case commits = "Commits"
+    case changes
+    case files
+    case search
+    case commits
     var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .changes: return L10n.t("变更", "Changes")
+        case .files: return L10n.t("文件", "Files")
+        case .search: return L10n.t("搜索", "Search")
+        case .commits: return L10n.t("提交", "Commits")
+        }
+    }
 }
 
 private enum ViewerContent: Equatable {
@@ -84,7 +93,7 @@ struct CodeWorkspaceWindowView: View {
                         if let repo = selectedRepo { await loadRepoData(repo) }
                     }
                 } label: {
-                    Label("Refresh Git", systemImage: "arrow.clockwise")
+                    Label(L10n.t("刷新 Git", "Refresh Git"), systemImage: "arrow.clockwise")
                 }
 
                 if let repo = selectedRepo {
@@ -95,7 +104,7 @@ struct CodeWorkspaceWindowView: View {
                             }
                         }
                     } label: {
-                        Label("Open In…", systemImage: "arrow.up.forward.app")
+                        Label(L10n.t("外部打开…", "Open In…"), systemImage: "arrow.up.forward.app")
                     }
                 }
             }
@@ -109,7 +118,7 @@ struct CodeWorkspaceWindowView: View {
             ForEach(appState.projects) { project in
                 Section(project.name) {
                     if project.repositories.isEmpty {
-                        Text("No bound repositories")
+                        Text(L10n.t("未绑定代码库", "No bound repositories"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -161,9 +170,9 @@ struct CodeWorkspaceWindowView: View {
 
     private var repoExplorerColumn: some View {
         VStack(spacing: 0) {
-            Picker("Mode", selection: $mode) {
+            Picker(L10n.t("视图", "Mode"), selection: $mode) {
                 ForEach(CodePaneMode.allCases) { m in
-                    Text(m.rawValue).tag(m)
+                    Text(m.label).tag(m)
                 }
             }
             .pickerStyle(.segmented)
@@ -184,7 +193,8 @@ struct CodeWorkspaceWindowView: View {
                     commitsPane(repo: repo)
                 }
             } else {
-                ContentUnavailableView("Select a Repository", systemImage: "folder.badge.gearshape")
+                ContentUnavailableView(L10n.t("请选择代码库", "Select a Repository"), systemImage: "folder.badge.gearshape")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -195,21 +205,22 @@ struct CodeWorkspaceWindowView: View {
         VStack(spacing: 0) {
             if let status, status.isGitRepo {
                 if status.changedFiles.isEmpty {
-                    ContentUnavailableView("Working Tree Clean", systemImage: "checkmark.circle")
+                    ContentUnavailableView(L10n.t("工作区干净", "Working Tree Clean"), systemImage: "checkmark.circle")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
                         let stagedFiles = status.changedFiles.filter(\.staged)
                         let unstagedFiles = status.changedFiles.filter { !$0.staged }
 
                         if !stagedFiles.isEmpty {
-                            Section("Staged (\(stagedFiles.count))") {
+                            Section(L10n.t("已暂存 (\(stagedFiles.count))", "Staged (\(stagedFiles.count))")) {
                                 ForEach(stagedFiles) { file in
                                     changedFileRow(repo: repo, file: file)
                                 }
                             }
                         }
                         if !unstagedFiles.isEmpty {
-                            Section("Changes (\(unstagedFiles.count))") {
+                            Section(L10n.t("未暂存变更 (\(unstagedFiles.count))", "Changes (\(unstagedFiles.count))")) {
                                 ForEach(unstagedFiles) { file in
                                     changedFileRow(repo: repo, file: file)
                                 }
@@ -221,7 +232,7 @@ struct CodeWorkspaceWindowView: View {
 
                 Divider()
                 VStack(spacing: 6) {
-                    TextField("Commit message…", text: $commitMessage)
+                    TextField(L10n.t("输入提交说明…", "Commit message…"), text: $commitMessage)
                         .textFieldStyle(.roundedBorder)
                     HStack {
                         if !branches.isEmpty {
@@ -238,7 +249,7 @@ struct CodeWorkspaceWindowView: View {
                             .font(.caption)
                         }
                         Spacer()
-                        Button("Commit") {
+                        Button(L10n.t("提交", "Commit")) {
                             let msg = commitMessage
                             commitMessage = ""
                             Task {
@@ -257,7 +268,8 @@ struct CodeWorkspaceWindowView: View {
                 }
                 .padding(10)
             } else {
-                ContentUnavailableView("Not a Git Repository", systemImage: "folder", description: Text("Browse files in the Files tab."))
+                ContentUnavailableView(L10n.t("非 Git 仓库目录", "Not a Git Repository"), systemImage: "folder", description: Text(L10n.t("可切换到「文件」页签浏览目录内容。", "Browse files in the Files tab.")))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -323,12 +335,12 @@ struct CodeWorkspaceWindowView: View {
     private func searchPane(repo: RepositoryDefinition) -> some View {
         VStack(spacing: 0) {
             HStack {
-                TextField("Search with rg / git grep…", text: $searchQuery)
+                TextField(L10n.t("使用 rg / git grep 搜索代码…", "Search with rg / git grep…"), text: $searchQuery)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
                         Task { searchMatches = await appState.git.search(repoPath: repo.path, query: searchQuery) }
                     }
-                Button("Go") {
+                Button(L10n.t("搜索", "Go")) {
                     Task { searchMatches = await appState.git.search(repoPath: repo.path, query: searchQuery) }
                 }
             }
@@ -415,16 +427,17 @@ struct CodeWorkspaceWindowView: View {
             switch viewer {
             case .empty:
                 ContentUnavailableView(
-                    "Full-Context Code & Diff Viewer",
+                    L10n.t("完整上下文代码与 Diff 检视器", "Full-Context Code & Diff Viewer"),
                     systemImage: "doc.text.magnifyingglass",
-                    description: Text("Select a changed file, repo file, or commit on the left to inspect with offline Monaco.")
+                    description: Text(L10n.t("在左侧选择变更文件、目录文件或提交记录，使用本地离线 Monaco 检视。", "Select a changed file, repo file, or commit on the left to inspect with offline Monaco."))
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             case let .file(path, content, line):
                 HStack {
                     Text(path).font(.caption.monospaced().weight(.semibold))
                     Spacer()
-                    Text("Offline Monaco").font(.caption2).foregroundStyle(.secondary)
+                    Text(L10n.t("离线 Monaco", "Offline Monaco")).font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -435,7 +448,7 @@ struct CodeWorkspaceWindowView: View {
                 HStack(spacing: 10) {
                     Text(payload.path).font(.caption.monospaced().weight(.semibold))
                     if diffChangeCount > 0 {
-                        Text("\(diffChangeCount) changes")
+                        Text(L10n.t("\(diffChangeCount) 处变更", "\(diffChangeCount) changes"))
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                     }
@@ -444,9 +457,9 @@ struct CodeWorkspaceWindowView: View {
                         .buttonStyle(.borderless)
                     Button { diffCommand = MonacoDiffCommand(.next) } label: { Image(systemName: "chevron.down") }
                         .buttonStyle(.borderless)
-                    Picker("Diff Style", selection: $sideBySide) {
-                        Text("Side-by-Side").tag(true)
-                        Text("Inline").tag(false)
+                    Picker(L10n.t("对比模式", "Diff Style"), selection: $sideBySide) {
+                        Text(L10n.t("并排对比", "Side-by-Side")).tag(true)
+                        Text(L10n.t("行内对比", "Inline")).tag(false)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()

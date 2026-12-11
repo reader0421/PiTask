@@ -11,9 +11,9 @@ struct TaskTreeSidebarView: View {
         VStack(spacing: 0) {
             // Project & Status filters
             VStack(spacing: 8) {
-                Picker("Project", selection: $appState.projectFilter) {
-                    Text("All Projects").tag(ProjectFilter.all)
-                    Text("No Project").tag(ProjectFilter.none)
+                Picker(L10n.t("项目", "Project"), selection: $appState.projectFilter) {
+                    Text(L10n.t("全部项目", "All Projects")).tag(ProjectFilter.all)
+                    Text(L10n.t("无归属项目", "No Project")).tag(ProjectFilter.none)
                     if !appState.projects.isEmpty {
                         Divider()
                         ForEach(appState.projects) { proj in
@@ -24,10 +24,10 @@ struct TaskTreeSidebarView: View {
                 .labelsHidden()
                 .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
 
-                Picker("Status", selection: $appState.statusFilter) {
-                    ForEach(TaskStatusFilter.allCases) { st in
-                        Text(LocalizedStringKey(st.rawValue)).tag(st)
-                    }
+                Picker(L10n.t("状态", "Status"), selection: $appState.statusFilter) {
+                    Text(L10n.t("进行中", "Active")).tag(TaskStatusFilter.activeAndTodo)
+                    Text(L10n.t("已完成", "Done")).tag(TaskStatusFilter.done)
+                    Text(L10n.t("已归档", "Archived")).tag(TaskStatusFilter.archived)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -39,9 +39,9 @@ struct TaskTreeSidebarView: View {
 
             if appState.taskTree.isEmpty {
                 ContentUnavailableView(
-                    "No Tasks",
+                    L10n.t("暂无任务", "No Tasks"),
                     systemImage: "checklist",
-                    description: Text("Create a task to start a structured Pi stream.")
+                    description: Text(L10n.t("点击下方「新建任务」开始一条结构化 Pi 任务流。", "Create a task to start a structured Pi stream."))
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -69,7 +69,7 @@ struct TaskTreeSidebarView: View {
                     newTaskParentId = nil
                     showNewTaskSheet = true
                 } label: {
-                    Label("New Task", systemImage: "plus")
+                    Label(L10n.t("新建任务", "New Task"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
                 Spacer()
@@ -129,15 +129,15 @@ private struct TaskTreeRowView: View {
             .padding(.leading, CGFloat(depth) * 14)
             .tag(node.task.id)
             .contextMenu {
-                Button("Add Subtask…") {
+                Button(L10n.t("新建子任务…", "Add Subtask…")) {
                     onAddSubtask(node.task.id)
                 }
                 Divider()
-                Button("Mark Done") {
+                Button(L10n.t("标记完成", "Mark Done")) {
                     _ = try? appState.env.tasks.updateTask(node.task.id, status: .done)
                     appState.reloadAll()
                 }
-                Button("Archive") {
+                Button(L10n.t("归档任务", "Archive")) {
                     _ = try? appState.env.tasks.updateTask(node.task.id, status: .archived)
                     appState.reloadAll()
                 }
@@ -161,22 +161,22 @@ private struct CreateTaskSheetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(parentId == nil ? "New Task" : "New Subtask under \(parentId!)")
+            Text(parentId == nil ? L10n.t("新建任务", "New Task") : L10n.t("在 \(parentId!) 下新建子任务", "New Subtask under \(parentId!)"))
                 .font(.headline)
 
-            TextField("Task title", text: $title)
+            TextField(L10n.t("任务标题", "Task title"), text: $title)
                 .textFieldStyle(.roundedBorder)
 
             if parentId == nil {
-                Picker("Project", selection: $selectedProjectId) {
-                    Text("No Project").tag("")
+                Picker(L10n.t("所属项目", "Project"), selection: $selectedProjectId) {
+                    Text(L10n.t("无归属项目", "No Project")).tag("")
                     ForEach(appState.projects) { proj in
                         Text("\(proj.name) (\(proj.slug))").tag(proj.id)
                     }
                 }
             }
 
-            Text("Goal (saved to Task README.md)")
+            Text(L10n.t("任务目标（写入任务 README.md）", "Goal (saved to Task README.md)"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TextEditor(text: $goal)
@@ -184,9 +184,9 @@ private struct CreateTaskSheetView: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
 
             HStack {
-                Button("Cancel") { isPresented = false }
+                Button(L10n.t("取消", "Cancel")) { isPresented = false }
                 Spacer()
-                Button("Create") {
+                Button(L10n.t("创建", "Create")) {
                     appState.createTask(title: title, parentId: parentId, projectId: selectedProjectId, goal: goal)
                     isPresented = false
                 }

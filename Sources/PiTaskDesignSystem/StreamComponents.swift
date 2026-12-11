@@ -58,7 +58,7 @@ public struct ThinkingBlockView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 4)
         } label: {
-            Label("Thinking Process", systemImage: "brain")
+            Label(L10n.t("思考过程", "Thinking Process"), systemImage: "brain")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
         }
@@ -205,7 +205,7 @@ public struct RelayDividerView: View {
                 Button {
                     if !handoffNote.isEmpty { showNote.toggle() }
                 } label: {
-                    Label("Structured Relay #\(segmentIndex)", systemImage: "bolt.horizontal.circle.fill")
+                    Label(L10n.t("结构化接力 #\(segmentIndex) · 上下文已重置并锚定最新任务状态", "Structured Relay #\(segmentIndex)"), systemImage: "bolt.horizontal.circle.fill")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Color.accentColor)
                 }
@@ -247,7 +247,7 @@ public struct InlineExtensionUICard: View {
             HStack {
                 Image(systemName: "hand.raised.fill")
                     .foregroundStyle(.orange)
-                Text(request.title ?? "Action Required (\(request.method))")
+                Text(request.title ?? L10n.t("需要确认 (\(request.method))", "Action Required (\(request.method))"))
                     .font(.headline)
                 Spacer()
             }
@@ -261,11 +261,11 @@ public struct InlineExtensionUICard: View {
             switch request.method {
             case "confirm":
                 HStack {
-                    Button("Reject", role: .cancel) {
+                    Button(L10n.t("拒绝", "Reject"), role: .cancel) {
                         onRespond(ExtensionUIResponse(id: request.id, confirmed: false))
                     }
                     Spacer()
-                    Button("Approve & Continue") {
+                    Button(L10n.t("同意并继续", "Approve & Continue")) {
                         onRespond(ExtensionUIResponse(id: request.id, confirmed: true))
                     }
                     .buttonStyle(.borderedProminent)
@@ -273,7 +273,7 @@ public struct InlineExtensionUICard: View {
 
             case "select":
                 if let options = request.options, !options.isEmpty {
-                    Picker("Choice", selection: $selectedOption) {
+                    Picker(L10n.t("选择", "Choice"), selection: $selectedOption) {
                         ForEach(options, id: \.self) { opt in
                             Text(opt).tag(opt)
                         }
@@ -281,11 +281,11 @@ public struct InlineExtensionUICard: View {
                     .pickerStyle(.radioGroup)
                 }
                 HStack {
-                    Button("Cancel", role: .cancel) {
+                    Button(L10n.t("取消", "Cancel"), role: .cancel) {
                         onRespond(ExtensionUIResponse(id: request.id, cancelled: true))
                     }
                     Spacer()
-                    Button("Submit") {
+                    Button(L10n.t("提交", "Submit")) {
                         onRespond(ExtensionUIResponse(id: request.id, value: selectedOption))
                     }
                     .buttonStyle(.borderedProminent)
@@ -297,11 +297,11 @@ public struct InlineExtensionUICard: View {
                     .frame(minHeight: 64, maxHeight: 140)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
                 HStack {
-                    Button("Cancel", role: .cancel) {
+                    Button(L10n.t("取消", "Cancel"), role: .cancel) {
                         onRespond(ExtensionUIResponse(id: request.id, cancelled: true))
                     }
                     Spacer()
-                    Button("Submit") {
+                    Button(L10n.t("提交", "Submit")) {
                         onRespond(ExtensionUIResponse(id: request.id, value: textInput))
                     }
                     .buttonStyle(.borderedProminent)
@@ -354,7 +354,7 @@ public struct InlineSecretRequestCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(slot.title)
                         .font(.headline)
-                    Text("Zero-Leak Local Slot (`\(slot.id)`) — Saved directly to 0600 file; never sent to LLM")
+                    Text(L10n.t("零泄露本机临时槽 (`\(slot.id)`) — 仅写本机 0600 文件，绝不进入模型上下文", "Zero-Leak Local Slot (`\(slot.id)`) — Saved directly to 0600 file; never sent to LLM"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -368,7 +368,7 @@ public struct InlineSecretRequestCard: View {
                             }
                         }
                     } label: {
-                        Label("Paste .env", systemImage: "doc.on.clipboard")
+                        Label(L10n.t("粘贴 .env", "Paste .env"), systemImage: "doc.on.clipboard")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
@@ -395,10 +395,10 @@ public struct InlineSecretRequestCard: View {
                             set: { fieldValues[field.key] = $0 }
                         )
                         if field.sensitive {
-                            SecureField("Enter secret value…", text: binding)
+                            SecureField(L10n.t("输入敏感值…", "Enter secret value…"), text: binding)
                                 .textFieldStyle(.roundedBorder)
                         } else {
-                            TextField("Enter value…", text: binding)
+                            TextField(L10n.t("输入值…", "Enter value…"), text: binding)
                                 .textFieldStyle(.roundedBorder)
                         }
                     }
@@ -411,18 +411,18 @@ public struct InlineSecretRequestCard: View {
             }
 
             HStack {
-                Picker("TTL", selection: $ttlHours) {
-                    Text("1h").tag(1)
-                    Text("4h").tag(4)
-                    Text("24h").tag(24)
-                    Text("7d").tag(168)
+                Picker(L10n.t("有效期", "TTL"), selection: $ttlHours) {
+                    Text(L10n.t("1 小时", "1h")).tag(1)
+                    Text(L10n.t("4 小时", "4h")).tag(4)
+                    Text(L10n.t("24 小时", "24h")).tag(24)
+                    Text(L10n.t("7 天", "7d")).tag(168)
                 }
                 .frame(width: 120)
 
                 Spacer()
 
-                Button("Dismiss", role: .cancel, action: onCancel)
-                Button("Save & Resume") {
+                Button(L10n.t("暂不填写", "Dismiss"), role: .cancel, action: onCancel)
+                Button(L10n.t("保存并继续执行", "Save & Resume")) {
                     onSave(fieldValues, fileText, ttlHours * 3600)
                 }
                 .buttonStyle(.borderedProminent)
