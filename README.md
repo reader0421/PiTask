@@ -24,7 +24,7 @@
    - 摒弃黑盒、一次性、用完即毁的临时内存 Subagent；父任务 AI 派生的分支工作直接成为任务树中真实可见、可随时检视、可中途插话纠偏（`steer`）的**子任务（Subtask）**。
    - 配合 **Inbox 可选自动唤醒（Auto-Wake）** 与 **0-Token 确定性定时调度（Scheduler）**，实现父子任务分治闭环与长周期后台巡检。
 5. **Pure Native macOS Multi-Window & Zero-Plugin Open Interop（纯原生多窗口 + 零泄露临时凭据槽 + 标准协议互联）**
-   - 纯 Swift 6 + SwiftUI 原生多窗口架构（无 Electron / 无 WebView / 无 Monaco 负重），常驻极低内存，专为多显示器并行工作流设计（独立任务主工作台窗 + 独立综合多项目代码检视窗 + 零泄露临时环境变量注入窗）。
+   - 纯 Swift 6 + SwiftUI 原生多窗口外壳（拒绝 Electron 整壳应用），常驻极低内存，专为多显示器并行工作流设计：任务主工作台窗保持 100% 纯原生零 WebView 开销；**独立综合代码窗口**按需挂载**本地离线 Monaco（`WKURLSchemeHandler`）**提供专业级全文语法高亮与完整上下文 Side-by-Side / Inline Diff 检视，关窗即释放进程。
    - **内置零上下文泄露的「临时环境变量 / 凭据注入槽（`pitask secret`）」**：AI 按字段声明申请配置槽 -> 自动唤起原生 SwiftUI 掩码表单供人工填写（支持一键粘贴 `.env`，`0700`/`0600` 权限落盘，默认 24h TTL 到期自动销毁） -> AI 通过 `pitask secret exec <slot> -- <cmd>` 注入子进程执行，**敏感明文全程不进大模型上下文、不落 `.jsonl` 会话日志、不污染 `~/.config` 或代码仓**。
    - 零配置直接复用本机 `~/.pi` 原生环境（Provider / Auth / Skills / MCP）。
    - 不设封闭 UI 插件沙盒：通过原生 `pitask` CLI（`--json`）、内置 `pitask mcp`、领域与运行时 `Hooks`、`pitask://` URL Scheme 与任何外部自研软件或脚本双向解耦协作。
@@ -42,7 +42,7 @@
   - `SecretDomain` — 零泄露临时环境变量与临时文件注入槽（TTL 自动过期销毁、AI 安全脱敏摘要、`pitask secret exec` 受控注入）
   - `SchedulerDomain` — 0-Token 纯脚本定时执行引擎、运行流水与异常入箱投递
   - `InteropDomain` — 生命周期 `Hooks` 异步分发引擎、`pitask mcp` stdio 协议服务、Unix Domain Socket 通知广播
-- **`PiTaskDesignSystem`**：原生 SwiftUI 共享组件（配色与排版、流式 Markdown、原生结构化状态卡片、纯原生全文 Diff 视图）
+- **`PiTaskDesignSystem`**：原生 SwiftUI 共享组件（配色与排版、流式 Markdown、原生结构化状态卡片）+ 仅供独立代码窗口按需加载的本地离线 Monaco 代码/Diff 检视组件（`pitask-monaco://`）
 - **`PiTaskCLI`（`pitask`）**：统一原生命令行工具，供终端、外部软件、Hooks 以及内置 `pitask-bridge.ts` 扩展调用
 - **`PiTaskApp`（`PiTask.app`）**：原生 macOS 多窗口客户端 + `MenuBarExtra` 轻量常驻入口（内置 `Localizable.xcstrings` 中英双语）
 

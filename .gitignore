@@ -18,8 +18,9 @@ dist/
 *.dmg
 *.pkg
 
-# Node / TypeScript (for testing bundled Pi extension)
+# Node / TypeScript (for bundled Pi extension & offline monaco-host build)
 node_modules/
+Resources/monaco-host/dist/
 
 # macOS & Editor temporary files
 .DS_Store

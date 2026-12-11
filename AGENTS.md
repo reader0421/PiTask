@@ -20,9 +20,11 @@
 
 ## 2. 不可逾越的十大架构红线
 
-### 红线 1：纯原生 macOS Swift 6 + SwiftUI，零 WebView / Electron 负重
+### 红线 1：纯原生 macOS Swift 6 + SwiftUI 应用外壳，按需隔离挂载离线 Monaco
 - 目标平台为 `macOS 15+`，全面采用 Swift 6 Strict Concurrency（`Sendable`、`actor`、`@MainActor`、`@Observable`）与原生多窗口（`WindowGroup` / `Window` / `MenuBarExtra`）。
-- **严禁引入** `WKWebView`、Monaco Editor、Electron 或臃肿的第三方重型框架；SQLite 直接链接系统内置 `libsqlite3`（`.linkedLibrary("sqlite3")`），保持零外部 Swift Package 依赖（或仅在确有必要时经明确批准引入极轻工具库）。
+- **严禁使用 Electron 或 WebView 套壳主应用**：`TaskWorkspaceWindow`（任务主工作台）、`ProjectManagerWindow`、`EphemeralSecretWindow`、`SchedulerWindow` 必须保持 100% 纯原生 SwiftUI（零 `WKWebView` 实例），确保日常仅开任务窗时极低内存常驻。
+- **唯一指定 `WKWebView` 场景 —— 独立综合代码窗口的离线 Monaco 检视器**：`CodeWorkspaceWindow` 中的代码阅读与完整上下文 Diff 展示**采用本地离线打包的 Monaco Editor**（通过 `WebKit` + 自定义离线 `WKURLSchemeHandler` `pitask-monaco://` 加载 `PiTaskDesignSystem/Resources/Monaco` 静态包，零外网请求；关掉代码窗口即自动销毁 `WKWebView` WebContent 进程）。
+- SQLite 直接链接系统内置 `libsqlite3`（`.linkedLibrary("sqlite3")`），保持零臃肿第三方 Swift Package 依赖。
 
 ### 红线 2：App 与 CLI 100% 同源共享 `PiTaskCore`
 - 所有存储、数据模型、项目注册、任务状态机、Pi RPC 协议管理、Git 只读检视、定时调度、Hooks 与 MCP 逻辑**必须放在 `PiTaskCore`**。
@@ -90,3 +92,4 @@
 - `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchCore/GitDomain`
 - `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchCore/SchedulerEngine`
 - `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchCore/UtilitiesDomain/EphemeralConfigStore.swift`（及 `Sources/WorkbenchCLI/Commands/SecretCommands.swift`、`Sources/WorkbenchApp/Modules/UtilitiesModule/EphemeralConfigView.swift` —— 临时环境变量与配置注入槽的直接成熟实现参考）
+- `/Users/reader/work/code/自研工具集/Workbench/Sources/WorkbenchDesignSystem/Monaco/MonacoEditorView.swift` 与 `/Users/reader/work/code/自研工具集/Workbench/Resources/monaco-host`（离线 `WKURLSchemeHandler` + Monaco 代码与全文 Diff 视图的直接成熟实现参考）
