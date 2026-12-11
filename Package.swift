@@ -54,7 +54,10 @@ let package = Package(
                 "PiTaskCore",
                 "PiTaskDesignSystem",
             ],
-            path: "Sources/PiTaskApp"
+            path: "Sources/PiTaskApp",
+            resources: [
+                .copy("Resources"),
+            ]
         ),
         .testTarget(
             name: "PiTaskCoreTests",

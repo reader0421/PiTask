@@ -1,0 +1,231 @@
+import Foundation
+
+/// Manages `task_stream_segments` and `streams/<task-id>/segment-NNNN.jsonl` files
+/// for the `One Task, One Stream` segmented continuity model.
+public final class StreamSegmentStore: Sendable {
+    public let db: SQLiteDatabase
+    public let paths: PiTaskPaths
+
+    public init(db: SQLiteDatabase, paths: PiTaskPaths) {
+        self.db = db
+        self.paths = paths
+    }
+
+    public func absoluteURL(for segment: StreamSegmentRecord) -> URL {
+        paths.appSupportDir.appendingPathComponent(segment.jsonlPath, isDirectory: false).standardizedFileURL
+    }
+
+    public func listSegments(taskId: String) throws -> [StreamSegmentRecord] {
+        let rows = try db.query(
+            "SELECT * FROM task_stream_segments WHERE task_id = ? ORDER BY segment_index ASC;",
+            bindings: [.text(taskId)]
+        )
+        return try rows.map(decodeSegment)
+    }
+
+    public func activeSegment(taskId: String) throws -> StreamSegmentRecord? {
+        let rows = try db.query(
+            "SELECT * FROM task_stream_segments WHERE task_id = ? AND is_active = 1 ORDER BY segment_index DESC LIMIT 1;",
+            bindings: [.text(taskId)]
+        )
+        return try rows.first.map(decodeSegment)
+    }
+
+    /// Returns the active segment for `taskId`, creating `segment-0001.jsonl` if none exists yet.
+    @discardableResult
+    public func ensureActiveSegment(taskId: String, now: Date = Date()) throws -> StreamSegmentRecord {
+        if let existing = try activeSegment(taskId: taskId) {
+            try ensureSegmentParentDir(for: existing)
+            return existing
+        }
+
+        let existingAll = try listSegments(taskId: taskId)
+        let nextIndex = (existingAll.last?.segmentIndex ?? 0) + 1
+        let relPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
+        let nowStr = ISO8601Clock.nowString(date: now)
+
+        try db.inTransaction {
+            try db.execute(
+                """
+                INSERT INTO task_stream_segments
+                    (task_id, segment_index, jsonl_path, relay_reason, handoff_note, tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
+                VALUES (?, ?, ?, 'initial', '', 0, '', '', 1, ?, NULL);
+                """,
+                bindings: [.text(taskId), .integer(Int64(nextIndex)), .text(relPath), .text(nowStr)]
+            )
+        }
+
+        guard let created = try activeSegment(taskId: taskId) else {
+            throw PiTaskError.sqliteError(code: -1, message: "Failed to create initial stream segment for \(taskId).")
+        }
+        try ensureSegmentParentDir(for: created)
+        return created
+    }
+
+    /// Seals the current active segment with `handoffNote` and rotates to `segment-000(N+1).jsonl`.
+    @discardableResult
+    public func sealAndRotate(
+        taskId: String,
+        relayReason: String = "manual_relay",
+        handoffNote: String = "",
+        tokensBeforeRelay: Int = 0,
+        provider: String = "",
+        modelId: String = "",
+        now: Date = Date()
+    ) throws -> StreamSegmentRecord {
+        let current = try ensureActiveSegment(taskId: taskId, now: now)
+        let nextIndex = current.segmentIndex + 1
+        let nextRelPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
+        let nowStr = ISO8601Clock.nowString(date: now)
+
+        try db.inTransaction {
+            try db.execute(
+                """
+                UPDATE task_stream_segments
+                SET is_active = 0, handoff_note = ?, tokens_before_relay = ?, provider = ?, model_id = ?, sealed_at = ?
+                WHERE id = ?;
+                """,
+                bindings: [
+                    .text(handoffNote),
+                    .integer(Int64(tokensBeforeRelay)),
+                    .text(provider),
+                    .text(modelId),
+                    .text(nowStr),
+                    .integer(current.id),
+                ]
+            )
+            try db.execute(
+                """
+                INSERT INTO task_stream_segments
+                    (task_id, segment_index, jsonl_path, relay_reason, handoff_note, tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
+                VALUES (?, ?, ?, ?, '', 0, ?, ?, 1, ?, NULL);
+                """,
+                bindings: [
+                    .text(taskId),
+                    .integer(Int64(nextIndex)),
+                    .text(nextRelPath),
+                    .text(relayReason),
+                    .text(provider),
+                    .text(modelId),
+                    .text(nowStr),
+                ]
+            )
+        }
+
+        guard let nextSeg = try activeSegment(taskId: taskId) else {
+            throw PiTaskError.sqliteError(code: -1, message: "Failed to rotate stream segment for \(taskId).")
+        }
+        try ensureSegmentParentDir(for: nextSeg)
+        return nextSeg
+    }
+
+    /// Loads and splices all segments (`1..N`) into a single continuous timeline with relay dividers.
+    public func loadSplicedTimeline(taskId: String) throws -> [StreamTimelineEntry] {
+        let segments = try listSegments(taskId: taskId)
+        var entries: [StreamTimelineEntry] = []
+
+        for (idx, seg) in segments.enumerated() {
+            if idx > 0 {
+                let prev = segments[idx - 1]
+                entries.append(.relayDivider(
+                    id: "relay-\(seg.taskId)-\(seg.segmentIndex)",
+                    segmentIndex: seg.segmentIndex,
+                    relayReason: seg.relayReason,
+                    handoffNote: prev.handoffNote,
+                    sealedAt: prev.sealedAt ?? seg.createdAt
+                ))
+            }
+
+            let fileURL = absoluteURL(for: seg)
+            guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { continue }
+            let frames = ByteLineSplitter.splitAll(data)
+            for (lineNo, frame) in frames.enumerated() {
+                guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame) else { continue }
+                if let entry = parseSessionLine(obj, segmentIndex: seg.segmentIndex, lineNo: lineNo) {
+                    entries.append(entry)
+                }
+            }
+        }
+        return entries
+    }
+
+    private func parseSessionLine(_ obj: [String: JSONValue], segmentIndex: Int, lineNo: Int) -> StreamTimelineEntry? {
+        guard case let .string(type) = obj["type"], type == "message" else {
+            return nil
+        }
+        guard case let .object(msg) = obj["message"],
+              case let .string(role) = msg["role"],
+              role == "user" || role == "assistant"
+        else {
+            return nil
+        }
+
+        var textParts: [String] = []
+        var thinkingParts: [String] = []
+
+        if case let .string(plain) = msg["content"] {
+            textParts.append(plain)
+        } else if case let .array(blocks) = msg["content"] {
+            for block in blocks {
+                guard case let .object(b) = block, case let .string(bType) = b["type"] else { continue }
+                if bType == "text", case let .string(t) = b["text"] {
+                    textParts.append(t)
+                } else if bType == "thinking", case let .string(th) = b["thinking"] {
+                    thinkingParts.append(th)
+                }
+            }
+        }
+
+        let text = textParts.joined()
+        let thinking = thinkingParts.joined()
+        guard !text.isEmpty || !thinking.isEmpty else { return nil }
+
+        let entryId: String
+        if case let .string(id) = obj["id"] {
+            entryId = "seg\(segmentIndex)-\(id)"
+        } else {
+            entryId = "seg\(segmentIndex)-line\(lineNo)"
+        }
+        let ts: String
+        if case let .string(t) = obj["timestamp"] {
+            ts = t
+        } else {
+            ts = ""
+        }
+
+        return .message(
+            id: entryId,
+            segmentIndex: segmentIndex,
+            role: role,
+            text: text,
+            thinking: thinking,
+            timestamp: ts
+        )
+    }
+
+    private func ensureSegmentParentDir(for segment: StreamSegmentRecord) throws {
+        let dir = absoluteURL(for: segment).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    public static func relativePath(taskId: String, segmentIndex: Int) -> String {
+        String(format: "streams/%@/segment-%04d.jsonl", taskId, segmentIndex)
+    }
+
+    private func decodeSegment(_ row: SQLiteRow) throws -> StreamSegmentRecord {
+        StreamSegmentRecord(
+            id: try row.int64("id"),
+            taskId: try row.string("task_id"),
+            segmentIndex: try row.int("segment_index"),
+            jsonlPath: try row.string("jsonl_path"),
+            relayReason: try row.string("relay_reason"),
+            handoffNote: try row.string("handoff_note"),
+            tokensBeforeRelay: try row.int("tokens_before_relay"),
+            provider: try row.string("provider"),
+            modelId: try row.string("model_id"),
+            isActive: try row.bool("is_active"),
+            createdAt: try row.string("created_at"),
+            sealedAt: try row.optionalString("sealed_at")
+        )
+    }
+}

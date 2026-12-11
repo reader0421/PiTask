@@ -1,0 +1,183 @@
+import Foundation
+
+// MARK: - Stream Runtime State
+
+public enum TaskStreamStatus: Sendable, Equatable {
+    case stopped
+    case idle
+    case running
+    case waitingInput
+    case relaying
+    case error(String)
+
+    public var isBusy: Bool {
+        switch self {
+        case .running, .waitingInput, .relaying:
+            return true
+        case .stopped, .idle, .error:
+            return false
+        }
+    }
+}
+
+public enum ThinkingLevel: String, Codable, Sendable, CaseIterable {
+    case off
+    case minimal
+    case low
+    case medium
+    case high
+    case xhigh
+}
+
+// MARK: - Segmented Stream Index Record (`task_stream_segments`)
+
+public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64
+    public var taskId: String
+    public var segmentIndex: Int
+    public var jsonlPath: String
+    public var relayReason: String
+    public var handoffNote: String
+    public var tokensBeforeRelay: Int
+    public var provider: String
+    public var modelId: String
+    public var isActive: Bool
+    public var createdAt: String
+    public var sealedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case taskId = "task_id"
+        case segmentIndex = "segment_index"
+        case jsonlPath = "jsonl_path"
+        case relayReason = "relay_reason"
+        case handoffNote = "handoff_note"
+        case tokensBeforeRelay = "tokens_before_relay"
+        case provider
+        case modelId = "model_id"
+        case isActive = "is_active"
+        case createdAt = "created_at"
+        case sealedAt = "sealed_at"
+    }
+}
+
+// MARK: - Unified Spliced Timeline Items (One Task, One Stream)
+
+public enum StreamTimelineEntry: Sendable, Equatable, Identifiable {
+    case message(id: String, segmentIndex: Int, role: String, text: String, thinking: String, timestamp: String)
+    case toolActivity(id: String, segmentIndex: Int, toolName: String, summary: String, isPiTaskTool: Bool, isError: Bool)
+    case relayDivider(id: String, segmentIndex: Int, relayReason: String, handoffNote: String, sealedAt: String)
+
+    public var id: String {
+        switch self {
+        case let .message(id, _, _, _, _, _): return id
+        case let .toolActivity(id, _, _, _, _, _): return id
+        case let .relayDivider(id, _, _, _, _): return id
+        }
+    }
+}
+
+// MARK: - Extension UI Request & Response
+
+public struct ExtensionUIRequest: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var method: String       // confirm | select | input | editor | notify | setStatus
+    public var title: String?
+    public var message: String?
+    public var options: [String]?
+    public var placeholder: String?
+    public var prefill: String?
+    public var statusText: String?
+
+    public var isBlocking: Bool {
+        switch method {
+        case "confirm", "select", "input", "editor":
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+public struct ExtensionUIResponse: Sendable, Equatable {
+    public var id: String
+    public var value: String?
+    public var confirmed: Bool?
+    public var cancelled: Bool
+
+    public init(id: String, value: String? = nil, confirmed: Bool? = nil, cancelled: Bool = false) {
+        self.id = id
+        self.value = value
+        self.confirmed = confirmed
+        self.cancelled = cancelled
+    }
+
+    public func toJSONObject() -> [String: JSONValue] {
+        var obj: [String: JSONValue] = [
+            "type": .string("extension_ui_response"),
+            "id": .string(id),
+        ]
+        if cancelled {
+            obj["cancelled"] = .bool(true)
+        } else if let confirmed {
+            obj["confirmed"] = .bool(confirmed)
+        } else if let value {
+            obj["value"] = .string(value)
+        }
+        return obj
+    }
+}
+
+// MARK: - RPC Response & State Snapshot
+
+public struct PiRPCResponse: Sendable, Equatable {
+    public var id: String?
+    public var command: String
+    public var success: Bool
+    public var data: JSONValue?
+    public var error: String?
+}
+
+public struct PiUsageSnapshot: Codable, Sendable, Equatable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var totalTokens: Int
+
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, totalTokens: Int = 0) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.totalTokens = totalTokens
+    }
+}
+
+// MARK: - Broadcast Runtime Events
+
+public enum PiRuntimeEvent: Sendable, Equatable {
+    case statusChanged(taskId: String, status: TaskStreamStatus)
+    case deltaBatch(taskId: String, batch: CoalescedDeltaBatch)
+    case messageCompleted(taskId: String, role: String, text: String, thinking: String, usage: PiUsageSnapshot?)
+    case toolStarted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool)
+    case toolCompleted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool, isError: Bool, resultText: String)
+    case turnEnded(taskId: String, projectId: String)
+    case uiRequest(taskId: String, request: ExtensionUIRequest)
+    case uiRequestResolved(taskId: String, requestId: String)
+    case relayCompleted(taskId: String, newSegment: StreamSegmentRecord)
+    case wakeDispatched(taskId: String, mode: String, unreadCount: Int)
+    case wakeCircuitBreakerTripped(taskId: String, countLastHour: Int, limit: Int)
+    case processExited(taskId: String, exitCode: Int32)
+    case stderrLine(taskId: String, line: String)
+}
+
+/// Optional launch override for deterministic Mock Pi RPC testing.
+public struct PiLaunchOverride: Sendable {
+    public var executablePath: String
+    public var argumentsBuilder: @Sendable (_ sessionPath: String, _ extensionPath: String?) -> [String]
+
+    public init(
+        executablePath: String,
+        argumentsBuilder: @escaping @Sendable (_ sessionPath: String, _ extensionPath: String?) -> [String]
+    ) {
+        self.executablePath = executablePath
+        self.argumentsBuilder = argumentsBuilder
+    }
+}
