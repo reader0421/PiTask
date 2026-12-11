@@ -362,6 +362,7 @@ struct PiTaskCLI {
                 wakePolicy: wakePolicy,
                 goal: parsed.option("goal") ?? ""
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(task)
             } else {
@@ -445,6 +446,7 @@ struct PiTaskCLI {
                 note: parsed.option("note") ?? "",
                 dependsOn: deps
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(milestone)
             } else {
@@ -467,6 +469,7 @@ struct PiTaskCLI {
                 status: status,
                 note: parsed.option("note")
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(milestone)
             } else {
@@ -539,6 +542,7 @@ struct PiTaskCLI {
                 pct: pct,
                 actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(cp)
             } else {
@@ -601,6 +605,7 @@ struct PiTaskCLI {
                 level: level,
                 actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "inbox_received", taskId: toTask)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(result)
             } else {

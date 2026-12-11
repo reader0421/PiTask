@@ -1,0 +1,504 @@
+import AppKit
+import Foundation
+import Observation
+import PiTaskCore
+
+public enum TaskStatusFilter: String, CaseIterable, Identifiable {
+    case activeAndTodo = "Active"
+    case done = "Done"
+    case archived = "Archived"
+    public var id: String { rawValue }
+}
+
+public enum ProjectFilter: Hashable {
+    case all
+    case none
+    case project(String) // project.id
+}
+
+@MainActor
+@Observable
+public final class PiTaskAppState {
+    public let env: PiTaskEnvironment
+    public let runtime: PiRuntimeManager
+    public let wakeCoordinator: InboxWakeCoordinator
+    private var ipcServer: UnixSocketIPCServer?
+    private var runtimeEventTask: Task<Void, Never>?
+
+    // Workspace & Navigation
+    public var projects: [ProjectDefinition] = []
+    public var taskTree: [TaskTreeNode] = []
+    public var projectFilter: ProjectFilter = .all
+    public var statusFilter: TaskStatusFilter = .activeAndTodo
+    public var selectedTaskId: String? {
+        didSet {
+            if selectedTaskId != oldValue {
+                reloadSelectedTaskContext()
+            }
+        }
+    }
+
+    // Selected Task Detail & Stream State
+    public var activeBrief: TaskBrief?
+    public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
+    public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
+    public var streamStatusByTask: [String: TaskStreamStatus] = [:]
+    public var streamingTextByTask: [String: String] = [:]
+    public var streamingThinkingByTask: [String: String] = [:]
+    public var usageByTask: [String: PiUsageSnapshot] = [:]
+    public var pendingUIRequestsByTask: [String: [ExtensionUIRequest]] = [:]
+    public var selectedThinkingLevel: ThinkingLevel = .medium
+    public var currentModelLabel: String = "pi default"
+
+    // Secrets
+    public var allSecretSlots: [EphemeralConfigSlot] = []
+    public var dismissedSecretSlotIds: Set<String> = []
+
+    // Feedback
+    public var errorBanner: String?
+
+    public init() {
+        do {
+            let environment = try PiTaskEnvironment()
+            _ = try environment.initializeWorkspace()
+            self.env = environment
+        } catch {
+            fatalError("Failed to initialize PiTaskEnvironment: \(error)")
+        }
+
+        let bridgePath = Bundle.module.path(forResource: "pitask-bridge", ofType: "ts", inDirectory: "Resources/pi-extensions")
+            ?? Bundle.main.path(forResource: "pitask-bridge", ofType: "ts", inDirectory: "pi-extensions")
+
+        self.runtime = PiRuntimeManager(env: env, bridgeExtensionPath: bridgePath)
+        self.wakeCoordinator = InboxWakeCoordinator(env: env, runtime: runtime)
+
+        startIPCServer()
+        startRuntimeEventListener()
+        reloadAll()
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                self.ipcServer?.stop()
+            }
+            Task {
+                await self.wakeCoordinator.cancelAll()
+                await self.runtime.shutdownAll()
+            }
+        }
+    }
+
+    // MARK: - Computed Status Counters (MenuBar & Badges)
+
+    public var runningTaskCount: Int {
+        streamStatusByTask.values.filter { $0 == .running || $0 == .relaying }.count
+    }
+
+    public var waitingInputCount: Int {
+        streamStatusByTask.values.filter { $0 == .waitingInput }.count
+    }
+
+    public var pendingSecretSlotsForSelectedTask: [EphemeralConfigSlot] {
+        guard let taskId = selectedTaskId else { return [] }
+        let projectId = activeBrief?.task.projectId
+        return allSecretSlots.filter { slot in
+            guard slot.status == .pending, !dismissedSecretSlotIds.contains(slot.id) else { return false }
+            if slot.scope == .task { return slot.taskId == taskId }
+            if slot.scope == .project { return projectId != nil && !projectId!.isEmpty && slot.projectId == projectId }
+            return false
+        }
+    }
+
+    public var totalUnreadInboxCount: Int {
+        func sum(_ nodes: [TaskTreeNode]) -> Int {
+            nodes.reduce(0) { $0 + $1.unreadInboxCount + sum($1.children) }
+        }
+        return sum(taskTree)
+    }
+
+    // MARK: - Reloading
+
+    public func reloadAll() {
+        do {
+            projects = try env.projects.list(includeArchived: false)
+            let projectIdFilter: String?
+            switch projectFilter {
+            case .all: projectIdFilter = nil
+            case .none: projectIdFilter = ""
+            case let .project(pid): projectIdFilter = pid
+            }
+            let includeArchived = (statusFilter == .archived)
+            let rawTree = try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: includeArchived)
+            taskTree = filterTree(rawTree, by: statusFilter)
+            allSecretSlots = try env.secrets.list()
+
+            if selectedTaskId == nil, let first = taskTree.first {
+                selectedTaskId = first.task.id
+            } else {
+                reloadSelectedTaskContext()
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func reloadSelectedTaskContext() {
+        guard let taskId = selectedTaskId else {
+            activeBrief = nil
+            activeListsRecords = [:]
+            return
+        }
+        do {
+            let brief = try env.briefBuilder.build(taskId: taskId)
+            activeBrief = brief
+            var recordsMap: [Int64: [ListRecordItem]] = [:]
+            for list in brief.activeLists {
+                recordsMap[list.id] = (try? env.lists.listItems(listId: list.id)) ?? []
+            }
+            activeListsRecords = recordsMap
+            if timelineByTask[taskId] == nil {
+                timelineByTask[taskId] = (try? runtime.segmentStore.loadSplicedTimeline(taskId: taskId)) ?? []
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func filterTree(_ nodes: [TaskTreeNode], by filter: TaskStatusFilter) -> [TaskTreeNode] {
+        nodes.compactMap { node in
+            let matches: Bool
+            switch filter {
+            case .activeAndTodo: matches = (node.task.status == .active || node.task.status == .todo)
+            case .done: matches = (node.task.status == .done)
+            case .archived: matches = (node.task.status == .archived)
+            }
+            let filteredKids = filterTree(node.children, by: filter)
+            if matches || !filteredKids.isEmpty {
+                var copy = node
+                copy.children = filteredKids
+                return copy
+            }
+            return nil
+        }
+    }
+
+    // MARK: - Task & Milestone Actions
+
+    public func createTask(title: String, parentId: String? = nil, projectId: String = "", goal: String = "") {
+        do {
+            let projSlug = projectId.isEmpty ? nil : (try? env.projects.find(projectId))?.slug
+            let task = try env.tasks.createTask(
+                title: title,
+                parentId: parentId,
+                projectId: projectId,
+                projectSlug: projSlug,
+                status: .active,
+                goal: goal
+            )
+            reloadAll()
+            selectedTaskId = task.id
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func updateTaskWakePolicy(taskId: String, policy: WakePolicy) {
+        do {
+            _ = try env.tasks.updateTask(taskId, wakePolicy: policy)
+            reloadSelectedTaskContext()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func addMilestone(taskId: String, title: String) {
+        do {
+            _ = try env.tasks.addMilestone(taskId: taskId, title: title)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func updateMilestoneStatus(taskId: String, milestoneId: String, status: MilestoneStatus) {
+        do {
+            _ = try env.tasks.updateMilestone(taskId: taskId, id: milestoneId, status: status)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func ackInboxMessage(id: Int64) {
+        do {
+            _ = try env.tasks.ackInbox(id: id)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func addCheckpoint(taskId: String, summary: String, pct: Int?) {
+        do {
+            _ = try env.tasks.addCheckpoint(taskId: taskId, summary: summary, level: .ok, pct: pct, actor: "user")
+            reloadSelectedTaskContext()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func addTodo(taskId: String, title: String) {
+        do {
+            _ = try env.todos.add(title: title, taskId: taskId, projectId: activeBrief?.task.projectId ?? "", actor: "user")
+            reloadSelectedTaskContext()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func completeTodo(id: String) {
+        do {
+            _ = try env.todos.updateStatus(id: id, status: .done)
+            reloadSelectedTaskContext()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    // MARK: - Stream & Pi RPC Actions
+
+    public func sendPrompt(taskId: String, message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let segIdx = activeBrief?.activeSegmentIndex ?? 1
+        timelineByTask[taskId, default: []].append(
+            .message(id: "user-\(UUID().uuidString)", segmentIndex: segIdx, role: "user", text: trimmed, thinking: "", timestamp: ISO8601Clock.nowString())
+        )
+
+        Task {
+            do {
+                _ = try await runtime.prompt(taskId: taskId, message: trimmed)
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func sendSteer(taskId: String, message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                _ = try await runtime.steer(taskId: taskId, message: trimmed)
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func sendFollowUp(taskId: String, message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                _ = try await runtime.followUp(taskId: taskId, message: trimmed)
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func abortStream(taskId: String) {
+        Task {
+            if let sess = await runtime.existingSession(for: taskId) {
+                _ = try? await sess.abort()
+            }
+        }
+    }
+
+    public func triggerStructuredRelay(taskId: String) {
+        Task {
+            do {
+                _ = try await runtime.performFlushThenRelay(taskId: taskId, reason: "manual_relay")
+                reloadSelectedTaskContext()
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func setThinkingLevel(_ level: ThinkingLevel, for taskId: String) {
+        selectedThinkingLevel = level
+        Task {
+            if let sess = await runtime.existingSession(for: taskId) {
+                _ = try? await sess.setThinkingLevel(level)
+            }
+        }
+    }
+
+    public func respondToUIRequest(taskId: String, response: ExtensionUIResponse) {
+        Task {
+            do {
+                if let sess = await runtime.existingSession(for: taskId) {
+                    try await sess.respondToUIRequest(response)
+                }
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func feedUnreadInboxToStream(taskId: String) {
+        guard let unread = activeBrief?.unreadInbox, !unread.isEmpty else { return }
+        let lines = unread.map { "- #\($0.id) [\($0.level.rawValue)/\($0.kind.rawValue)] \($0.summary)" }.joined(separator: "\n")
+        sendPrompt(taskId: taskId, message: "Please process these unread inbox items and call pitask_inbox_ack when handled:\n\(lines)")
+    }
+
+    // MARK: - Ephemeral Secrets
+
+    public func saveSecretSlot(id: String, values: [String: String]?, fileContent: String?, ttlSeconds: Int?) {
+        do {
+            _ = try env.secrets.saveHumanInput(id: id, values: values, fileContent: fileContent, ttlSeconds: ttlSeconds)
+            dismissedSecretSlotIds.remove(id)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func extendSecretSlot(id: String, addSeconds: Int) {
+        do {
+            _ = try env.secrets.extendTTL(id: id, addSeconds: addSeconds)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func deleteSecretSlot(id: String) {
+        do {
+            _ = try env.secrets.delete(id: id)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func burnAllSecretSlots() {
+        _ = env.secrets.deleteAll()
+        reloadAll()
+    }
+
+    // MARK: - Runtime & IPC Listeners
+
+    private func startIPCServer() {
+        let server = UnixSocketIPCServer(socketURL: env.paths.socketFile) { [weak self] frame in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if frame.event == "secret_requested", let slotId = frame.slotId {
+                    self.dismissedSecretSlotIds.remove(slotId)
+                }
+                self.reloadAll()
+            }
+        }
+        try? server.start()
+        self.ipcServer = server
+    }
+
+    private func startRuntimeEventListener() {
+        runtimeEventTask = Task { [weak self] in
+            guard let self else { return }
+            let stream = await self.runtime.subscribe()
+            for await event in stream {
+                await MainActor.run {
+                    self.handleRuntimeEvent(event)
+                }
+            }
+        }
+    }
+
+    private func handleRuntimeEvent(_ event: PiRuntimeEvent) {
+        switch event {
+        case let .statusChanged(taskId, status):
+            streamStatusByTask[taskId] = status
+
+        case let .deltaBatch(taskId, batch):
+            if !batch.textDelta.isEmpty {
+                streamingTextByTask[taskId, default: ""] += batch.textDelta
+            }
+            if !batch.thinkingDelta.isEmpty {
+                streamingThinkingByTask[taskId, default: ""] += batch.thinkingDelta
+            }
+
+        case let .messageCompleted(taskId, role, text, thinking, usage):
+            streamingTextByTask[taskId] = ""
+            streamingThinkingByTask[taskId] = ""
+            if let usage {
+                usageByTask[taskId] = usage
+            }
+            if !text.isEmpty || !thinking.isEmpty {
+                let segIdx = activeBrief?.activeSegmentIndex ?? 1
+                timelineByTask[taskId, default: []].append(
+                    .message(id: "msg-\(UUID().uuidString)", segmentIndex: segIdx, role: role, text: text, thinking: thinking, timestamp: ISO8601Clock.nowString())
+                )
+            }
+
+        case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
+            let segIdx = activeBrief?.activeSegmentIndex ?? 1
+            timelineByTask[taskId, default: []].append(
+                .toolActivity(id: "tool-\(callId)", segmentIndex: segIdx, toolName: toolName, summary: "Running…", isPiTaskTool: isPiTaskTool, isError: false)
+            )
+
+        case let .toolCompleted(taskId, callId, toolName, isPiTaskTool, isError, resultText):
+            let entryId = "tool-\(callId)"
+            let segIdx = activeBrief?.activeSegmentIndex ?? 1
+            let entry = StreamTimelineEntry.toolActivity(
+                id: entryId,
+                segmentIndex: segIdx,
+                toolName: toolName,
+                summary: String(resultText.prefix(240)),
+                isPiTaskTool: isPiTaskTool,
+                isError: isError
+            )
+            if let idx = timelineByTask[taskId]?.firstIndex(where: { $0.id == entryId }) {
+                timelineByTask[taskId]?[idx] = entry
+            } else {
+                timelineByTask[taskId, default: []].append(entry)
+            }
+            if isPiTaskTool {
+                reloadAll()
+            }
+
+        case let .uiRequest(taskId, req):
+            if req.isBlocking {
+                pendingUIRequestsByTask[taskId, default: []].append(req)
+            }
+
+        case let .uiRequestResolved(taskId, reqId):
+            pendingUIRequestsByTask[taskId]?.removeAll { $0.id == reqId }
+
+        case let .relayCompleted(taskId, newSegment):
+            timelineByTask[taskId, default: []].append(
+                .relayDivider(
+                    id: "relay-\(taskId)-\(newSegment.segmentIndex)",
+                    segmentIndex: newSegment.segmentIndex,
+                    relayReason: newSegment.relayReason,
+                    handoffNote: activeBrief?.lastHandoffNote ?? "",
+                    sealedAt: newSegment.createdAt
+                )
+            )
+            reloadSelectedTaskContext()
+
+        case .turnEnded:
+            reloadAll()
+
+        case .wakeDispatched, .wakeCircuitBreakerTripped, .processExited, .stderrLine:
+            break
+        }
+    }
+}

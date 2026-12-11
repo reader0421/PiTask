@@ -144,6 +144,7 @@ enum SecretCommands {
                 ttlSeconds: ttl
             )
             let summary = slot.aiSafeSummary()
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "secret_requested", taskId: slot.taskId, slotId: slot.id)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(summary)
             } else {
@@ -159,6 +160,7 @@ enum SecretCommands {
                 throw PiTaskError.notFound("Secret slot '\(id)' not found or expired.")
             }
             let summary = slot.aiSafeSummary()
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "secret_requested", taskId: slot.taskId, slotId: slot.id)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(summary)
             } else {
@@ -217,7 +219,9 @@ enum SecretCommands {
                 fileContent: fileContent,
                 ttlSeconds: ttl
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "secret_updated", taskId: slot.taskId, slotId: slot.id)
             let summary = slot.aiSafeSummary()
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "secret_requested", taskId: slot.taskId, slotId: slot.id)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(summary)
             } else {
@@ -257,6 +261,7 @@ enum SecretCommands {
             let addSeconds = try parsed.option("ttl").map(EphemeralConfigStore.parseTTL) ?? EphemeralConfigStore.defaultTTLSeconds
             let slot = try env.secrets.extendTTL(id: id, addSeconds: addSeconds)
             let summary = slot.aiSafeSummary()
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "secret_requested", taskId: slot.taskId, slotId: slot.id)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(summary)
             } else {

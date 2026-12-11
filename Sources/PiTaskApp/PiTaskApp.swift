@@ -1,21 +1,32 @@
-import SwiftUI
 import PiTaskCore
 import PiTaskDesignSystem
+import SwiftUI
 
-/// Native macOS multi-window application shell.
-/// Full TaskWorkspaceWindow and MenuBarExtra are delivered in M2.
 @main
 struct PiTaskApp: App {
+    @State private var appState = PiTaskAppState()
+
     var body: some Scene {
-        WindowGroup("PiTask") {
-            VStack(spacing: 12) {
-                Text("PiTask")
-                    .font(.largeTitle.bold())
-                Text("Stage M0 Foundation — UI arrives in Stage M2")
-                    .foregroundStyle(.secondary)
-            }
-            .padding(32)
-            .frame(minWidth: 420, minHeight: 240)
+        WindowGroup("PiTask", id: "task-workspace") {
+            TaskWorkspaceWindowView(appState: appState)
         }
+        .defaultSize(width: 1360, height: 860)
+
+        Window("Ephemeral Secrets", id: "ephemeral-secrets") {
+            EphemeralSecretWindowView(appState: appState)
+        }
+        .defaultSize(width: 780, height: 540)
+
+        MenuBarExtra {
+            MenuBarContentView(appState: appState)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: appState.waitingInputCount > 0 ? "exclamationmark.bubble.fill" : "bolt.circle.fill")
+                if appState.runningTaskCount > 0 {
+                    Text("\(appState.runningTaskCount)")
+                }
+            }
+        }
+        .menuBarExtraStyle(.window)
     }
 }
