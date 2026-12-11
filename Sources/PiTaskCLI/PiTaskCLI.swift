@@ -3,12 +3,12 @@ import PiTaskCore
 
 @main
 struct PiTaskCLI {
-    static func main() {
+    static func main() async {
         let rawArgs = Array(CommandLine.arguments.dropFirst())
         let parsed = CLIParser.parse(rawArgs)
 
         do {
-            try dispatch(parsed)
+            try await dispatch(parsed)
         } catch {
             CLIOutput.printError(error, json: parsed.jsonOutput)
             Foundation.exit(1)
@@ -26,7 +26,7 @@ struct PiTaskCLI {
         return try PiTaskEnvironment(paths: paths, initializeStorage: initializeStorage)
     }
 
-    private static func dispatch(_ parsed: ParsedArgs) throws {
+    private static func dispatch(_ parsed: ParsedArgs) async throws {
         guard let command = parsed.positionals.first, !parsed.hasFlag("help") else {
             printUsage()
             return
@@ -55,6 +55,14 @@ struct PiTaskCLI {
             try handleList(parsed)
         case "secret":
             try handleSecret(parsed)
+        case "job":
+            let env = try makeEnvironment(parsed)
+            try await JobCommands.handle(parsed, env: env)
+        case "mcp":
+            let env = try makeEnvironment(parsed)
+            MCPServer(env: env).runStdioLoop()
+        case "open":
+            try OpenCommands.handle(parsed)
         default:
             throw PiTaskError.invalidInput("Unknown command '\(command)'. Run `pitask --help` for usage.")
         }
@@ -729,6 +737,9 @@ struct PiTaskCLI {
           pitask todo list|add|done|dismiss [--json]
           pitask list create|show|items|upsert|archive|stats [--json]
           pitask secret request|status|list|set|exec|extend|delete|clean [--json]
+          pitask job list|add|run-now|pause|resume|runs [--json]
+          pitask open task|project|code|secret|scheduler [target]
+          pitask mcp
         """)
     }
 }

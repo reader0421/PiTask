@@ -22,6 +22,8 @@ public final class PiTaskAppState {
     public let env: PiTaskEnvironment
     public let runtime: PiRuntimeManager
     public let wakeCoordinator: InboxWakeCoordinator
+    public let hooks: HookDispatcher
+    public let scheduler: SchedulerEngine
     public let git = GitService()
     private var ipcServer: UnixSocketIPCServer?
     private var runtimeEventTask: Task<Void, Never>?
@@ -74,9 +76,12 @@ public final class PiTaskAppState {
 
         self.runtime = PiRuntimeManager(env: env, bridgeExtensionPath: bridgePath)
         self.wakeCoordinator = InboxWakeCoordinator(env: env, runtime: runtime)
+        self.hooks = HookDispatcher(paths: env.paths)
+        self.scheduler = SchedulerEngine(env: env, wakeCoordinator: wakeCoordinator, hookDispatcher: hooks)
 
         startIPCServer()
         startRuntimeEventListener()
+        Task { await self.scheduler.startTicker() }
         reloadAll()
 
         NotificationCenter.default.addObserver(
@@ -89,6 +94,7 @@ public final class PiTaskAppState {
                 self.ipcServer?.stop()
             }
             Task {
+                await self.scheduler.stopTicker()
                 await self.wakeCoordinator.cancelAll()
                 await self.runtime.shutdownAll()
             }
@@ -406,6 +412,9 @@ public final class PiTaskAppState {
                 if frame.event == "secret_requested", let slotId = frame.slotId {
                     self.dismissedSecretSlotIds.remove(slotId)
                 }
+                if frame.event == "inbox_received", let tid = frame.taskId {
+                    self.hooks.dispatch(event: "inbox.received", taskId: tid)
+                }
                 self.reloadAll()
             }
         }
@@ -480,6 +489,10 @@ public final class PiTaskAppState {
         case let .uiRequest(taskId, req):
             if req.isBlocking {
                 pendingUIRequestsByTask[taskId, default: []].append(req)
+                hooks.dispatch(event: "pi.waiting_input", taskId: taskId, payload: [
+                    "request_id": .string(req.id),
+                    "method": .string(req.method),
+                ])
             }
 
         case let .uiRequestResolved(taskId, reqId):
@@ -495,10 +508,14 @@ public final class PiTaskAppState {
                     sealedAt: newSegment.createdAt
                 )
             )
+            hooks.dispatch(event: "pi.relay_completed", taskId: taskId, payload: [
+                "segment_index": .number(Double(newSegment.segmentIndex)),
+            ])
             reloadSelectedTaskContext()
 
-        case .turnEnded:
+        case let .turnEnded(taskId, projectId):
             turnEndedCounter += 1
+            hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
             reloadAll()
 
         case .wakeDispatched, .wakeCircuitBreakerTripped, .processExited, .stderrLine:

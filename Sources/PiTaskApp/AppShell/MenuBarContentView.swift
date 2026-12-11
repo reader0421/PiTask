@@ -51,6 +51,24 @@ struct MenuBarContentView: View {
             .buttonStyle(.borderless)
 
             Button {
+                openWindow(id: "project-manager")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label("Open Projects", systemImage: "folder.badge.gearshape")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+
+            Button {
+                openWindow(id: "scheduler")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label("Open Scheduler", systemImage: "clock.arrow.2.circlepath")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+
+            Button {
                 openWindow(id: "ephemeral-secrets")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {

@@ -53,6 +53,18 @@ struct TaskWorkspaceWindowView: View {
                 }
 
                 Button {
+                    openWindow(id: "project-manager")
+                } label: {
+                    Label("Projects", systemImage: "folder.badge.gearshape")
+                }
+
+                Button {
+                    openWindow(id: "scheduler")
+                } label: {
+                    Label("Scheduler", systemImage: "clock.arrow.2.circlepath")
+                }
+
+                Button {
                     openWindow(id: "ephemeral-secrets")
                 } label: {
                     Label("Secrets (\(appState.allSecretSlots.count))", systemImage: "lock.shield")
@@ -63,6 +75,26 @@ struct TaskWorkspaceWindowView: View {
                 } label: {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
+            }
+        }
+        .onOpenURL { url in
+            guard let route = PiTaskURLRoute.parse(url) else { return }
+            switch route {
+            case let .task(taskId, _):
+                appState.selectedTaskId = taskId
+                NSApp.activate(ignoringOtherApps: true)
+            case .project:
+                openWindow(id: "project-manager")
+                NSApp.activate(ignoringOtherApps: true)
+            case .code:
+                openWindow(id: "code-workspace")
+                NSApp.activate(ignoringOtherApps: true)
+            case .secret:
+                openWindow(id: "ephemeral-secrets")
+                NSApp.activate(ignoringOtherApps: true)
+            case .scheduler:
+                openWindow(id: "scheduler")
+                NSApp.activate(ignoringOtherApps: true)
             }
         }
     }

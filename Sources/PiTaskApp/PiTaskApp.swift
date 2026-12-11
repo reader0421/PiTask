@@ -22,6 +22,16 @@ struct PiTaskApp: App {
         }
         .defaultSize(width: 780, height: 540)
 
+        Window("Projects", id: "project-manager") {
+            ProjectManagerWindowView(appState: appState)
+        }
+        .defaultSize(width: 820, height: 580)
+
+        Window("Scheduler", id: "scheduler") {
+            SchedulerWindowView(appState: appState)
+        }
+        .defaultSize(width: 860, height: 560)
+
         MenuBarExtra {
             MenuBarContentView(appState: appState)
         } label: {
