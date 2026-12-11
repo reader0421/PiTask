@@ -1,0 +1,67 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "PiTask",
+    defaultLocalization: "en",
+    platforms: [
+        .macOS(.v15),
+    ],
+    products: [
+        .library(
+            name: "PiTaskCore",
+            targets: ["PiTaskCore"]
+        ),
+        .library(
+            name: "PiTaskDesignSystem",
+            targets: ["PiTaskDesignSystem"]
+        ),
+        .executable(
+            name: "pitask",
+            targets: ["PiTaskCLI"]
+        ),
+        .executable(
+            name: "PiTaskApp",
+            targets: ["PiTaskApp"]
+        ),
+    ],
+    dependencies: [],
+    targets: [
+        .target(
+            name: "PiTaskCore",
+            path: "Sources/PiTaskCore",
+            linkerSettings: [
+                .linkedLibrary("sqlite3"),
+            ]
+        ),
+        .target(
+            name: "PiTaskDesignSystem",
+            dependencies: [
+                "PiTaskCore",
+            ],
+            path: "Sources/PiTaskDesignSystem"
+        ),
+        .executableTarget(
+            name: "PiTaskCLI",
+            dependencies: [
+                "PiTaskCore",
+            ],
+            path: "Sources/PiTaskCLI"
+        ),
+        .executableTarget(
+            name: "PiTaskApp",
+            dependencies: [
+                "PiTaskCore",
+                "PiTaskDesignSystem",
+            ],
+            path: "Sources/PiTaskApp"
+        ),
+        .testTarget(
+            name: "PiTaskCoreTests",
+            dependencies: [
+                "PiTaskCore",
+            ],
+            path: "Tests/PiTaskCoreTests"
+        ),
+    ]
+)

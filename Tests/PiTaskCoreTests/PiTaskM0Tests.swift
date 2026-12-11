@@ -1,0 +1,309 @@
+import Foundation
+import Testing
+@testable import PiTaskCore
+
+@Suite("PiTask Stage M0 Core Tests")
+struct PiTaskM0Tests {
+    private func makeTempEnv() throws -> (PiTaskEnvironment, URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-tests-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let dataDir = root.appendingPathComponent("data", isDirectory: true)
+        let appSupportDir = root.appendingPathComponent("app-support", isDirectory: true)
+        let paths = PiTaskPaths(dataDir: dataDir, appSupportDir: appSupportDir)
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        _ = try env.initializeWorkspace()
+        return (env, root)
+    }
+
+    @Test("Project supports 0..N repositories without requiring Git")
+    func projectZeroToManyRepos() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let noRepoProj = try env.projects.create(slug: "research-ops", name: "Research Ops")
+        #expect(noRepoProj.repositories.isEmpty)
+
+        let multiRepoProj = try env.projects.create(slug: "commerce", name: "Commerce Platform")
+        let plainDir = root.appendingPathComponent("plain-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: plainDir, withIntermediateDirectories: true)
+
+        let updated = try env.projects.addRepository(to: multiRepoProj.slug, slug: "api", name: "API Server", path: plainDir.path)
+        let updated2 = try env.projects.addRepository(to: updated.slug, slug: "web", name: "Web Client", path: root.path)
+        #expect(updated2.repositories.count == 2)
+        #expect(try env.projects.require("commerce").repositories.map(\.slug) == ["api", "web"])
+    }
+
+    @Test("Task & subtask English directory scaffolding and status relocation")
+    func taskDirectoryScaffoldingAndRelocation() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let parent = try env.tasks.createTask(id: "T-100", title: "Refactor Auth / API", status: .active, goal: "Clean up auth flow")
+        #expect(parent.path == "tasks/active/T-100-Refactor-Auth-API")
+        let parentDir = env.paths.resolveRelativeDataPath(parent.path)
+        #expect(FileManager.default.fileExists(atPath: parentDir.appendingPathComponent("README.md").path))
+        #expect(FileManager.default.fileExists(atPath: parentDir.appendingPathComponent("artifacts").path))
+
+        let child = try env.tasks.createTask(title: "Token Refresh", parentId: parent.id, status: .todo)
+        #expect(child.id == "T-100.1")
+        #expect(child.path == "tasks/active/T-100-Refactor-Auth-API/subtasks/T-100.1-Token-Refresh")
+        let childDir = env.paths.resolveRelativeDataPath(child.path)
+        #expect(FileManager.default.fileExists(atPath: childDir.appendingPathComponent("README.md").path))
+
+        // Transition parent to archived -> root directory moves & child relative path updates
+        let archived = try env.tasks.updateTask(parent.id, status: .archived, archiveNote: "Shipped v2")
+        #expect(archived.path == "tasks/archived/T-100-Refactor-Auth-API")
+        #expect(FileManager.default.fileExists(atPath: env.paths.resolveRelativeDataPath(archived.path).path))
+        let updatedChild = try env.tasks.requireTask(child.id)
+        #expect(updatedChild.path == "tasks/archived/T-100-Refactor-Auth-API/subtasks/T-100.1-Token-Refresh")
+        #expect(FileManager.default.fileExists(atPath: env.paths.resolveRelativeDataPath(updatedChild.path).path))
+    }
+
+    @Test("Milestone DAG cycle detection and ready/blockedBy computation")
+    func milestoneDAGCycleAndReady() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-DAG", title: "DAG Task")
+        let m1 = try env.tasks.addMilestone(taskId: task.id, id: "M-1", title: "Foundation")
+        let m2 = try env.tasks.addMilestone(taskId: task.id, id: "M-2", title: "Core", dependsOn: ["M-1"])
+        let m3 = try env.tasks.addMilestone(taskId: task.id, id: "M-3", title: "Polish", dependsOn: ["M-2"])
+
+        #expect(m1.ready == true)
+        #expect(m2.ready == false)
+        #expect(m2.blockedBy == ["M-1"])
+        #expect(m3.blockedBy == ["M-2"])
+
+        // Cycle M-1 -> M-3 must be rejected
+        #expect(throws: PiTaskError.self) {
+            try env.tasks.addMilestoneDependency(taskId: task.id, milestoneId: "M-1", dependsOnId: "M-3")
+        }
+
+        // Completing M-1 makes M-2 ready while M-3 stays blocked by M-2
+        _ = try env.tasks.updateMilestone(taskId: task.id, id: "M-1", status: .done)
+        let list = try env.tasks.listMilestones(taskId: task.id)
+        let byId = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        #expect(byId["M-2"]?.ready == true)
+        #expect(byId["M-2"]?.blockedBy.isEmpty == true)
+        #expect(byId["M-3"]?.ready == false)
+        #expect(byId["M-3"]?.blockedBy == ["M-2"])
+    }
+
+    @Test("Inbox ref idempotent deduplication")
+    func inboxRefDeduplication() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-INBOX", title: "Monitor")
+        let first = try env.tasks.sendInbox(toTaskId: task.id, kind: .alert, summary: "CPU 91%", ref: "alert:cpu", level: .warn)
+        #expect(first.deduplicated == false)
+
+        let second = try env.tasks.sendInbox(toTaskId: task.id, kind: .alert, summary: "CPU 96%", ref: "alert:cpu", level: .error)
+        #expect(second.deduplicated == true)
+        #expect(second.message.id == first.message.id)
+        #expect(second.message.summary == "CPU 96%")
+        #expect(second.message.level == .error)
+        #expect(try env.tasks.listInbox(taskId: task.id, state: .unread).count == 1)
+
+        // After acking, same ref creates a fresh unread record
+        _ = try env.tasks.ackInbox(id: first.message.id)
+        let third = try env.tasks.sendInbox(toTaskId: task.id, kind: .alert, summary: "CPU 93% again", ref: "alert:cpu", level: .warn)
+        #expect(third.deduplicated == false)
+        #expect(third.message.id != first.message.id)
+    }
+
+    @Test("Structured list field type validation and group-by stats")
+    func structuredListValidationAndStats() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-LIST", title: "API Migration")
+        let list = try env.lists.createList(
+            taskId: task.id,
+            key: "endpoints",
+            title: "Endpoints",
+            fields: [
+                "path": ListFieldDefinition(type: .text, required: true),
+                "status": ListFieldDefinition(type: .select, required: true, options: ["todo", "done"]),
+                "latency_ms": ListFieldDefinition(type: .number),
+                "verified": ListFieldDefinition(type: .bool),
+                "due": ListFieldDefinition(type: .date),
+                "doc": ListFieldDefinition(type: .link),
+            ]
+        )
+
+        // Valid insert
+        _ = try env.lists.upsertItem(listId: list.id, data: [
+            "path": .string("/v1/orders"),
+            "status": .string("done"),
+            "latency_ms": .number(42),
+            "verified": .bool(true),
+            "due": .string("2026-12-31"),
+            "doc": .string("https://example.com/orders"),
+        ])
+        _ = try env.lists.upsertItem(listId: list.id, data: [
+            "path": .string("/v1/users"),
+            "status": .string("todo"),
+        ])
+
+        // Invalid select option
+        #expect(throws: PiTaskError.self) {
+            try env.lists.upsertItem(listId: list.id, data: [
+                "path": .string("/v1/bad"),
+                "status": .string("invalid_opt"),
+            ])
+        }
+        // Invalid number type
+        #expect(throws: PiTaskError.self) {
+            try env.lists.upsertItem(listId: list.id, data: [
+                "path": .string("/v1/bad2"),
+                "status": .string("todo"),
+                "latency_ms": .string("not-a-number"),
+            ])
+        }
+        // Unknown field
+        #expect(throws: PiTaskError.self) {
+            try env.lists.upsertItem(listId: list.id, data: [
+                "path": .string("/v1/bad3"),
+                "status": .string("todo"),
+                "extra": .string("nope"),
+            ])
+        }
+
+        let stats = try env.lists.stats(listId: list.id, groupBy: "status")
+        #expect(stats.totalActive == 2)
+        #expect(stats.counts["done"] == 1)
+        #expect(stats.counts["todo"] == 1)
+    }
+
+    @Test("Snapshot export and SQLite rebuild round-trip consistency")
+    func snapshotRebuildRoundTrip() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let parent = try env.tasks.createTask(id: "T-R1", title: "Parent")
+        let child = try env.tasks.createTask(id: "T-R1.1", title: "Child", parentId: parent.id)
+        _ = try env.tasks.addMilestone(taskId: parent.id, id: "M-1", title: "Step 1")
+        _ = try env.tasks.addMilestone(taskId: parent.id, id: "M-2", title: "Step 2", dependsOn: ["M-1"])
+        _ = try env.tasks.addCheckpoint(taskId: parent.id, summary: "Halfway", level: .ok, pct: 50)
+        _ = try env.tasks.sendInbox(toTaskId: parent.id, fromTaskId: child.id, kind: .report, summary: "Child ready", ref: "r1")
+        _ = try env.todos.add(title: "Review PR", taskId: parent.id)
+        let list = try env.lists.createList(
+            taskId: parent.id,
+            key: "items",
+            title: "Items",
+            fields: ["name": ListFieldDefinition(type: .text, required: true)]
+        )
+        _ = try env.lists.upsertItem(listId: list.id, data: ["name": .string("Alpha")])
+
+        // Destroy SQLite file completely and rebuild from snapshots/
+        env.db.close()
+        try FileManager.default.removeItem(at: env.paths.sqliteFile)
+        try? FileManager.default.removeItem(atPath: env.paths.sqliteFile.path + "-wal")
+        try? FileManager.default.removeItem(atPath: env.paths.sqliteFile.path + "-shm")
+
+        let rebuiltEnv = try PiTaskEnvironment(paths: env.paths, initializeStorage: false)
+        let report = try rebuiltEnv.snapshots.rebuild(into: rebuiltEnv.db)
+        #expect(report.tasks == 2)
+        #expect(report.milestones == 2)
+        #expect(report.checkpoints == 1)
+        #expect(report.inbox == 1)
+        #expect(report.todos == 1)
+        #expect(report.lists == 1)
+        #expect(report.listRecords == 1)
+
+        let rebuiltMilestones = try rebuiltEnv.tasks.listMilestones(taskId: parent.id)
+        #expect(rebuiltMilestones.first(where: { $0.id == "M-2" })?.dependsOn == ["M-1"])
+        let rebuiltItems = try rebuiltEnv.lists.listItems(listId: list.id)
+        #expect(rebuiltItems.count == 1)
+        #expect(rebuiltItems.first?.data["name"] == .string("Alpha"))
+    }
+
+    @Test("Secret TTL expiration, purgeOnTaskDone, AI-safe summary, and exec output redaction")
+    func secretLifecycleAndRedaction() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let proj = try env.projects.create(slug: "pay", name: "Payments")
+        let task = try env.tasks.createTask(id: "T-SEC", title: "Verify Stripe", projectId: proj.id)
+
+        let baseTime = Date(timeIntervalSince1970: 1_760_000_000)
+        let slot = try env.secrets.requestSlot(
+            id: "stripe-test",
+            title: "Stripe Test Key",
+            kind: .env,
+            scope: .task,
+            taskId: task.id,
+            projectId: proj.id,
+            purgeOnTaskDone: true,
+            fields: [
+                EphemeralConfigField(key: "STRIPE_SECRET_KEY", label: "Secret", sensitive: true, required: true),
+                EphemeralConfigField(key: "PUBLIC_MODE", label: "Mode", sensitive: false, required: false, defaultValue: "sandbox"),
+            ],
+            ttlSeconds: 120,
+            now: baseTime
+        )
+        #expect(slot.status == .pending)
+
+        let secretVal = "sk_test_998877665544332211_secret"
+        let readySlot = try env.secrets.saveHumanInput(
+            id: "stripe-test",
+            values: ["STRIPE_SECRET_KEY": secretVal, "PUBLIC_MODE": "sandbox"],
+            now: baseTime
+        )
+        #expect(readySlot.status == .ready)
+
+        // Verify AI-safe summary NEVER contains plaintext value
+        let summaryData = try CanonicalJSON.encodePretty(readySlot.aiSafeSummary(asOf: baseTime))
+        let summaryText = String(data: summaryData, encoding: .utf8) ?? ""
+        #expect(!summaryText.contains(secretVal))
+
+        // Verify TaskBrief includes secret summary without plaintext
+        let brief = try env.briefBuilder.build(taskId: task.id, now: baseTime)
+        #expect(brief.availableSecrets.count == 1)
+        let briefJson = String(data: try CanonicalJSON.encodePretty(brief), encoding: .utf8) ?? ""
+        #expect(!briefJson.contains(secretVal))
+
+        // Verify SecretExecutor injects env, creates & cleans --env-file-var, and redacts raw + base64 leaks
+        let b64 = Data(secretVal.utf8).base64EncodedString()
+        let execResult = try env.secretExecutor.execute(
+            slotId: "stripe-test",
+            command: [
+                "/bin/sh", "-c",
+                "echo RAW=$STRIPE_SECRET_KEY MODE=$PUBLIC_MODE B64=\(b64) ENVFILE=$MY_ENV_FILE; test -f \"$MY_ENV_FILE\"",
+            ],
+            envFileVar: "MY_ENV_FILE",
+            redactOutput: true,
+            now: baseTime
+        )
+        #expect(execResult.exitCode == 0)
+        #expect(!execResult.stdout.contains(secretVal))
+        #expect(!execResult.stdout.contains(b64))
+        #expect(execResult.stdout.contains("RAW=[REDACTED:STRIPE_SECRET_KEY]"))
+        #expect(execResult.stdout.contains("B64=[REDACTED:STRIPE_SECRET_KEY]"))
+        #expect(execResult.stdout.contains("MODE=sandbox"))
+        #expect(execResult.redactedCount >= 2)
+
+        // Verify temp env file was deleted on exit
+        let tmpContents = (try? FileManager.default.contentsOfDirectory(atPath: env.paths.tmpDir.path)) ?? []
+        #expect(tmpContents.isEmpty)
+
+        // Verify TTL expiration purges the slot when queried past expiresAt
+        let expiredCheck = try env.secrets.get(id: "stripe-test", now: baseTime.addingTimeInterval(180))
+        #expect(expiredCheck == nil)
+
+        // Verify purgeOnTaskDone destroys slot immediately when task completes
+        _ = try env.secrets.requestSlot(
+            id: "task-burn",
+            title: "Burn on done",
+            scope: .task,
+            taskId: task.id,
+            purgeOnTaskDone: true,
+            fields: [EphemeralConfigField(key: "TOKEN")],
+            ttlSeconds: 3600
+        )
+        #expect(try env.secrets.get(id: "task-burn") != nil)
+        _ = try env.tasks.updateTask(task.id, status: .done)
+        #expect(try env.secrets.get(id: "task-burn") == nil)
+    }
+}

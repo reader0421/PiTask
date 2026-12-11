@@ -1,0 +1,444 @@
+import Foundation
+
+// MARK: - Task
+
+public enum TaskStatus: String, Codable, Sendable, CaseIterable {
+    case todo
+    case active
+    case done
+    case archived
+}
+
+public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var parentId: String?
+    public var projectId: String
+    public var title: String
+    public var status: TaskStatus
+    public var wakePolicy: WakePolicy
+    public var path: String
+    public var archiveNote: String
+    public var sortOrder: Int
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case parentId = "parent_id"
+        case projectId = "project_id"
+        case title
+        case status
+        case wakePolicy = "wake_policy"
+        case path
+        case archiveNote = "archive_note"
+        case sortOrder = "sort_order"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct TaskTreeNode: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { task.id }
+    public var task: TaskRecord
+    public var milestonesTotal: Int
+    public var milestonesDone: Int
+    public var unreadInboxCount: Int
+    public var children: [TaskTreeNode]
+
+    enum CodingKeys: String, CodingKey {
+        case task
+        case milestonesTotal = "milestones_total"
+        case milestonesDone = "milestones_done"
+        case unreadInboxCount = "unread_inbox_count"
+        case children
+    }
+}
+
+// MARK: - Milestone (DAG)
+
+public enum MilestoneStatus: String, Codable, Sendable, CaseIterable {
+    case pending
+    case active
+    case blocked
+    case done
+}
+
+public struct MilestoneRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var taskId: String
+    public var title: String
+    public var status: MilestoneStatus
+    public var note: String
+    public var sortOrder: Int
+    public var dependsOn: [String]
+    public var blockedBy: [String]
+    public var ready: Bool
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case taskId = "task_id"
+        case title
+        case status
+        case note
+        case sortOrder = "sort_order"
+        case dependsOn = "depends_on"
+        case blockedBy = "blocked_by"
+        case ready
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+// MARK: - Checkpoint
+
+public enum CheckpointLevel: String, Codable, Sendable, CaseIterable {
+    case ok
+    case warn
+    case error
+}
+
+public struct CheckpointRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64
+    public var taskId: String
+    public var summary: String
+    public var level: CheckpointLevel
+    public var metaJson: String
+    public var pct: Int?
+    public var actor: String
+    public var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case taskId = "task_id"
+        case summary
+        case level
+        case metaJson = "meta_json"
+        case pct
+        case actor
+        case createdAt = "created_at"
+    }
+}
+
+// MARK: - Inbox
+
+public enum InboxKind: String, Codable, Sendable, CaseIterable {
+    case milestone
+    case checkpoint
+    case report
+    case alert
+}
+
+public enum InboxState: String, Codable, Sendable, CaseIterable {
+    case unread
+    case acked
+}
+
+public struct InboxMessage: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64
+    public var toTaskId: String
+    public var fromTaskId: String
+    public var kind: InboxKind
+    public var summary: String
+    public var payloadJson: String
+    public var ref: String
+    public var level: CheckpointLevel
+    public var state: InboxState
+    public var actor: String
+    public var createdAt: String
+    public var ackedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case toTaskId = "to_task_id"
+        case fromTaskId = "from_task_id"
+        case kind
+        case summary
+        case payloadJson = "payload_json"
+        case ref
+        case level
+        case state
+        case actor
+        case createdAt = "created_at"
+        case ackedAt = "acked_at"
+    }
+}
+
+public struct InboxSendResult: Codable, Sendable, Equatable {
+    public var message: InboxMessage
+    public var deduplicated: Bool
+}
+
+// MARK: - Todo
+
+public enum TodoStatus: String, Codable, Sendable, CaseIterable {
+    case open
+    case done
+    case dismissed
+}
+
+public struct TodoRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
+    public var taskId: String?
+    public var projectId: String
+    public var dueAt: String
+    public var status: TodoStatus
+    public var note: String
+    public var actor: String
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case taskId = "task_id"
+        case projectId = "project_id"
+        case dueAt = "due_at"
+        case status
+        case note
+        case actor
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+// MARK: - Structured Lists
+
+public enum ListFieldType: String, Codable, Sendable, CaseIterable {
+    case text
+    case number
+    case select
+    case date
+    case link
+    case bool
+}
+
+public struct ListFieldDefinition: Codable, Sendable, Equatable {
+    public var type: ListFieldType
+    public var required: Bool
+    public var options: [String]?
+    public var description: String?
+
+    public init(
+        type: ListFieldType,
+        required: Bool = false,
+        options: [String]? = nil,
+        description: String? = nil
+    ) {
+        self.type = type
+        self.required = required
+        self.options = options
+        self.description = description
+    }
+}
+
+public enum ListState: String, Codable, Sendable, CaseIterable {
+    case active
+    case archived
+    case deleted
+}
+
+public struct StructuredList: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64
+    public var taskId: String
+    public var key: String
+    public var title: String
+    public var description: String
+    public var fields: [String: ListFieldDefinition]
+    public var state: ListState
+    public var revision: Int
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case taskId = "task_id"
+        case key
+        case title
+        case description
+        case fields
+        case state
+        case revision
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct ListRecordItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64
+    public var listId: Int64
+    public var data: [String: JSONValue]
+    public var state: ListState
+    public var revision: Int
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case listId = "list_id"
+        case data
+        case state
+        case revision
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct ListStats: Codable, Sendable, Equatable {
+    public var listId: Int64
+    public var key: String
+    public var title: String
+    public var totalActive: Int
+    public var groupByField: String?
+    public var counts: [String: Int]
+
+    enum CodingKeys: String, CodingKey {
+        case listId = "list_id"
+        case key
+        case title
+        case totalActive = "total_active"
+        case groupByField = "group_by_field"
+        case counts
+    }
+}
+
+/// Strongly typed, Sendable dynamic JSON value for structured list records.
+public enum JSONValue: Codable, Sendable, Equatable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? container.decode([JSONValue].self) {
+            self = .array(arr)
+        } else if let obj = try? container.decode([String: JSONValue].self) {
+            self = .object(obj)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null:
+            try container.encodeNil()
+        case let .bool(b):
+            try container.encode(b)
+        case let .number(n):
+            try container.encode(n)
+        case let .string(s):
+            try container.encode(s)
+        case let .array(arr):
+            try container.encode(arr)
+        case let .object(obj):
+            try container.encode(obj)
+        }
+    }
+
+    public var displayString: String {
+        switch self {
+        case .null:
+            return "(null)"
+        case let .bool(b):
+            return b ? "true" : "false"
+        case let .number(n):
+            if n.rounded() == n, abs(n) < 1e15 {
+                return String(Int64(n))
+            }
+            return String(n)
+        case let .string(s):
+            return s
+        case .array, .object:
+            return (try? CanonicalJSON.encodeCompact(self)) ?? ""
+        }
+    }
+}
+
+// MARK: - TaskBrief (Deterministic Context Contract)
+
+public struct TaskBriefProjectRef: Codable, Sendable, Equatable {
+    public var id: String
+    public var slug: String
+    public var name: String
+    public var description: String
+    public var repositories: [TaskBriefRepoRef]
+}
+
+public struct TaskBriefRepoRef: Codable, Sendable, Equatable {
+    public var id: String
+    public var slug: String
+    public var name: String
+    public var path: String
+}
+
+public struct TaskBriefRelationRef: Codable, Sendable, Equatable {
+    public var id: String
+    public var title: String
+    public var status: TaskStatus
+}
+
+public struct TaskBriefListSummary: Codable, Sendable, Equatable {
+    public var id: Int64
+    public var key: String
+    public var title: String
+    public var fields: [String: ListFieldDefinition]
+    public var activeRecordCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case key
+        case title
+        case fields
+        case activeRecordCount = "active_record_count"
+    }
+}
+
+public struct TaskBrief: Codable, Sendable, Equatable {
+    public var task: TaskRecord
+    public var taskDir: String
+    public var readmeExcerpt: String
+    public var project: TaskBriefProjectRef?
+    public var parent: TaskBriefRelationRef?
+    public var children: [TaskBriefRelationRef]
+    public var milestones: [MilestoneRecord]
+    public var recentCheckpoints: [CheckpointRecord]
+    public var unreadInbox: [InboxMessage]
+    public var activeLists: [TaskBriefListSummary]
+    public var openTodos: [TodoRecord]
+    /// AI-safe summaries only — NEVER contains secret plaintext values.
+    public var availableSecrets: [EphemeralConfigSummary]
+    public var activeSegmentIndex: Int
+    public var lastHandoffNote: String?
+
+    enum CodingKeys: String, CodingKey {
+        case task
+        case taskDir = "task_dir"
+        case readmeExcerpt = "readme_excerpt"
+        case project
+        case parent
+        case children
+        case milestones
+        case recentCheckpoints = "recent_checkpoints"
+        case unreadInbox = "unread_inbox"
+        case activeLists = "active_lists"
+        case openTodos = "open_todos"
+        case availableSecrets = "available_secrets"
+        case activeSegmentIndex = "active_segment_index"
+        case lastHandoffNote = "last_handoff_note"
+    }
+}

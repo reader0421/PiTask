@@ -1,0 +1,202 @@
+import Foundation
+
+/// File-backed store for `<PiTaskData>/projects/<slug>.json`.
+public final class ProjectStore: Sendable {
+    public let paths: PiTaskPaths
+
+    public init(paths: PiTaskPaths) {
+        self.paths = paths
+    }
+
+    public static func validateSlug(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, trimmed.count <= 64 else {
+            throw PiTaskError.validationError("Project or repository slug must be 1..64 characters.")
+        }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-_")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              !trimmed.hasPrefix("-"),
+              !trimmed.hasPrefix("_")
+        else {
+            throw PiTaskError.validationError("Invalid slug '\(raw)'. Allowed characters: lowercase letters, digits, '-', '_'.")
+        }
+        return trimmed
+    }
+
+    private func fileURL(forSlug slug: String) -> URL {
+        paths.projectsDir.appendingPathComponent("\(slug).json", isDirectory: false)
+    }
+
+    public func list(includeArchived: Bool = false) throws -> [ProjectDefinition] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: paths.projectsDir.path) else { return [] }
+        let urls = try fm.contentsOfDirectory(at: paths.projectsDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        var projects: [ProjectDefinition] = []
+        for url in urls {
+            let project = try CanonicalJSON.decode(ProjectDefinition.self, from: url)
+            if includeArchived || !project.archived {
+                projects.append(project)
+            }
+        }
+        return projects.sorted { $0.slug < $1.slug }
+    }
+
+    /// Finds a project by either `slug` or `id`.
+    public func find(_ identifier: String) throws -> ProjectDefinition? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let bySlugURL = fileURL(forSlug: trimmed.lowercased())
+        if FileManager.default.fileExists(atPath: bySlugURL.path) {
+            return try CanonicalJSON.decode(ProjectDefinition.self, from: bySlugURL)
+        }
+
+        let all = try list(includeArchived: true)
+        return all.first { $0.id == trimmed || $0.slug == trimmed.lowercased() }
+    }
+
+    public func require(_ identifier: String) throws -> ProjectDefinition {
+        guard let project = try find(identifier) else {
+            throw PiTaskError.notFound("Project not found: '\(identifier)'")
+        }
+        return project
+    }
+
+    @discardableResult
+    public func create(
+        slug rawSlug: String,
+        name: String,
+        description: String = "",
+        workspacePath: String? = nil,
+        tags: [String] = [],
+        now: Date = Date()
+    ) throws -> ProjectDefinition {
+        let slug = try Self.validateSlug(rawSlug)
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            throw PiTaskError.invalidInput("Project name cannot be empty.")
+        }
+        let url = fileURL(forSlug: slug)
+        if FileManager.default.fileExists(atPath: url.path) {
+            throw PiTaskError.conflict("Project with slug '\(slug)' already exists.")
+        }
+
+        let nowStr = ISO8601Clock.nowString(date: now)
+        let normalizedWorkspace = workspacePath.flatMap { path -> String? in
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL.path
+        }
+
+        let project = ProjectDefinition(
+            slug: slug,
+            name: cleanName,
+            description: description,
+            workspacePath: normalizedWorkspace,
+            tags: tags,
+            createdAt: nowStr,
+            updatedAt: nowStr
+        )
+        try FileManager.default.createDirectory(at: paths.projectsDir, withIntermediateDirectories: true)
+        try CanonicalJSON.atomicWrite(project, to: url)
+        return project
+    }
+
+    @discardableResult
+    public func update(
+        _ identifier: String,
+        name: String? = nil,
+        description: String? = nil,
+        workspacePath: String?? = nil,
+        tags: [String]? = nil,
+        archived: Bool? = nil,
+        externalActions: [ExternalActionDefinition]? = nil,
+        metadata: [String: String]? = nil,
+        now: Date = Date()
+    ) throws -> ProjectDefinition {
+        var project = try require(identifier)
+        if let name {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw PiTaskError.invalidInput("Project name cannot be empty.")
+            }
+            project.name = trimmed
+        }
+        if let description {
+            project.description = description
+        }
+        if let workspacePath {
+            project.workspacePath = workspacePath.flatMap { path in
+                let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL.path
+            }
+        }
+        if let tags {
+            project.tags = tags
+        }
+        if let archived {
+            project.archived = archived
+        }
+        if let externalActions {
+            project.externalActions = externalActions
+        }
+        if let metadata {
+            project.metadata = metadata
+        }
+        project.updatedAt = ISO8601Clock.nowString(date: now)
+        try CanonicalJSON.atomicWrite(project, to: fileURL(forSlug: project.slug))
+        return project
+    }
+
+    @discardableResult
+    public func addRepository(
+        to identifier: String,
+        slug rawSlug: String,
+        name: String? = nil,
+        path rawPath: String,
+        defaultOpenerId: String? = nil,
+        now: Date = Date()
+    ) throws -> ProjectDefinition {
+        var project = try require(identifier)
+        let repoSlug = try Self.validateSlug(rawSlug)
+        if project.repositories.contains(where: { $0.slug == repoSlug }) {
+            throw PiTaskError.conflict("Repository '\(repoSlug)' already exists in project '\(project.slug)'.")
+        }
+        let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else {
+            throw PiTaskError.invalidInput("Repository path cannot be empty.")
+        }
+        let expandedPath = URL(fileURLWithPath: (trimmedPath as NSString).expandingTildeInPath).standardizedFileURL.path
+        let repoName = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? repoSlug
+
+        let repo = RepositoryDefinition(
+            slug: repoSlug,
+            name: repoName,
+            path: expandedPath,
+            defaultOpenerId: defaultOpenerId
+        )
+        project.repositories.append(repo)
+        project.repositories.sort { $0.slug < $1.slug }
+        project.updatedAt = ISO8601Clock.nowString(date: now)
+        try CanonicalJSON.atomicWrite(project, to: fileURL(forSlug: project.slug))
+        return project
+    }
+
+    @discardableResult
+    public func removeRepository(
+        from identifier: String,
+        repoIdentifier: String,
+        now: Date = Date()
+    ) throws -> ProjectDefinition {
+        var project = try require(identifier)
+        let beforeCount = project.repositories.count
+        project.repositories.removeAll { $0.slug == repoIdentifier.lowercased() || $0.id == repoIdentifier }
+        guard project.repositories.count < beforeCount else {
+            throw PiTaskError.notFound("Repository '\(repoIdentifier)' not found in project '\(project.slug)'.")
+        }
+        project.updatedAt = ISO8601Clock.nowString(date: now)
+        try CanonicalJSON.atomicWrite(project, to: fileURL(forSlug: project.slug))
+        return project
+    }
+}

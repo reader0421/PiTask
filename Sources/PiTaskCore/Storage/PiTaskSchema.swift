@@ -1,0 +1,208 @@
+import Foundation
+
+/// Full SQLite schema definition and migration runner for `pitask.sqlite`.
+public enum PiTaskSchema {
+    public static let currentVersion: Int32 = 1
+
+    public static func initialize(_ db: SQLiteDatabase) throws {
+        let current = try db.userVersion()
+        if current < 1 {
+            try db.inTransaction {
+                try db.executeScript(schemaV1)
+                try db.execute("PRAGMA user_version = 1;")
+            }
+        }
+    }
+
+    public static let schemaV1 = """
+    -- =========================================================================
+    -- 1. Long-lived business tables (deterministically snapshotted & rebuildable)
+    -- =========================================================================
+
+    CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
+        project_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('todo', 'active', 'done', 'archived')),
+        wake_policy TEXT NOT NULL DEFAULT 'on_attention' CHECK (wake_policy IN ('manual', 'on_attention', 'always')),
+        path TEXT NOT NULL,
+        archive_note TEXT NOT NULL DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
+
+    CREATE TABLE IF NOT EXISTS milestones (
+        id TEXT NOT NULL,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'blocked', 'done')),
+        note TEXT NOT NULL DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS milestone_deps (
+        task_id TEXT NOT NULL,
+        milestone_id TEXT NOT NULL,
+        depends_on_id TEXT NOT NULL,
+        PRIMARY KEY (task_id, milestone_id, depends_on_id),
+        FOREIGN KEY (task_id, milestone_id) REFERENCES milestones(task_id, id) ON DELETE CASCADE,
+        FOREIGN KEY (task_id, depends_on_id) REFERENCES milestones(task_id, id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS checkpoints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        summary TEXT NOT NULL,
+        level TEXT NOT NULL CHECK (level IN ('ok', 'warn', 'error')),
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_checkpoints_task ON checkpoints(task_id, id DESC);
+
+    CREATE TABLE IF NOT EXISTS inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        to_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        from_task_id TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL CHECK (kind IN ('milestone', 'checkpoint', 'report', 'alert')),
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        ref TEXT NOT NULL DEFAULT '',
+        level TEXT NOT NULL CHECK (level IN ('ok', 'warn', 'error')),
+        state TEXT NOT NULL CHECK (state IN ('unread', 'acked')),
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        acked_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_inbox_to_state ON inbox(to_task_id, state);
+    CREATE INDEX IF NOT EXISTS idx_inbox_dedup ON inbox(to_task_id, ref, state);
+
+    CREATE TABLE IF NOT EXISTS todos (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        project_id TEXT NOT NULL DEFAULT '',
+        due_at TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL CHECK (status IN ('open', 'done', 'dismissed')),
+        note TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS lists (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        fields_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active', 'archived', 'deleted')),
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (task_id, key)
+    );
+
+    CREATE TABLE IF NOT EXISTS list_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        data_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active', 'archived', 'deleted')),
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS list_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        record_id INTEGER,
+        revision INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        changes_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        project_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        schedule_kind TEXT NOT NULL CHECK (schedule_kind IN ('interval', 'once')),
+        interval_seconds INTEGER NOT NULL DEFAULT 300,
+        next_run_at TEXT NOT NULL,
+        until_at TEXT NOT NULL DEFAULT '',
+        max_runs INTEGER NOT NULL DEFAULT 0,
+        run_count INTEGER NOT NULL DEFAULT 0,
+        shell_command TEXT NOT NULL,
+        working_directory TEXT NOT NULL DEFAULT '',
+        inbox_trigger TEXT NOT NULL DEFAULT 'on_failure' CHECK (inbox_trigger IN ('never', 'on_failure', 'on_non_empty_output', 'always')),
+        wake_override TEXT NOT NULL DEFAULT 'inherit' CHECK (wake_override IN ('inherit', 'manual', 'always')),
+        status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'done', 'cancelled')),
+        last_run_at TEXT NOT NULL DEFAULT '',
+        last_status TEXT NOT NULL DEFAULT '',
+        last_summary TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    -- =========================================================================
+    -- 2. Machine-local runtime tables (not exported to snapshots/)
+    -- =========================================================================
+
+    CREATE TABLE IF NOT EXISTS task_stream_segments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        segment_index INTEGER NOT NULL,
+        jsonl_path TEXT NOT NULL,
+        relay_reason TEXT NOT NULL DEFAULT '',
+        handoff_note TEXT NOT NULL DEFAULT '',
+        tokens_before_relay INTEGER NOT NULL DEFAULT 0,
+        provider TEXT NOT NULL DEFAULT '',
+        model_id TEXT NOT NULL DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        sealed_at TEXT,
+        UNIQUE (task_id, segment_index)
+    );
+    CREATE INDEX IF NOT EXISTS idx_segments_task_active ON task_stream_segments(task_id, is_active);
+
+    CREATE TABLE IF NOT EXISTS task_wake_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        trigger_source TEXT NOT NULL,
+        occurred_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wake_events_task_time ON task_wake_events(task_id, occurred_at);
+
+    CREATE TABLE IF NOT EXISTS job_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'skipped')),
+        exit_code INTEGER,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL,
+        log_path TEXT NOT NULL DEFAULT '',
+        inbox_id INTEGER,
+        started_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS repo_usage (
+        repo_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        last_opened_at TEXT NOT NULL,
+        open_count_24h INTEGER NOT NULL DEFAULT 1
+    );
+    """
+}

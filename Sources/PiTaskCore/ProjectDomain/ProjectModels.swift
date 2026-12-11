@@ -1,0 +1,164 @@
+import Foundation
+
+public struct RepositoryCommand: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var command: String
+    public var workingSubdir: String?
+    public var runInTerminal: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case command
+        case workingSubdir = "working_subdir"
+        case runInTerminal = "run_in_terminal"
+    }
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        name: String,
+        command: String,
+        workingSubdir: String? = nil,
+        runInTerminal: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.command = command
+        self.workingSubdir = workingSubdir
+        self.runInTerminal = runInTerminal
+    }
+}
+
+public struct RepositoryDefinition: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var slug: String
+    public var name: String
+    /// Absolute path on disk (may be a Git repo or a plain directory).
+    public var path: String
+    public var defaultOpenerId: String?
+    public var commands: [RepositoryCommand]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case slug
+        case name
+        case path
+        case defaultOpenerId = "default_opener_id"
+        case commands
+    }
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        slug: String,
+        name: String,
+        path: String,
+        defaultOpenerId: String? = nil,
+        commands: [RepositoryCommand] = []
+    ) {
+        self.id = id
+        self.slug = slug
+        self.name = name
+        self.path = path
+        self.defaultOpenerId = defaultOpenerId
+        self.commands = commands
+    }
+}
+
+/// Declarative external app/command jump action for plugin-free interop.
+public struct ExternalActionDefinition: Codable, Sendable, Equatable, Identifiable {
+    public enum Kind: String, Codable, Sendable, CaseIterable {
+        case url
+        case command
+    }
+
+    public var id: String
+    public var name: String
+    public var kind: Kind
+    /// Template variables: {{project_id}}, {{project_slug}}, {{repo_path}}, {{task_id}}, {{task_dir}}
+    public var targetTemplate: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case kind
+        case targetTemplate = "target_template"
+    }
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        name: String,
+        kind: Kind,
+        targetTemplate: String
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.targetTemplate = targetTemplate
+    }
+}
+
+public struct ProjectDefinition: Codable, Sendable, Equatable, Identifiable {
+    public static let currentSchemaVersion = 1
+
+    public var schemaVersion: Int
+    public var id: String
+    public var slug: String
+    public var name: String
+    public var description: String
+    public var workspacePath: String?
+    /// 0..N bound repositories/directories; Git is strictly optional.
+    public var repositories: [RepositoryDefinition]
+    public var externalActions: [ExternalActionDefinition]
+    public var tags: [String]
+    public var metadata: [String: String]
+    public var archived: Bool
+    public var createdAt: String
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case id
+        case slug
+        case name
+        case description
+        case workspacePath = "workspace_path"
+        case repositories
+        case externalActions = "external_actions"
+        case tags
+        case metadata
+        case archived
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        schemaVersion: Int = ProjectDefinition.currentSchemaVersion,
+        id: String = "proj-\(String(UUID().uuidString.prefix(8)).lowercased())",
+        slug: String,
+        name: String,
+        description: String = "",
+        workspacePath: String? = nil,
+        repositories: [RepositoryDefinition] = [],
+        externalActions: [ExternalActionDefinition] = [],
+        tags: [String] = [],
+        metadata: [String: String] = [:],
+        archived: Bool = false,
+        createdAt: String = ISO8601Clock.nowString(),
+        updatedAt: String = ISO8601Clock.nowString()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.id = id
+        self.slug = slug
+        self.name = name
+        self.description = description
+        self.workspacePath = workspacePath
+        self.repositories = repositories
+        self.externalActions = externalActions
+        self.tags = tags
+        self.metadata = metadata
+        self.archived = archived
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}

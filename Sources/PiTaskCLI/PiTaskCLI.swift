@@ -1,0 +1,729 @@
+import Foundation
+import PiTaskCore
+
+@main
+struct PiTaskCLI {
+    static func main() {
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        let parsed = CLIParser.parse(rawArgs)
+
+        do {
+            try dispatch(parsed)
+        } catch {
+            CLIOutput.printError(error, json: parsed.jsonOutput)
+            Foundation.exit(1)
+        }
+    }
+
+    private static func makeEnvironment(_ parsed: ParsedArgs, initializeStorage: Bool = true) throws -> PiTaskEnvironment {
+        let dataDirURL = parsed.option("data-dir").map {
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let appSupportURL = parsed.option("app-support-dir").map {
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let paths = PiTaskPaths(dataDir: dataDirURL, appSupportDir: appSupportURL)
+        return try PiTaskEnvironment(paths: paths, initializeStorage: initializeStorage)
+    }
+
+    private static func dispatch(_ parsed: ParsedArgs) throws {
+        guard let command = parsed.positionals.first, !parsed.hasFlag("help") else {
+            printUsage()
+            return
+        }
+
+        switch command {
+        case "init":
+            try handleInit(parsed)
+        case "doctor":
+            try handleDoctor(parsed)
+        case "rebuild":
+            try handleRebuild(parsed)
+        case "project":
+            try handleProject(parsed)
+        case "task":
+            try handleTask(parsed)
+        case "milestone":
+            try handleMilestone(parsed)
+        case "checkpoint":
+            try handleCheckpoint(parsed)
+        case "inbox":
+            try handleInbox(parsed)
+        case "todo":
+            try handleTodo(parsed)
+        case "list":
+            try handleList(parsed)
+        case "secret":
+            try handleSecret(parsed)
+        default:
+            throw PiTaskError.invalidInput("Unknown command '\(command)'. Run `pitask --help` for usage.")
+        }
+    }
+
+    // MARK: - Workspace Commands
+
+    private static func handleInit(_ parsed: ParsedArgs) throws {
+        let env = try makeEnvironment(parsed, initializeStorage: true)
+        let config = try env.initializeWorkspace()
+        struct InitResult: Codable {
+            let dataDir: String
+            let appSupportDir: String
+            let sqlitePath: String
+            let config: PiTaskConfig
+            enum CodingKeys: String, CodingKey {
+                case dataDir = "data_dir"
+                case appSupportDir = "app_support_dir"
+                case sqlitePath = "sqlite_path"
+                case config
+            }
+        }
+        let result = InitResult(
+            dataDir: env.paths.dataDir.path,
+            appSupportDir: env.paths.appSupportDir.path,
+            sqlitePath: env.paths.sqliteFile.path,
+            config: config
+        )
+        if parsed.jsonOutput {
+            try CLIOutput.printJSON(result)
+        } else {
+            print("Initialized PiTask workspace:")
+            print("  Data Dir:    \(result.dataDir)")
+            print("  App Support: \(result.appSupportDir)")
+            print("  SQLite:      \(result.sqlitePath)")
+        }
+    }
+
+    private static func handleDoctor(_ parsed: ParsedArgs) throws {
+        let env = try makeEnvironment(parsed, initializeStorage: true)
+        let report = try PiTaskDoctor.run(env: env)
+        if parsed.jsonOutput {
+            try CLIOutput.printJSON(report)
+        } else {
+            print("PiTask Doctor: \(report.ok ? "OK" : "ISSUES DETECTED")")
+            print("  Data Dir:     \(report.dataDir)")
+            print("  SQLite:       \(report.sqlitePath) (mode=\(report.sqliteJournalMode), v\(report.sqliteUserVersion))")
+            print("  Snapshots:    \(report.snapshotsDirExists ? "present" : "missing")")
+            print("  FK Issues:    \(report.foreignKeyIssues.count)")
+            print("  Pi Binary:    \(report.piBinaryResolved ?? "not found (configured: \(report.piBinaryConfigured))")")
+            if let version = report.piVersion {
+                print("  Pi Version:   \(version)")
+            }
+        }
+    }
+
+    private static func handleRebuild(_ parsed: ParsedArgs) throws {
+        let env = try makeEnvironment(parsed, initializeStorage: true)
+        let report = try env.snapshots.rebuild(into: env.db)
+        if parsed.jsonOutput {
+            try CLIOutput.printJSON(report)
+        } else {
+            print("Rebuilt SQLite from snapshots:")
+            print("  tasks=\(report.tasks), milestones=\(report.milestones), checkpoints=\(report.checkpoints), inbox=\(report.inbox), todos=\(report.todos), lists=\(report.lists) (\(report.listRecords) records), jobs=\(report.jobs)")
+        }
+    }
+
+    // MARK: - Project Commands
+
+    private static func handleProject(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+
+        switch sub {
+        case "list":
+            let projects = try env.projects.list(includeArchived: parsed.hasFlag("all") || parsed.hasFlag("include-archived"))
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(projects)
+            } else if projects.isEmpty {
+                print("No projects registered.")
+            } else {
+                for p in projects {
+                    let archivedTag = p.archived ? " [archived]" : ""
+                    print("\(p.slug)\t\(p.name)\t(\(p.repositories.count) repos)\(archivedTag)")
+                }
+            }
+
+        case "show":
+            let id = try parsed.requirePositional(2, label: "project-slug-or-id")
+            let project = try env.projects.require(id)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(project)
+            } else {
+                print("Project: \(project.name) (\(project.slug)) [\(project.id)]")
+                if !project.description.isEmpty { print("  Description: \(project.description)") }
+                if let ws = project.workspacePath { print("  Workspace:   \(ws)") }
+                print("  Repositories (\(project.repositories.count)):")
+                for repo in project.repositories {
+                    print("    - \(repo.slug) (\(repo.name)): \(repo.path)")
+                }
+            }
+
+        case "add":
+            let slug = try parsed.requirePositional(2, label: "slug")
+            let name = parsed.option("name") ?? slug
+            let description = parsed.option("description") ?? ""
+            let workspace = parsed.option("workspace")
+            let tags = parsed.optionList("tag")
+            let project = try env.projects.create(
+                slug: slug,
+                name: name,
+                description: description,
+                workspacePath: workspace,
+                tags: tags
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(project)
+            } else {
+                print("Created project '\(project.slug)' (\(project.id))")
+            }
+
+        case "update":
+            let id = try parsed.requirePositional(2, label: "project-slug-or-id")
+            let project = try env.projects.update(
+                id,
+                name: parsed.option("name"),
+                description: parsed.option("description"),
+                workspacePath: parsed.option("workspace").map { Optional($0) },
+                tags: parsed.optionList("tag").isEmpty ? nil : parsed.optionList("tag")
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(project)
+            } else {
+                print("Updated project '\(project.slug)'")
+            }
+
+        case "archive":
+            let id = try parsed.requirePositional(2, label: "project-slug-or-id")
+            let project = try env.projects.update(id, archived: true)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(project)
+            } else {
+                print("Archived project '\(project.slug)'")
+            }
+
+        case "repo":
+            let action = try parsed.requirePositional(2, label: "add|remove")
+            let projectId = try parsed.requirePositional(3, label: "project-slug")
+            switch action {
+            case "add":
+                let repoSlug = try parsed.requireOption("slug")
+                let repoPath = try parsed.requireOption("path")
+                let project = try env.projects.addRepository(
+                    to: projectId,
+                    slug: repoSlug,
+                    name: parsed.option("name"),
+                    path: repoPath,
+                    defaultOpenerId: parsed.option("opener")
+                )
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(project)
+                } else {
+                    print("Added repository '\(repoSlug)' to project '\(project.slug)'")
+                }
+            case "remove":
+                let repoSlug = try parsed.requirePositional(4, label: "repo-slug")
+                let project = try env.projects.removeRepository(from: projectId, repoIdentifier: repoSlug)
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(project)
+                } else {
+                    print("Removed repository '\(repoSlug)' from project '\(project.slug)'")
+                }
+            default:
+                throw PiTaskError.invalidInput("Unknown `project repo` action '\(action)'. Expected add or remove.")
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `project` subcommand '\(sub)'.")
+        }
+    }
+
+    // MARK: - Task Commands
+
+    private static func handleTask(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+
+        switch sub {
+        case "list":
+            var projectId: String?
+            if let projArg = parsed.option("project") {
+                projectId = try env.projects.require(projArg).id
+            }
+            let status = try parsed.option("status").map { raw -> TaskStatus in
+                guard let s = TaskStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid task status '\(raw)'.")
+                }
+                return s
+            }
+            let tasks = try env.tasks.listTasks(projectId: projectId, status: status)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(tasks)
+            } else if tasks.isEmpty {
+                print("No tasks found.")
+            } else {
+                for t in tasks {
+                    print("\(t.id)\t[\(t.status.rawValue)]\t\(t.title)")
+                }
+            }
+
+        case "tree":
+            var projectId: String?
+            if let projArg = parsed.option("project") {
+                projectId = try env.projects.require(projArg).id
+            }
+            let nodes = try env.tasks.buildTree(
+                projectId: projectId,
+                includeArchived: parsed.hasFlag("all") || parsed.hasFlag("include-archived")
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(nodes)
+            } else if nodes.isEmpty {
+                print("No tasks found.")
+            } else {
+                func render(_ node: TaskTreeNode, indent: String) {
+                    let ms = node.milestonesTotal > 0 ? " (\(node.milestonesDone)/\(node.milestonesTotal))" : ""
+                    let inbox = node.unreadInboxCount > 0 ? " [inbox:\(node.unreadInboxCount)]" : ""
+                    print("\(indent)- \(node.task.id) [\(node.task.status.rawValue)] \(node.task.title)\(ms)\(inbox)")
+                    for child in node.children {
+                        render(child, indent: indent + "  ")
+                    }
+                }
+                for root in nodes {
+                    render(root, indent: "")
+                }
+            }
+
+        case "show":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            let task = try env.tasks.requireTask(id)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(task)
+            } else {
+                print("\(task.id) · \(task.title)")
+                print("  Status:      \(task.status.rawValue)")
+                print("  Wake Policy: \(task.wakePolicy.rawValue)")
+                print("  Path:        \(env.paths.resolveRelativeDataPath(task.path).path)")
+                if let parentId = task.parentId { print("  Parent:      \(parentId)") }
+                if !task.projectId.isEmpty { print("  Project ID:  \(task.projectId)") }
+            }
+
+        case "brief":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            let brief = try env.briefBuilder.build(taskId: id)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(brief)
+            } else {
+                print("# Task Brief: \(brief.task.id) · \(brief.task.title)")
+                print("Status: \(brief.task.status.rawValue) | Dir: \(brief.taskDir)")
+                if let project = brief.project {
+                    print("Project: \(project.name) (\(project.slug)) · Repos: \(project.repositories.count)")
+                    for r in project.repositories {
+                        print("  - \(r.slug): \(r.path)")
+                    }
+                } else {
+                    print("Project: (none) · No bound repositories")
+                }
+                print("Milestones: \(brief.milestones.count) | Checkpoints: \(brief.recentCheckpoints.count) | Unread Inbox: \(brief.unreadInbox.count) | Secrets: \(brief.availableSecrets.count)")
+            }
+
+        case "create":
+            let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
+            var resolvedProjectId = ""
+            var resolvedProjectSlug: String?
+            if let projArg = parsed.option("project") {
+                let proj = try env.projects.require(projArg)
+                resolvedProjectId = proj.id
+                resolvedProjectSlug = proj.slug
+            }
+            let status: TaskStatus
+            if let rawStatus = parsed.option("status") {
+                guard let s = TaskStatus(rawValue: rawStatus) else {
+                    throw PiTaskError.invalidInput("Invalid status '\(rawStatus)'.")
+                }
+                status = s
+            } else {
+                status = .active
+            }
+            let wakePolicy: WakePolicy?
+            if let rawWake = parsed.option("wake") {
+                guard let w = WakePolicy(rawValue: rawWake) else {
+                    throw PiTaskError.invalidInput("Invalid wake policy '\(rawWake)'.")
+                }
+                wakePolicy = w
+            } else {
+                wakePolicy = nil
+            }
+            let task = try env.tasks.createTask(
+                id: parsed.option("id"),
+                title: title,
+                parentId: parsed.option("parent"),
+                projectId: resolvedProjectId,
+                projectSlug: resolvedProjectSlug,
+                status: status,
+                wakePolicy: wakePolicy,
+                goal: parsed.option("goal") ?? ""
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(task)
+            } else {
+                print("Created task \(task.id) [\(task.status.rawValue)] at \(task.path)")
+            }
+
+        case "update":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            let status = try parsed.option("status").map { raw -> TaskStatus in
+                guard let s = TaskStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid status '\(raw)'.")
+                }
+                return s
+            }
+            let wakePolicy = try parsed.option("wake").map { raw -> WakePolicy in
+                guard let w = WakePolicy(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid wake policy '\(raw)'.")
+                }
+                return w
+            }
+            let task = try env.tasks.updateTask(
+                id,
+                title: parsed.option("title"),
+                status: status,
+                wakePolicy: wakePolicy,
+                archiveNote: parsed.option("archive-note")
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(task)
+            } else {
+                print("Updated task \(task.id) [\(task.status.rawValue)]")
+            }
+
+        case "archive":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            let task = try env.tasks.updateTask(
+                id,
+                status: .archived,
+                archiveNote: parsed.option("note") ?? parsed.option("archive-note")
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(task)
+            } else {
+                print("Archived task \(task.id) -> \(task.path)")
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `task` subcommand '\(sub)'.")
+        }
+    }
+
+    // MARK: - Milestone Commands
+
+    private static func handleMilestone(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+
+        switch sub {
+        case "list":
+            let taskId = try parsed.option("task") ?? parsed.requirePositional(2, label: "task-id")
+            let milestones = try env.tasks.listMilestones(taskId: taskId)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(milestones)
+            } else if milestones.isEmpty {
+                print("No milestones on \(taskId).")
+            } else {
+                for m in milestones {
+                    let readyTag = m.ready ? " [ready]" : (m.blockedBy.isEmpty ? "" : " [blocked:\(m.blockedBy.joined(separator: ","))]")
+                    print("\(m.id)\t[\(m.status.rawValue)]\(readyTag)\t\(m.title)")
+                }
+            }
+
+        case "add":
+            let taskId = try parsed.option("task") ?? parsed.requirePositional(2, label: "task-id")
+            let title = try parsed.requireOption("title")
+            let deps = parsed.optionList("depends-on").flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }.filter { !$0.isEmpty }
+            let milestone = try env.tasks.addMilestone(
+                taskId: taskId,
+                id: parsed.option("id"),
+                title: title,
+                note: parsed.option("note") ?? "",
+                dependsOn: deps
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(milestone)
+            } else {
+                print("Added milestone \(milestone.id) to \(taskId)")
+            }
+
+        case "update":
+            let taskId = try parsed.requireOption("task")
+            let id = try parsed.option("id") ?? parsed.requirePositional(2, label: "milestone-id")
+            let status = try parsed.option("status").map { raw -> MilestoneStatus in
+                guard let s = MilestoneStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid milestone status '\(raw)'.")
+                }
+                return s
+            }
+            let milestone = try env.tasks.updateMilestone(
+                taskId: taskId,
+                id: id,
+                title: parsed.option("title"),
+                status: status,
+                note: parsed.option("note")
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(milestone)
+            } else {
+                print("Updated milestone \(milestone.id) [\(milestone.status.rawValue)]")
+            }
+
+        case "dep-add":
+            let taskId = try parsed.requireOption("task")
+            let id = try parsed.option("id") ?? parsed.requirePositional(2, label: "milestone-id")
+            let dependsOn = try parsed.requireOption("depends-on")
+            let milestone = try env.tasks.addMilestoneDependency(taskId: taskId, milestoneId: id, dependsOnId: dependsOn)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(milestone)
+            } else {
+                print("Added dependency \(id) -> \(dependsOn)")
+            }
+
+        case "dep-remove":
+            let taskId = try parsed.requireOption("task")
+            let id = try parsed.option("id") ?? parsed.requirePositional(2, label: "milestone-id")
+            let dependsOn = try parsed.requireOption("depends-on")
+            let milestone = try env.tasks.removeMilestoneDependency(taskId: taskId, milestoneId: id, dependsOnId: dependsOn)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(milestone)
+            } else {
+                print("Removed dependency \(id) -> \(dependsOn)")
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `milestone` subcommand '\(sub)'.")
+        }
+    }
+
+    // MARK: - Checkpoint Commands
+
+    private static func handleCheckpoint(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+
+        switch sub {
+        case "list":
+            let taskId = try parsed.option("task") ?? parsed.requirePositional(2, label: "task-id")
+            let limit = parsed.option("limit").flatMap(Int.init) ?? 20
+            let items = try env.tasks.listCheckpoints(taskId: taskId, limit: limit)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(items)
+            } else if items.isEmpty {
+                print("No checkpoints on \(taskId).")
+            } else {
+                for cp in items {
+                    let pct = cp.pct.map { " (\($0)%)" } ?? ""
+                    print("#\(cp.id)\t[\(cp.level.rawValue)]\(pct)\t\(cp.createdAt)\t\(cp.summary)")
+                }
+            }
+
+        case "add":
+            let taskId = try parsed.option("task") ?? parsed.requirePositional(2, label: "task-id")
+            let summary = try parsed.requireOption("summary")
+            let level = try parsed.option("level").map { raw -> CheckpointLevel in
+                guard let l = CheckpointLevel(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid level '\(raw)'.")
+                }
+                return l
+            } ?? .ok
+            let pct = parsed.option("pct").flatMap(Int.init)
+            let cp = try env.tasks.addCheckpoint(
+                taskId: taskId,
+                summary: summary,
+                level: level,
+                pct: pct,
+                actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(cp)
+            } else {
+                print("Added checkpoint #\(cp.id) on \(taskId)")
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `checkpoint` subcommand '\(sub)'.")
+        }
+    }
+
+    // MARK: - Inbox Commands
+
+    private static func handleInbox(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+
+        switch sub {
+        case "list":
+            let taskId = try parsed.option("task") ?? parsed.option("to") ?? parsed.requirePositional(2, label: "task-id")
+            let state = try parsed.option("state").map { raw -> InboxState in
+                guard let s = InboxState(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid inbox state '\(raw)'.")
+                }
+                return s
+            }
+            let msgs = try env.tasks.listInbox(taskId: taskId, state: state)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(msgs)
+            } else if msgs.isEmpty {
+                print("Inbox is empty for \(taskId).")
+            } else {
+                for m in msgs {
+                    print("#\(m.id)\t[\(m.state.rawValue)/\(m.level.rawValue)/\(m.kind.rawValue)]\t\(m.summary)")
+                }
+            }
+
+        case "send":
+            let toTask = try parsed.requireOption("to")
+            let summary = try parsed.requireOption("summary")
+            let kind = try parsed.option("kind").map { raw -> InboxKind in
+                guard let k = InboxKind(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid inbox kind '\(raw)'.")
+                }
+                return k
+            } ?? .report
+            let level = try parsed.option("level").map { raw -> CheckpointLevel in
+                guard let l = CheckpointLevel(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid level '\(raw)'.")
+                }
+                return l
+            } ?? .ok
+            let result = try env.tasks.sendInbox(
+                toTaskId: toTask,
+                fromTaskId: parsed.option("from") ?? "",
+                kind: kind,
+                summary: summary,
+                payloadJson: parsed.option("payload") ?? "{}",
+                ref: parsed.option("ref") ?? "",
+                level: level,
+                actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(result)
+            } else {
+                let tag = result.deduplicated ? " (deduplicated)" : ""
+                print("Sent inbox #\(result.message.id) to \(toTask)\(tag)")
+            }
+
+        case "ack":
+            let idStr = try parsed.requirePositional(2, label: "inbox-id")
+            guard let id = Int64(idStr) else {
+                throw PiTaskError.invalidInput("Invalid inbox ID '\(idStr)'.")
+            }
+            let msg = try env.tasks.ackInbox(id: id)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(msg)
+            } else {
+                print("Acked inbox #\(msg.id)")
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `inbox` subcommand '\(sub)'.")
+        }
+    }
+
+    // MARK: - Todo Commands
+
+    private static func handleTodo(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+
+        switch sub {
+        case "list":
+            let status = try parsed.option("status").map { raw -> TodoStatus in
+                guard let s = TodoStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid todo status '\(raw)'.")
+                }
+                return s
+            }
+            let todos = try env.todos.list(
+                taskId: parsed.option("task"),
+                projectId: parsed.option("project"),
+                status: status
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(todos)
+            } else if todos.isEmpty {
+                print("No todos found.")
+            } else {
+                for td in todos {
+                    print("\(td.id)\t[\(td.status.rawValue)]\t\(td.title)")
+                }
+            }
+
+        case "add":
+            let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
+            let todo = try env.todos.add(
+                title: title,
+                taskId: parsed.option("task"),
+                projectId: parsed.option("project") ?? "",
+                dueAt: parsed.option("due") ?? "",
+                note: parsed.option("note") ?? "",
+                actor: parsed.option("actor") ?? "cli"
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(todo)
+            } else {
+                print("Added todo \(todo.id): \(todo.title)")
+            }
+
+        case "done":
+            let id = try parsed.requirePositional(2, label: "todo-id")
+            let todo = try env.todos.updateStatus(id: id, status: .done, note: parsed.option("note"))
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(todo)
+            } else {
+                print("Completed todo \(todo.id)")
+            }
+
+        case "dismiss":
+            let id = try parsed.requirePositional(2, label: "todo-id")
+            let todo = try env.todos.updateStatus(id: id, status: .dismissed, note: parsed.option("note"))
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(todo)
+            } else {
+                print("Dismissed todo \(todo.id)")
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `todo` subcommand '\(sub)'.")
+        }
+    }
+
+    // MARK: - List & Secret Delegations
+
+    private static func handleList(_ parsed: ParsedArgs) throws {
+        let env = try makeEnvironment(parsed)
+        try ListCommands.handle(parsed, env: env)
+    }
+
+    private static func handleSecret(_ parsed: ParsedArgs) throws {
+        let env = try makeEnvironment(parsed)
+        try SecretCommands.handle(parsed, env: env)
+    }
+
+    private static func printUsage() {
+        print("""
+        pitask — Native macOS Task-First Agent Harness CLI (Stage M0)
+
+        Usage:
+          pitask init [--data-dir <path>] [--json]
+          pitask doctor [--json]
+          pitask rebuild [--json]
+
+          pitask project list|show|add|update|archive [--json]
+          pitask project repo add|remove <project-slug> ... [--json]
+
+          pitask task list|tree|show|brief|create|update|archive [--json]
+          pitask milestone list|add|update|dep-add|dep-remove [--json]
+          pitask checkpoint list|add <task-id> --summary "..." [--level ok|warn|error] [--pct 0..100] [--json]
+          pitask inbox list|send|ack [--json]
+          pitask todo list|add|done|dismiss [--json]
+          pitask list create|show|items|upsert|archive|stats [--json]
+          pitask secret request|status|list|set|exec|extend|delete|clean [--json]
+        """)
+    }
+}
