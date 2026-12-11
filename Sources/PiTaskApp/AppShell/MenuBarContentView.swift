@@ -42,6 +42,15 @@ struct MenuBarContentView: View {
             .buttonStyle(.borderless)
 
             Button {
+                openWindow(id: "code-workspace")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label("Open Code Workspace", systemImage: "chevron.left.forwardslash.chevron.right")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+
+            Button {
                 openWindow(id: "ephemeral-secrets")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {

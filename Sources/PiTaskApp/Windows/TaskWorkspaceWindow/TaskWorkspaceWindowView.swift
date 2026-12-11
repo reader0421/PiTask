@@ -47,6 +47,12 @@ struct TaskWorkspaceWindowView: View {
                 }
 
                 Button {
+                    openWindow(id: "code-workspace")
+                } label: {
+                    Label("Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+
+                Button {
                     openWindow(id: "ephemeral-secrets")
                 } label: {
                     Label("Secrets (\(appState.allSecretSlots.count))", systemImage: "lock.shield")

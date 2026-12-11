@@ -22,8 +22,11 @@ public final class PiTaskAppState {
     public let env: PiTaskEnvironment
     public let runtime: PiRuntimeManager
     public let wakeCoordinator: InboxWakeCoordinator
+    public let git = GitService()
     private var ipcServer: UnixSocketIPCServer?
     private var runtimeEventTask: Task<Void, Never>?
+
+    public var turnEndedCounter: Int = 0
 
     // Workspace & Navigation
     public var projects: [ProjectDefinition] = []
@@ -495,6 +498,7 @@ public final class PiTaskAppState {
             reloadSelectedTaskContext()
 
         case .turnEnded:
+            turnEndedCounter += 1
             reloadAll()
 
         case .wakeDispatched, .wakeCircuitBreakerTripped, .processExited, .stderrLine:

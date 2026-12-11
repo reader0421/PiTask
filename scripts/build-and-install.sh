@@ -25,9 +25,12 @@ mkdir -p "$APP_DEST/Contents/MacOS" "$APP_DEST/Contents/Resources"
 cp -f "$BIN_DIR/PiTaskApp" "$APP_DEST/Contents/MacOS/PiTaskApp"
 chmod +x "$APP_DEST/Contents/MacOS/PiTaskApp"
 
-# Copy SwiftPM resource bundle & pi-extensions
+# Copy SwiftPM resource bundles & pi-extensions
 if [[ -d "$BIN_DIR/PiTask_PiTaskApp.bundle" ]]; then
   cp -R "$BIN_DIR/PiTask_PiTaskApp.bundle" "$APP_DEST/Contents/Resources/"
+fi
+if [[ -d "$BIN_DIR/PiTask_PiTaskDesignSystem.bundle" ]]; then
+  cp -R "$BIN_DIR/PiTask_PiTaskDesignSystem.bundle" "$APP_DEST/Contents/Resources/"
 fi
 if [[ -d "$ROOT_DIR/Sources/PiTaskApp/Resources/pi-extensions" ]]; then
   cp -R "$ROOT_DIR/Sources/PiTaskApp/Resources/pi-extensions" "$APP_DEST/Contents/Resources/"

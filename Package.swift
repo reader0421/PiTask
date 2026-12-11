@@ -39,7 +39,10 @@ let package = Package(
             dependencies: [
                 "PiTaskCore",
             ],
-            path: "Sources/PiTaskDesignSystem"
+            path: "Sources/PiTaskDesignSystem",
+            resources: [
+                .copy("Resources/Monaco"),
+            ]
         ),
         .executableTarget(
             name: "PiTaskCLI",

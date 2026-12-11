@@ -12,6 +12,11 @@ struct PiTaskApp: App {
         }
         .defaultSize(width: 1360, height: 860)
 
+        WindowGroup("Code Workspace", id: "code-workspace") {
+            CodeWorkspaceWindowView(appState: appState)
+        }
+        .defaultSize(width: 1280, height: 820)
+
         Window("Ephemeral Secrets", id: "ephemeral-secrets") {
             EphemeralSecretWindowView(appState: appState)
         }

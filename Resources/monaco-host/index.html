@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PiTask Monaco Host</title>
+  <style>
+    html, body, #root {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #14171c;
+    }
+    html.light, html.light body, html.light #root {
+      background: #ffffff;
+    }
+    .pitask-highlight-line {
+      background: rgba(245, 166, 35, 0.18);
+    }
+    .pitask-highlight-glyph {
+      background: #f5a623;
+      width: 3px !important;
+      margin-left: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
