@@ -640,6 +640,19 @@ public final class TaskStore: Sendable {
         return try rows.map(decodeInbox)
     }
 
+    public func listAllInbox(state: InboxState? = nil, limit: Int = 500) throws -> [InboxMessage] {
+        var sql = "SELECT * FROM inbox"
+        var bindings: [SQLiteValue] = []
+        if let state {
+            sql += " WHERE state = ?"
+            bindings.append(.text(state.rawValue))
+        }
+        sql += " ORDER BY id DESC LIMIT ?;"
+        bindings.append(.integer(Int64(max(1, limit))))
+        let rows = try db.query(sql, bindings: bindings)
+        return try rows.map(decodeInbox)
+    }
+
     @discardableResult
     public func sendInbox(
         toTaskId: String,

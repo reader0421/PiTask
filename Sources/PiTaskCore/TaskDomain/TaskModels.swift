@@ -208,6 +208,28 @@ public enum TodoStatus: String, Codable, Sendable, CaseIterable {
     case dismissed
 }
 
+public enum TodoDueBucket: String, Codable, Sendable, CaseIterable, Identifiable {
+    case overdue
+    case today
+    case soon
+    case later
+    case unscheduled
+    case closed
+
+    public var id: String { rawValue }
+
+    public var sortRank: Int {
+        switch self {
+        case .overdue: return 0
+        case .today: return 1
+        case .soon: return 2
+        case .later: return 3
+        case .unscheduled: return 4
+        case .closed: return 5
+        }
+    }
+}
+
 public struct TodoRecord: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var title: String
@@ -219,6 +241,44 @@ public struct TodoRecord: Codable, Sendable, Equatable, Identifiable {
     public var actor: String
     public var createdAt: String
     public var updatedAt: String
+
+    public var dueBucket: TodoDueBucket {
+        if status != .open { return .closed }
+        let trimmed = dueAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .unscheduled }
+
+        let now = Date()
+        let cal = Calendar.current
+        let parsed: Date? = {
+            if let iso = ISO8601Clock.parse(trimmed) { return iso }
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            for pattern in ["yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+                fmt.dateFormat = pattern
+                if let d = fmt.date(from: trimmed) { return d }
+            }
+            return nil
+        }()
+        guard let due = parsed else { return .unscheduled }
+
+        let startOfToday = cal.startOfDay(for: now)
+        let endOfToday = cal.date(byAdding: .day, value: 1, to: startOfToday) ?? now
+        let endOfSoon = cal.date(byAdding: .day, value: 7, to: startOfToday) ?? now
+
+        if due < now && due < startOfToday {
+            return .overdue
+        }
+        if due < now {
+            return .overdue
+        }
+        if due < endOfToday {
+            return .today
+        }
+        if due < endOfSoon {
+            return .soon
+        }
+        return .later
+    }
 
     enum CodingKeys: String, CodingKey {
         case id

@@ -35,6 +35,9 @@ public final class PiTaskAppState {
     public var taskTree: [TaskTreeNode] = []
     public var allTaskTree: [TaskTreeNode] = []
     public var allTasks: [TaskRecord] = []
+    public var allInboxItems: [InboxMessage] = []
+    public var allTodos: [TodoRecord] = []
+    public var allLists: [GlobalListSummary] = []
     public var lastRefreshedAt: String?
     public var projectFilter: ProjectFilter = .all
     public var statusFilter: TaskStatusFilter = .activeAndTodo
@@ -135,10 +138,19 @@ public final class PiTaskAppState {
     }
 
     public var totalUnreadInboxCount: Int {
-        func sum(_ nodes: [TaskTreeNode]) -> Int {
-            nodes.reduce(0) { $0 + $1.unreadInboxCount + sum($1.children) }
-        }
-        return sum(taskTree)
+        allInboxItems.filter { $0.state == .unread }.count
+    }
+
+    public var openTodosCount: Int {
+        allTodos.filter { $0.status == .open }.count
+    }
+
+    public var urgentTodosCount: Int {
+        allTodos.filter { $0.status == .open && ($0.dueBucket == .overdue || $0.dueBucket == .today) }.count
+    }
+
+    public var activeListsCount: Int {
+        allLists.filter { $0.list.state == .active }.count
     }
 
     // MARK: - Reloading
@@ -157,6 +169,9 @@ public final class PiTaskAppState {
             let fullTree = try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: true)
             allTaskTree = fullTree
             allTasks = try env.tasks.listTasks(projectId: projectIdFilter)
+            allInboxItems = (try? env.tasks.listAllInbox(limit: 500)) ?? []
+            allTodos = (try? env.todos.list()) ?? []
+            allLists = (try? env.lists.listAll(includeArchived: true)) ?? []
             let rawTree = includeArchived ? fullTree : try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: false)
             taskTree = filterTree(rawTree, by: statusFilter)
             allSecretSlots = try env.secrets.list()
@@ -331,9 +346,16 @@ public final class PiTaskAppState {
         }
     }
 
-    public func addTodo(taskId: String, title: String) {
+    public func addTodo(taskId: String?, title: String, projectId: String? = nil, dueAt: String = "") {
         do {
-            _ = try env.todos.add(title: title, taskId: taskId, projectId: activeBrief?.task.projectId ?? "", actor: "user")
+            let resolvedProjectId = projectId ?? (taskId != nil ? (activeBrief?.task.projectId ?? "") : "")
+            _ = try env.todos.add(
+                title: title,
+                taskId: (taskId?.isEmpty == true) ? nil : taskId,
+                projectId: resolvedProjectId,
+                dueAt: dueAt,
+                actor: "user"
+            )
             reloadAll()
         } catch {
             errorBanner = error.localizedDescription
@@ -341,8 +363,29 @@ public final class PiTaskAppState {
     }
 
     public func completeTodo(id: String) {
+        updateTodoStatus(id: id, status: .done)
+    }
+
+    public func updateTodoStatus(id: String, status: TodoStatus) {
         do {
-            _ = try env.todos.updateStatus(id: id, status: .done)
+            _ = try env.todos.updateStatus(id: id, status: status)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func loadListItems(listId: Int64, includeArchived: Bool = false) -> [ListRecordItem] {
+        (try? env.lists.listItems(listId: listId, includeArchived: includeArchived)) ?? []
+    }
+
+    public func listStats(listId: Int64, groupBy: String? = nil) -> ListStats? {
+        try? env.lists.stats(listId: listId, groupBy: groupBy)
+    }
+
+    public func archiveList(listId: Int64) {
+        do {
+            _ = try env.lists.archiveList(listId: listId, actor: "user")
             reloadAll()
         } catch {
             errorBanner = error.localizedDescription

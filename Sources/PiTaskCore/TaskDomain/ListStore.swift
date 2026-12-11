@@ -1,5 +1,17 @@
 import Foundation
 
+public struct GlobalListSummary: Sendable, Equatable, Identifiable {
+    public var list: StructuredList
+    public var activeRecords: Int
+
+    public var id: Int64 { list.id }
+
+    public init(list: StructuredList, activeRecords: Int) {
+        self.list = list
+        self.activeRecords = activeRecords
+    }
+}
+
 /// Store for strongly-typed structured wide-table lists (`lists`, `list_records`, `list_revisions`).
 public final class ListStore: Sendable {
     public let db: SQLiteDatabase
@@ -18,6 +30,19 @@ public final class ListStore: Sendable {
         sql += " ORDER BY id ASC;"
         let rows = try db.query(sql, bindings: [.text(taskId)])
         return try rows.map(decodeList)
+    }
+
+    public func listAll(includeArchived: Bool = true) throws -> [GlobalListSummary] {
+        let sql = includeArchived
+            ? "SELECT * FROM lists WHERE state != 'deleted' ORDER BY updated_at DESC, id DESC;"
+            : "SELECT * FROM lists WHERE state = 'active' ORDER BY updated_at DESC, id DESC;"
+        let lists = try db.query(sql).map(decodeList)
+        let countRows = try db.query("SELECT list_id, COUNT(*) AS cnt FROM list_records WHERE state = 'active' GROUP BY list_id;")
+        var counts: [Int64: Int] = [:]
+        for row in countRows {
+            counts[try row.int64("list_id")] = try row.int("cnt")
+        }
+        return lists.map { GlobalListSummary(list: $0, activeRecords: counts[$0.id] ?? 0) }
     }
 
     public func getList(taskId: String, key: String) throws -> StructuredList? {
