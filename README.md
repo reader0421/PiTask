@@ -48,11 +48,12 @@
 
 ---
 
-## Documentation Index（设计文档索引）
+## Documentation Index（核心理念与设计文档索引）
 
-开始任何开发或提交 PR 前，请按顺序阅读以下核心技术规范：
+> **强烈建议从 `00` 号文档读起**：理解为什么我们拒绝“聊天列表式套壳”、“局部 Diff 碎片”与“多 Worktree 并行赛马”，以及在 AI 编码时代人类工程师应当如何保护注意力带宽与架构直觉。
 
-1. [AGENTS.md](AGENTS.md) — **必读**：工程红线、范围护栏与 AI 开发执行准则
+0. **[00 · 工程哲学与核心理念（必读宣言）](docs/00-工程哲学与核心理念.md)** — **灵魂总纲**：注意力带宽保护、AI 时代自顶向下代码审阅观、为何拒绝多 Worktree 赛马、过程与沉淀分离及去插件化生态观
+1. [AGENTS.md](AGENTS.md) — **开发必读**：工程红线、范围护栏与 AI 开发执行准则
 2. [01 · 产品哲学与总体架构](docs/01-产品哲学与总体架构.md) — 范式对比、三层存储边界、Swift Package 工程布局与国际化规范
 3. [02 · 领域数据模型与存储规范](docs/02-领域数据模型与存储规范.md) — `<PiTaskData>` 目录规范、完整 SQLite Schema、JSON 快照与 Swift 核心模型契约
 4. [03 · Pi RPC 运行时与单流接力协议](docs/03-Pi-RPC运行时与单流接力协议.md) — `pi --mode rpc` 字节帧规范、Segmented Stream 原地接力状态机、子任务派生、Inbox 自动唤醒与内置 `pitask-bridge.ts` 规范
