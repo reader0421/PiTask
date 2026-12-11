@@ -191,52 +191,77 @@ private struct CreateJobSheet: View {
 
     @State private var title = ""
     @State private var shellCommand = ""
-    @State private var intervalSeconds = 300
+    @State private var intervalText = "300"
     @State private var targetTaskId = ""
     @State private var inboxTrigger: JobInboxTrigger = .onFailure
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.t("新建 0-Token 定时任务", "New 0-Token Scheduled Job")).font(.headline)
-            TextField(L10n.t("任务标题", "Job Title"), text: $title).textFieldStyle(.roundedBorder)
-            TextField(L10n.t("Shell 命令（如 curl -sf https://api.example.com/health）", "Shell Command (e.g. curl -sf https://api.example.com/health)"), text: $shellCommand)
-                .textFieldStyle(.roundedBorder)
-            HStack {
-                Text(L10n.t("执行间隔（秒）：", "Interval (seconds):"))
-                TextField("300", value: $intervalSeconds, format: .number)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 90)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                PiTaskModuleIconBadge(.scheduler, size: 26)
+                Text(L10n.t("新建 0-Token 定时任务", "New 0-Token Scheduled Job"))
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
             }
-            TextField(L10n.t("告警投递的目标任务 ID（可选）", "Target Task ID for Inbox alerts (optional)"), text: $targetTaskId)
-                .textFieldStyle(.roundedBorder)
-            PiTaskFormField(L10n.t("入箱触发条件", "Inbox Trigger")) {
+
+            PiTaskFormField(L10n.t("任务标题", "Job Title")) {
+                PiTaskTextField(L10n.t("例如：API 健康检查", "e.g. API Health Check"), text: $title)
+            }
+
+            PiTaskFormField(L10n.t("Shell 命令", "Shell Command")) {
+                PiTaskTextField("curl -sf https://api.example.com/health", text: $shellCommand, monospaced: true)
+            }
+
+            HStack(spacing: 12) {
+                PiTaskFormField(L10n.t("执行间隔（秒）", "Interval (sec)")) {
+                    PiTaskTextField("300", text: $intervalText, monospaced: true)
+                }
+                .frame(width: 130)
+
+                PiTaskFormField(L10n.t("入箱触发条件", "Inbox Trigger")) {
+                    PiTaskSelect(
+                        selection: $inboxTrigger,
+                        options: JobInboxTrigger.allCases.map { PiTaskSelectOption($0, title: $0.rawValue) },
+                        compact: true
+                    )
+                }
+            }
+
+            PiTaskFormField(L10n.t("告警投递的目标任务（可选）", "Target Task for Inbox Alerts (optional)")) {
                 PiTaskSelect(
-                    selection: $inboxTrigger,
-                    options: JobInboxTrigger.allCases.map { PiTaskSelectOption($0, title: $0.rawValue) },
+                    selection: $targetTaskId,
+                    options: [PiTaskSelectOption("", title: L10n.t("无（仅记录日志）", "None (Log Only)"))]
+                        + appState.allTasks.filter { $0.status != .archived }.map { PiTaskSelectOption($0.id, title: "\($0.id) · \($0.title)") },
+                    icon: "checklist",
                     compact: true
                 )
             }
 
             HStack {
-                Button(L10n.t("取消", "Cancel")) { isPresented = false }
                 Spacer()
+                Button(L10n.t("取消", "Cancel")) { isPresented = false }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button(L10n.t("创建", "Create")) {
+                    let secs = max(10, Int(intervalText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 300)
                     if let job = try? appState.scheduler.createJob(
                         title: title,
                         shellCommand: shellCommand,
                         taskId: targetTaskId.isEmpty ? nil : targetTaskId,
-                        intervalSeconds: intervalSeconds,
+                        intervalSeconds: secs,
                         inboxTrigger: inboxTrigger
                     ) {
                         onCreated(job.id)
                         isPresented = false
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.scheduler.color))
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || shellCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: 460)
+        .background(PiTaskTheme.cardBackground)
     }
 }

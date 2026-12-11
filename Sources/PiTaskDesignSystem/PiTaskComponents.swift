@@ -668,6 +668,34 @@ public struct PiTaskTextField: View {
     }
 }
 
+public struct PiTaskSecureField: View {
+    private let placeholder: String
+    @Binding private var text: String
+    private let monospaced: Bool
+
+    public init(_ placeholder: String, text: Binding<String>, monospaced: Bool = false) {
+        self.placeholder = placeholder
+        self._text = text
+        self.monospaced = monospaced
+    }
+
+    public var body: some View {
+        SecureField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 12.5))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(PiTaskTheme.inputBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(PiTaskTheme.strongBorder, lineWidth: 1)
+            )
+    }
+}
+
 public struct PiTaskSelectOption<Value: Hashable>: Identifiable {
     public let id: Value
     public let title: String
@@ -680,6 +708,7 @@ public struct PiTaskSelectOption<Value: Hashable>: Identifiable {
     }
 }
 
+/// Custom dark-surface dropdown select matching `PiTaskTextField` pixel-for-pixel (no native macOS blue-pill chrome).
 public struct PiTaskSelect<Value: Hashable>: View {
     @Binding private var selection: Value
     private let options: [PiTaskSelectOption<Value>]
@@ -687,6 +716,8 @@ public struct PiTaskSelect<Value: Hashable>: View {
     private let icon: String?
     private let compact: Bool
     @State private var isHovered = false
+    @State private var isPopoverOpen = false
+    @State private var hoveredOptionId: Value?
 
     public init(
         selection: Binding<Value>,
@@ -707,18 +738,8 @@ public struct PiTaskSelect<Value: Hashable>: View {
     }
 
     public var body: some View {
-        Menu {
-            ForEach(options) { option in
-                Button {
-                    selection = option.id
-                } label: {
-                    if option.id == selection {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
+        Button {
+            isPopoverOpen.toggle()
         } label: {
             HStack(spacing: 6) {
                 if let icon, !icon.isEmpty {
@@ -734,24 +755,76 @@ public struct PiTaskSelect<Value: Hashable>: View {
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(isHovered || isPopoverOpen ? .secondary : .tertiary)
             }
-            .padding(.horizontal, compact ? 8 : 10)
-            .padding(.vertical, compact ? 5 : 6.5)
+            .padding(.horizontal, compact ? 9 : 10)
+            .padding(.vertical, compact ? 5.5 : 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHovered ? PiTaskTheme.surfaceElevated : PiTaskTheme.inputBackground)
+                    .fill(isHovered || isPopoverOpen ? PiTaskTheme.surfaceElevated : PiTaskTheme.inputBackground)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(isHovered ? PiTaskTheme.accent.opacity(0.45) : PiTaskTheme.strongBorder, lineWidth: 1)
+                    .stroke(isHovered || isPopoverOpen ? PiTaskTheme.accent.opacity(0.50) : PiTaskTheme.strongBorder, lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .popover(isPresented: $isPopoverOpen, arrowEdge: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(options) { option in
+                        let isSelected = option.id == selection
+                        let isOptionHovered = hoveredOptionId == option.id
+                        Button {
+                            selection = option.id
+                            isPopoverOpen = false
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(isSelected ? PiTaskTheme.accent : .clear)
+                                    .frame(width: 12)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(option.title)
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if let sub = option.subtitle, !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? PiTaskTheme.accent.opacity(0.16) : (isOptionHovered ? PiTaskTheme.surfaceElevated : Color.clear))
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            if hovering {
+                                hoveredOptionId = option.id
+                            } else if hoveredOptionId == option.id {
+                                hoveredOptionId = nil
+                            }
+                        }
+                    }
+                }
+                .padding(6)
+            }
+            .frame(minWidth: 170, maxWidth: 320, maxHeight: 280)
+            .background(PiTaskTheme.cardBackground)
+        }
     }
 }
 

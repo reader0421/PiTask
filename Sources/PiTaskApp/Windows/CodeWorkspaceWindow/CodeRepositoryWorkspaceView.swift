@@ -611,16 +611,20 @@ struct CodeRepositoryWorkspaceView: View {
 
     private var createBranchSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("新建并切换分支")
-                .font(.headline)
-            Text("将基于当前 HEAD 创建本地分支：")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            TextField("例如 feat/my-feature", text: $newBranchName)
-                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                PiTaskModuleIconBadge(.code, size: 26)
+                Text("新建并切换分支")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+            }
+            PiTaskFormField("分支名称", hint: "将基于当前 HEAD 创建本地分支") {
+                PiTaskTextField("例如 feat/my-feature", text: $newBranchName, monospaced: true)
+            }
             HStack {
                 Spacer()
                 Button("取消") { showNewBranchSheet = false }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button("创建并切换") {
                     let branch = newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !branch.isEmpty else { return }
@@ -630,12 +634,14 @@ struct CodeRepositoryWorkspaceView: View {
                         await refreshAll()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.code.color))
                 .disabled(newBranchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 380)
+        .frame(width: 400)
+        .background(PiTaskTheme.cardBackground)
     }
 
     // MARK: - Actions

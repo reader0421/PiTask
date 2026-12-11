@@ -155,125 +155,141 @@ private struct ProjectDetailEditorView: View {
                         appState.reloadAll()
                     } label: {
                         Text(L10n.t("归档项目", "Archive"))
+                            .foregroundStyle(PiTaskTheme.errorColor)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PiTaskGhostButtonStyle())
                 }
 
-                GroupBox(L10n.t("基本信息", "General")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        TextField(L10n.t("项目名称", "Project Name"), text: $name).textFieldStyle(.roundedBorder)
-                        TextField(L10n.t("项目说明", "Description"), text: $description).textFieldStyle(.roundedBorder)
-                        HStack {
-                            Spacer()
-                            Button(L10n.t("保存", "Save")) {
-                                _ = try? appState.env.projects.update(project.slug, name: name, description: description)
-                                appState.reloadAll()
-                            }
-                            .buttonStyle(.borderedProminent)
+                VStack(alignment: .leading, spacing: 10) {
+                    PiTaskSectionLabel(L10n.t("基本信息", "General"))
+                    PiTaskFormField(L10n.t("项目名称", "Project Name")) {
+                        PiTaskTextField(L10n.t("项目名称", "Project Name"), text: $name)
+                    }
+                    PiTaskFormField(L10n.t("项目说明", "Description")) {
+                        PiTaskTextField(L10n.t("项目说明", "Description"), text: $description)
+                    }
+                    HStack {
+                        Spacer()
+                        Button(L10n.t("保存", "Save")) {
+                            _ = try? appState.env.projects.update(project.slug, name: name, description: description)
+                            appState.reloadAll()
                         }
+                        .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.project.color))
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pitaskCard(padding: 14)
 
-                GroupBox(L10n.t("绑定代码库（0..N，不强制 Git）", "Bound Repositories (0..N, Git Optional)")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if project.repositories.isEmpty {
-                            Text(L10n.t("尚未绑定任何本地代码库或目录。", "No repositories bound yet."))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(project.repositories) { repo in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(repo.name) (\(repo.slug))").font(.subheadline.weight(.medium))
-                                        Text(repo.path).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button(role: .destructive) {
-                                        _ = try? appState.env.projects.removeRepository(from: project.slug, repoIdentifier: repo.slug)
-                                        appState.reloadAll()
-                                    } label: {
-                                        Image(systemName: "trash")
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-                                Divider()
-                            }
-                        }
-
-                        Button {
-                            let panel = NSOpenPanel()
-                            panel.canChooseFiles = false
-                            panel.canChooseDirectories = true
-                            panel.allowsMultipleSelection = false
-                            if panel.runModal() == .OK, let url = panel.url {
-                                let rawSlug = url.lastPathComponent
-                                    .lowercased()
-                                    .replacingOccurrences(of: " ", with: "-")
-                                    .filter { "abcdefghijklmnopqrstuvwxyz0123456789-_".contains($0) }
-                                let slug = rawSlug.isEmpty ? "repo-\(project.repositories.count + 1)" : rawSlug
-                                _ = try? appState.env.projects.addRepository(
-                                    to: project.slug,
-                                    slug: slug,
-                                    name: url.lastPathComponent,
-                                    path: url.path
-                                )
-                                appState.reloadAll()
-                            }
-                        } label: {
-                            Label(L10n.t("添加本地目录 / 代码库…", "Add Local Directory / Repo…"), systemImage: "folder.badge.plus")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                GroupBox(L10n.t("外部联动动作（无插件双向互联）", "External Actions (Plugin-Free Interop)")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(project.externalActions) { act in
+                VStack(alignment: .leading, spacing: 10) {
+                    PiTaskSectionLabel(L10n.t("绑定代码库（0..N，不强制 Git）", "Bound Repositories (0..N, Git Optional)"))
+                    if project.repositories.isEmpty {
+                        Text(L10n.t("尚未绑定任何本地代码库或目录。", "No repositories bound yet."))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(project.repositories) { repo in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(act.name) [\(act.kind.rawValue)]").font(.caption.weight(.semibold))
-                                    Text(act.targetTemplate).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    Text("\(repo.name) (\(repo.slug))")
+                                        .font(.system(size: 13, weight: .medium))
+                                    Text(repo.path)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Button(role: .destructive) {
-                                    var updated = project.externalActions
-                                    updated.removeAll { $0.id == act.id }
-                                    _ = try? appState.env.projects.update(project.slug, externalActions: updated)
+                                    _ = try? appState.env.projects.removeRepository(from: project.slug, repoIdentifier: repo.slug)
                                     appState.reloadAll()
                                 } label: {
                                     Image(systemName: "trash")
+                                        .foregroundStyle(.secondary)
                                 }
-                                .buttonStyle(.borderless)
+                                .buttonStyle(PiTaskGhostButtonStyle())
                             }
-                        }
-
-                        HStack {
-                            TextField("Label", text: $newActionName).textFieldStyle(.roundedBorder).frame(width: 110)
-                            PiTaskSelect(
-                                selection: $newActionKind,
-                                options: [
-                                    PiTaskSelectOption(ExternalActionDefinition.Kind.url, title: "URL"),
-                                    PiTaskSelectOption(ExternalActionDefinition.Kind.command, title: "Command"),
-                                ],
-                                compact: true
-                            )
-                            .frame(width: 98)
-                            TextField("Template e.g. app://open?proj={{project_slug}}", text: $newActionTemplate)
-                                .textFieldStyle(.roundedBorder)
-                            Button("Add") {
-                                guard !newActionName.isEmpty, !newActionTemplate.isEmpty else { return }
-                                var updated = project.externalActions
-                                updated.append(ExternalActionDefinition(name: newActionName, kind: newActionKind, targetTemplate: newActionTemplate))
-                                _ = try? appState.env.projects.update(project.slug, externalActions: updated)
-                                newActionName = ""
-                                newActionTemplate = ""
-                                appState.reloadAll()
-                            }
+                            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.allowsMultipleSelection = false
+                        if panel.runModal() == .OK, let url = panel.url {
+                            let rawSlug = url.lastPathComponent
+                                .lowercased()
+                                .replacingOccurrences(of: " ", with: "-")
+                                .filter { "abcdefghijklmnopqrstuvwxyz0123456789-_".contains($0) }
+                            let slug = rawSlug.isEmpty ? "repo-\(project.repositories.count + 1)" : rawSlug
+                            _ = try? appState.env.projects.addRepository(
+                                to: project.slug,
+                                slug: slug,
+                                name: url.lastPathComponent,
+                                path: url.path
+                            )
+                            appState.reloadAll()
+                        }
+                    } label: {
+                        Label(L10n.t("添加本地目录 / 代码库…", "Add Local Directory / Repo…"), systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pitaskCard(padding: 14)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    PiTaskSectionLabel(L10n.t("外部联动动作（无插件双向互联）", "External Actions (Plugin-Free Interop)"))
+                    ForEach(project.externalActions) { act in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(act.name) [\(act.kind.rawValue)]")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(act.targetTemplate)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                var updated = project.externalActions
+                                updated.removeAll { $0.id == act.id }
+                                _ = try? appState.env.projects.update(project.slug, externalActions: updated)
+                                appState.reloadAll()
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(PiTaskGhostButtonStyle())
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        PiTaskTextField(L10n.t("名称", "Label"), text: $newActionName)
+                            .frame(width: 110)
+                        PiTaskSelect(
+                            selection: $newActionKind,
+                            options: [
+                                PiTaskSelectOption(ExternalActionDefinition.Kind.url, title: "URL"),
+                                PiTaskSelectOption(ExternalActionDefinition.Kind.command, title: "Command"),
+                            ],
+                            compact: true
+                        )
+                        .frame(width: 104)
+                        PiTaskTextField("Template e.g. app://open?proj={{project_slug}}", text: $newActionTemplate, monospaced: true)
+                        Button(L10n.t("添加", "Add")) {
+                            guard !newActionName.isEmpty, !newActionTemplate.isEmpty else { return }
+                            var updated = project.externalActions
+                            updated.append(ExternalActionDefinition(name: newActionName, kind: newActionKind, targetTemplate: newActionTemplate))
+                            _ = try? appState.env.projects.update(project.slug, externalActions: updated)
+                            newActionName = ""
+                            newActionTemplate = ""
+                            appState.reloadAll()
+                        }
+                        .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.project.color))
+                        .disabled(newActionName.isEmpty || newActionTemplate.isEmpty)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pitaskCard(padding: 14)
             }
             .padding(20)
         }
@@ -290,15 +306,31 @@ private struct CreateProjectSheet: View {
     @State private var description = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.t("新建项目", "New Project")).font(.headline)
-            TextField(L10n.t("标识 Slug（小写英文，如 payments）", "Slug (lowercase, e.g. payments)"), text: $slug).textFieldStyle(.roundedBorder)
-            TextField(L10n.t("显示名称", "Display Name"), text: $name).textFieldStyle(.roundedBorder)
-            TextField(L10n.t("项目简介（可选）", "Description (optional)"), text: $description).textFieldStyle(.roundedBorder)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                PiTaskModuleIconBadge(.project, size: 26)
+                Text(L10n.t("新建项目", "New Project"))
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+            }
+
+            PiTaskFormField(L10n.t("标识 Slug", "Slug"), hint: L10n.t("小写英文，如 payments", "lowercase, e.g. payments")) {
+                PiTaskTextField("payments", text: $slug, monospaced: true)
+            }
+
+            PiTaskFormField(L10n.t("显示名称", "Display Name")) {
+                PiTaskTextField(L10n.t("例如：支付中心", "e.g. Payments"), text: $name)
+            }
+
+            PiTaskFormField(L10n.t("项目简介（可选）", "Description (optional)")) {
+                PiTaskTextField(L10n.t("简述项目职责与边界", "Brief description"), text: $description)
+            }
 
             HStack {
-                Button(L10n.t("取消", "Cancel")) { isPresented = false }
                 Spacer()
+                Button(L10n.t("取消", "Cancel")) { isPresented = false }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button(L10n.t("创建", "Create")) {
                     if let created = try? appState.env.projects.create(
                         slug: slug,
@@ -310,11 +342,13 @@ private struct CreateProjectSheet: View {
                         isPresented = false
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.project.color))
                 .disabled(slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 400)
+        .frame(width: 440)
+        .background(PiTaskTheme.cardBackground)
     }
 }

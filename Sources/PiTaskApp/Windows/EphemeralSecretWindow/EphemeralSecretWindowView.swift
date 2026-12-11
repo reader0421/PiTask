@@ -129,14 +129,15 @@ private struct SecretSlotEditorView: View {
                     Button("+4h") {
                         appState.extendSecretSlot(id: slot.id, addSeconds: 4 * 3600)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PiTaskGhostButtonStyle())
 
                     Button(role: .destructive) {
                         appState.deleteSecretSlot(id: slot.id)
                     } label: {
                         Label(L10n.t("立即焚毁", "Burn"), systemImage: "flame.fill")
+                            .foregroundStyle(PiTaskTheme.errorColor)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PiTaskGhostButtonStyle())
                 }
 
                 Divider()
@@ -153,33 +154,31 @@ private struct SecretSlotEditorView: View {
                         } label: {
                             Label(L10n.t("从剪贴板一键粘贴 .env", "Paste .env from Clipboard"), systemImage: "doc.on.clipboard")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(PiTaskGhostButtonStyle())
                     }
 
                     let allKeys = Array(Set(slot.fields.map(\.key) + Array(values.keys))).sorted()
                     ForEach(allKeys, id: \.self) { key in
                         let fieldDef = slot.fields.first { $0.key == key }
                         let isSensitive = fieldDef?.sensitive ?? true
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(key).font(.caption.monospaced().weight(.semibold))
+                        PiTaskFormField(key) {
                             let binding = Binding<String>(
                                 get: { values[key] ?? "" },
                                 set: { values[key] = $0 }
                             )
                             if isSensitive {
-                                SecureField("Secret value…", text: binding)
-                                    .textFieldStyle(.roundedBorder)
+                                PiTaskSecureField("Secret value…", text: binding, monospaced: true)
                             } else {
-                                TextField("Plain value…", text: binding)
-                                    .textFieldStyle(.roundedBorder)
+                                PiTaskTextField("Plain value…", text: binding, monospaced: true)
                             }
                         }
                     }
 
-                    HStack {
-                        TextField("NEW_KEY", text: $extraKey).textFieldStyle(.roundedBorder).frame(width: 160)
-                        SecureField("Value", text: $extraVal).textFieldStyle(.roundedBorder)
-                        Button("Add") {
+                    HStack(spacing: 8) {
+                        PiTaskTextField("NEW_KEY", text: $extraKey, monospaced: true)
+                            .frame(width: 160)
+                        PiTaskSecureField("Value", text: $extraVal, monospaced: true)
+                        Button(L10n.t("添加", "Add")) {
                             let k = extraKey.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !k.isEmpty {
                                 values[k] = extraVal
@@ -187,13 +186,18 @@ private struct SecretSlotEditorView: View {
                                 extraVal = ""
                             }
                         }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                        .disabled(extraKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else {
-                    Text("Ephemeral File Content (.\(slot.fileExtension))").font(.headline)
+                    PiTaskSectionLabel("Ephemeral File Content (.\(slot.fileExtension))")
                     TextEditor(text: $fileContent)
-                        .font(.body.monospaced())
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .scrollContentBackground(.hidden)
                         .frame(minHeight: 200)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
+                        .padding(8)
+                        .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
                 }
 
                 HStack {
@@ -206,7 +210,7 @@ private struct SecretSlotEditorView: View {
                             ttlSeconds: nil
                         )
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.secret.color))
                 }
             }
             .padding(20)
@@ -227,11 +231,20 @@ private struct CreateSecretSlotSheet: View {
     @State private var ttlHours = 24
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.t("新建临时环境变量槽", "New Ephemeral Secret Slot")).font(.headline)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                PiTaskModuleIconBadge(.secret, size: 26)
+                Text(L10n.t("新建临时环境变量槽", "New Ephemeral Secret Slot"))
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+            }
 
-            TextField(L10n.t("槽位 ID（留空自动生成）", "Slot ID (optional, auto-generated)"), text: $id).textFieldStyle(.roundedBorder)
-            TextField(L10n.t("名称说明", "Title"), text: $title).textFieldStyle(.roundedBorder)
+            PiTaskFormField(L10n.t("槽位 ID（可选，留空自动生成）", "Slot ID (optional)")) {
+                PiTaskTextField("e.g. prod-readonly-db", text: $id, monospaced: true)
+            }
+            PiTaskFormField(L10n.t("名称说明", "Title")) {
+                PiTaskTextField(L10n.t("例如：临时只读查询凭据", "e.g. Temporary Read-Only Credentials"), text: $title)
+            }
 
             PiTaskFormField(L10n.t("作用域", "Scope")) {
                 PiTaskSegmentedBar(
@@ -257,7 +270,9 @@ private struct CreateSecretSlotSheet: View {
             }
 
             if kind == .env {
-                PiTaskTextField(L10n.t("逗号分隔键名（如 STRIPE_KEY,DB_URL）", "Comma-separated keys (e.g. STRIPE_KEY,DB_URL)"), text: $keysText, monospaced: true)
+                PiTaskFormField(L10n.t("预设键名（逗号分隔）", "Keys (comma-separated)")) {
+                    PiTaskTextField("STRIPE_KEY, DB_URL", text: $keysText, monospaced: true)
+                }
             }
 
             PiTaskFormField(L10n.t("有效期", "TTL")) {
@@ -275,8 +290,10 @@ private struct CreateSecretSlotSheet: View {
             }
 
             HStack {
-                Button(L10n.t("取消", "Cancel")) { isPresented = false }
                 Spacer()
+                Button(L10n.t("取消", "Cancel")) { isPresented = false }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 Button(L10n.t("创建", "Create")) {
                     let fields = keysText
                         .split(separator: ",")
@@ -298,10 +315,12 @@ private struct CreateSecretSlotSheet: View {
                         isPresented = false
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.secret.color))
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 440)
+        .background(PiTaskTheme.cardBackground)
     }
 }
