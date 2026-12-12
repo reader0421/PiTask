@@ -21,7 +21,7 @@ public struct ProcessOutput: Sendable, Equatable {
     }
 }
 
-/// Injectable subprocess runner protocol so tests can mock external binaries (`tmux`, `lark-cli`, shells).
+/// Injectable subprocess runner protocol so tests can mock external binaries (`git`, `pi`, shells).
 public protocol ProcessRunning: Sendable {
     func run(
         executableURL: URL,

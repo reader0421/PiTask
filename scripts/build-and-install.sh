@@ -35,6 +35,9 @@ fi
 if [[ -d "$ROOT_DIR/Sources/PiTaskApp/Resources/pi-extensions" ]]; then
   cp -R "$ROOT_DIR/Sources/PiTaskApp/Resources/pi-extensions" "$APP_DEST/Contents/Resources/"
 fi
+if [[ -f "$ROOT_DIR/Resources/AppIcon/AppIcon.icns" ]]; then
+  cp -f "$ROOT_DIR/Resources/AppIcon/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,6 +53,8 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
   </array>
   <key>CFBundleExecutable</key>
   <string>PiTaskApp</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>org.pitask.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
