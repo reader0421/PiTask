@@ -682,6 +682,7 @@ struct PiTaskCLI {
                 note: parsed.option("note") ?? "",
                 actor: parsed.option("actor") ?? "cli"
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(todo)
             } else {
@@ -691,6 +692,7 @@ struct PiTaskCLI {
         case "done":
             let id = try parsed.requirePositional(2, label: "todo-id")
             let todo = try env.todos.updateStatus(id: id, status: .done, note: parsed.option("note"))
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(todo)
             } else {
@@ -700,6 +702,7 @@ struct PiTaskCLI {
         case "dismiss":
             let id = try parsed.requirePositional(2, label: "todo-id")
             let todo = try env.todos.updateStatus(id: id, status: .dismissed, note: parsed.option("note"))
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(todo)
             } else {
@@ -824,6 +827,87 @@ struct PiTaskCLI {
             Subcommands:
               pitask checkpoint list <task-id> [--limit <n>] [--json]
               pitask checkpoint add <task-id> --summary "..." [--level ok|warn|error] [--pct 0..100] [--json]
+            """)
+        case ("todo", "add"):
+            print("""
+            pitask todo add — Add a todo item
+
+            Usage:
+              pitask todo add [--title <title> | <title>] [--task <task-id>] [--project <project-id>] [--due <iso>] [--note <text>] [--json]
+            """)
+        case ("todo", "list"):
+            print("""
+            pitask todo list — List todo items
+
+            Usage:
+              pitask todo list [--task <task-id>] [--project <project-id>] [--status open|done|dismissed] [--json]
+            """)
+        case ("todo", "done"), ("todo", "dismiss"):
+            print("""
+            pitask todo \(subcommand ?? "") — Update todo status
+
+            Usage:
+              pitask todo \(subcommand ?? "") <todo-id> [--note <text>] [--json]
+            """)
+        case ("todo", _):
+            print("""
+            pitask todo — Manage task & global todos
+
+            Subcommands:
+              pitask todo list [--task <task-id>] [--project <project-id>] [--status open|done|dismissed] [--json]
+              pitask todo add [--title <title> | <title>] [--task <task-id>] [--project <project-id>] [--due <iso>] [--note <text>] [--json]
+              pitask todo done <todo-id> [--note <text>] [--json]
+              pitask todo dismiss <todo-id> [--note <text>] [--json]
+            """)
+        case ("list", _):
+            print("""
+            pitask list — Manage structured typed wide-table lists
+
+            Subcommands:
+              pitask list create --key <key> --title <title> [--task <task-id>] [--fields '<json>'] [--json]
+              pitask list show <key> [--task <task-id>] [--json]
+              pitask list items <key> [--task <task-id>] [--json]
+              pitask list upsert <key> --data '<json>' [--task <task-id>] [--record-id <id>] [--json]
+              pitask list stats <key> [--task <task-id>] [--group-by <field>] [--json]
+              pitask list archive <key> [--task <task-id>] [--json]
+            """)
+        case ("secret", _):
+            print("""
+            pitask secret — Zero-leak local ephemeral secret slots (.env / JSON / YAML)
+
+            Subcommands:
+              pitask secret request [id] --title <title> [--kind env|file] [--ext env|json|yaml] [--scope task|project|global] [--task <task-id>] [--key <K>] [--ttl 24h] [--json]
+              pitask secret list [--scope task|project|global] [--task <task-id>] [--json]
+              pitask secret status <slot-id> [--json]
+              pitask secret set <slot-id> [--kv K=V | --from-dotenv <path> | --from-json <path> | --from-yaml <path> | --from-file <path>] [--ttl 24h] [--json]
+              pitask secret exec <slot-id> [--cwd <dir>] [--env-file-var <VAR>] [--json-file-var <VAR>] [--yaml-file-var <VAR>] [--file-var <VAR>] [--json] -- <cmd...>
+              pitask secret extend <slot-id> [--ttl 4h] [--json]
+              pitask secret delete <slot-id> [--json]
+              pitask secret clean [--all] [--json]
+            """)
+        case ("project", _):
+            print("""
+            pitask project — Manage logical projects and bound repositories
+
+            Subcommands:
+              pitask project list [--include-archived] [--json]
+              pitask project show <slug-or-id> [--json]
+              pitask project add <name> [--slug <slug>] [--description "..."] [--json]
+              pitask project update <slug-or-id> [--name "..."] [--description "..."] [--json]
+              pitask project archive <slug-or-id> [--json]
+              pitask project repo add <project-slug> --path <dir> [--name <name>] [--json]
+              pitask project repo remove <project-slug> <repo-slug-or-id> [--json]
+            """)
+        case ("open", _):
+            print("""
+            pitask open — Open PiTask desktop windows via pitask:// URL scheme
+
+            Usage:
+              pitask open task <task-id> [--tab overview|files|milestones|checkpoints|inbox|todos|lists]
+              pitask open project <project-slug>
+              pitask open code [repo-slug] [--project <project-slug>]
+              pitask open secret <slot-id>
+              pitask open scheduler
             """)
         default:
             printUsage()

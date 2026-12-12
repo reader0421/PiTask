@@ -546,6 +546,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_checkpoint": return "checkmark.seal"
         case "pitask_inbox_send", "pitask_inbox_ack": return "tray.full"
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
+        case "pitask_todo": return "checklist"
         case "pitask_list": return "tablecells"
         case "pitask_job_list", "pitask_job_create", "pitask_job_manage": return "clock.arrow.2.circlepath"
         case "pitask_secret_request", "pitask_secret_exec": return "key.fill"
@@ -561,6 +562,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_inbox_send": return L10n.t("投递收件箱", "Send Inbox")
         case "pitask_inbox_ack": return L10n.t("已读收件箱", "Ack Inbox")
         case "pitask_subtask_spawn": return L10n.t("派发子任务", "Spawn Subtask")
+        case "pitask_todo": return L10n.t("待办事项", "Todo")
         case "pitask_list": return L10n.t("结构化清单", "Structured List")
         case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")
         case "pitask_job_create": return L10n.t("创建定时任务", "Create Job")
@@ -583,6 +585,12 @@ public struct PiTaskToolCapsuleView: View {
         {
             if array.isEmpty {
                 return L10n.t("共 0 条记录", "0 items")
+            }
+            if toolName == "pitask_todo" {
+                let firstTitle = (array.first?["title"] as? String) ?? ""
+                return firstTitle.isEmpty
+                    ? L10n.t("共 \(array.count) 条待办", "\(array.count) todos")
+                    : L10n.t("共 \(array.count) 条待办 · \(firstTitle)", "\(array.count) todos · \(firstTitle)")
             }
             if toolName == "pitask_job_list" {
                 let firstTitle = (array.first?["title"] as? String) ?? (array.first?["id"] as? String) ?? ""

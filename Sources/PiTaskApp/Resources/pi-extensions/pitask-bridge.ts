@@ -75,7 +75,7 @@ function formatBriefPrompt(brief: any): string {
     handoff,
     "## PiTask Operating Rules",
     "1. Keep scratch files, investigation scripts, and temporary outputs inside the current Task Dir (cwd); NEVER pollute bound business repositories with task drafts.",
-    "2. Persist key progress using pitask_milestone, pitask_checkpoint, and pitask_list.",
+    "2. Persist key progress using pitask_milestone, pitask_checkpoint, pitask_todo, and pitask_list.",
     "3. For parallel or deep side-investigations, spawn a real subtask via pitask_subtask_spawn.",
     "4. For recurring or one-shot background checks, create and manage 0-Token shell scheduled jobs via pitask_job_create, pitask_job_list, and pitask_job_manage.",
   ].join("\n");
@@ -224,6 +224,43 @@ export default function piTaskBridge(pi: any) {
         auto_start_approved: shouldStart,
         initial_prompt: params.prompt || params.goal || "",
       });
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_todo",
+    label: "PiTask Todo",
+    description: "List, add, complete, or dismiss todos bound to the current task (or across all tasks when all_tasks=true).",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "add", "done", "dismiss"] },
+        title: { type: "string", description: "Todo title (required when action=add)" },
+        todo_id: { type: "string", description: "Todo ID (required when action=done or dismiss)" },
+        status: { type: "string", enum: ["open", "done", "dismissed"], description: "Optional status filter for action=list" },
+        due: { type: "string", description: "Optional due date/time string for action=add" },
+        note: { type: "string", description: "Optional note for add/done/dismiss" },
+        all_tasks: { type: "boolean", description: "When action=list, list todos across all tasks instead of only the current task" },
+      },
+      required: ["action"],
+    },
+    async execute(_id: string, params: any) {
+      if (params.action === "list") {
+        const args = ["todo", "list"];
+        if (!params.all_tasks) args.push("--task", PITASK_TASK_ID);
+        if (params.status) args.push("--status", params.status);
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "add") {
+        const args = ["todo", "add", "--title", params.title, "--task", PITASK_TASK_ID];
+        if (PITASK_PROJECT_ID) args.push("--project", PITASK_PROJECT_ID);
+        if (params.due) args.push("--due", params.due);
+        if (params.note) args.push("--note", params.note);
+        return textResult(await runPiTask(args));
+      }
+      const args = ["todo", params.action, params.todo_id];
+      if (params.note) args.push("--note", params.note);
+      return textResult(await runPiTask(args));
     },
   });
 
