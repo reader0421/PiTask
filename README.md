@@ -62,9 +62,51 @@
 
 ---
 
+## Quick Start（快速开始）
+
+> **重要前置条件**：PiTask 直接基于本机 [`pi`](https://github.com/badlogic/pi-mono) 运行时（`pi --mode rpc`）并**零配置复用 `~/.pi` 下的认证信息、模型 Provider 与 Skills**。在首次使用 PiTask 发送任务前，请务必先在终端安装 `pi` 并完成登录认证。
+
+### 1. 安装并登录 `pi`（必需）
+
+```bash
+# 1) 安装 pi CLI（Node.js 20+）
+npm install -g @mariozechner/pi-coding-agent
+
+# 2) 确认 pi 已在 PATH 中可用
+pi --version
+
+# 3) 启动 pi 并完成登录认证（或在 ~/.pi 中配置好你的模型 Provider / API Key）
+pi
+# 进入交互界面后执行 /login 按提示完成授权登录，确认可正常对话后输入 /quit 退出
+```
+
+### 2. 构建并安装 PiTask
+
+```bash
+git clone https://github.com/reader0421/PiTask.git
+cd PiTask
+
+# 编译 Release 版本，自动安装 CLI (~/.local/bin/pitask) 并打包 ~/Applications/PiTask.app
+./scripts/build-and-install.sh
+```
+
+### 3. 检查运行环境并启动
+
+```bash
+# 校验工作区目录、SQLite 与 pi 运行时路径
+pitask doctor
+
+# 启动 PiTask 原生 macOS 客户端
+open ~/Applications/PiTask.app
+```
+
+> **提示**：如果你的 `pi` 安装在 `nvm` / `volta` / `fnm` 等自定义路径下导致应用内未自动找到，可在 PiTask **设置（`⌘,`）→ Pi 引擎与策略** 中填写 `which pi` 的绝对路径并点击「检测」。
+
+---
+
 ## Requirements & License
 
 - **OS**: macOS 15.0+ (Sequoia)
-- **Toolchain**: Swift 6.0+
-- **Agent Runtime**: [`pi`](https://github.com/badlogic/pi-mono) (`@mariozechner/pi-coding-agent` / `@earendil-works/pi-coding-agent` supporting `pi --mode rpc`) installed in `PATH`
+- **Toolchain**: Swift 6.0+ / Xcode 16+
+- **Agent Runtime**: [`pi`](https://github.com/badlogic/pi-mono) (`@mariozechner/pi-coding-agent` / `@earendil-works/pi-coding-agent` supporting `pi --mode rpc`) installed in `PATH` **and authenticated (`pi` -> `/login` or configured provider credentials in `~/.pi`)**
 - **License**: [MIT](LICENSE)
