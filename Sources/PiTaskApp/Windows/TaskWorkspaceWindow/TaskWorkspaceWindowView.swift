@@ -210,6 +210,7 @@ struct TaskWorkspaceWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(PiTaskTheme.canvasBackground)
+        .background(MainWindowCloseGuard(appState: appState))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: appState.requestedInspectorFileURL) { _, newURL in
             if newURL != nil, !showInspector {
@@ -245,5 +246,115 @@ struct TaskWorkspaceWindowView: View {
             "\(appState.projects.count) 个项目 · \(appState.allTasks.count) 个任务",
             "\(appState.projects.count) projects · \(appState.allTasks.count) tasks"
         )
+    }
+}
+
+// MARK: - Main Workspace Window Close Guard
+
+private struct MainWindowCloseGuard: NSViewRepresentable {
+    let appState: PiTaskAppState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(appState: appState)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            context.coordinator.attach(to: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.appState = appState
+        DispatchQueue.main.async {
+            context.coordinator.attach(to: nsView.window)
+        }
+    }
+
+    final class Coordinator: NSObject, NSWindowDelegate {
+        nonisolated(unsafe) var appState: PiTaskAppState
+        private weak var attachedWindow: NSWindow?
+        nonisolated(unsafe) private weak var originalDelegate: (any NSWindowDelegate)?
+
+        init(appState: PiTaskAppState) {
+            self.appState = appState
+        }
+
+        @MainActor
+        func attach(to window: NSWindow?) {
+            guard let window else { return }
+            if attachedWindow === window, window.delegate === self { return }
+            if window.delegate !== self {
+                originalDelegate = window.delegate
+            }
+            attachedWindow = window
+            window.delegate = self
+        }
+
+        nonisolated override func responds(to aSelector: Selector!) -> Bool {
+            if aSelector == #selector(NSWindowDelegate.windowShouldClose(_:)) {
+                return true
+            }
+            if super.responds(to: aSelector) {
+                return true
+            }
+            return originalDelegate?.responds(to: aSelector) ?? false
+        }
+
+        nonisolated override func forwardingTarget(for aSelector: Selector!) -> Any? {
+            if aSelector != #selector(NSWindowDelegate.windowShouldClose(_:)),
+               let delegate = originalDelegate,
+               delegate.responds(to: aSelector)
+            {
+                return delegate
+            }
+            return super.forwardingTarget(for: aSelector)
+        }
+
+        @MainActor
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            let active = appState.liveActiveTasks
+            guard !active.isEmpty else {
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = L10n.t(
+                "当前有 \(active.count) 个任务正在运行",
+                "\(active.count) Task(s) Currently Running"
+            )
+
+            let previewLimit = 5
+            var lines = active.prefix(previewLimit).map { item -> String in
+                let tag: String
+                switch item.status {
+                case .waitingInput: tag = L10n.t("待确认", "Waiting")
+                case .relaying: tag = L10n.t("接力中", "Relaying")
+                default: tag = L10n.t("运行中", "Running")
+                }
+                return "• \(item.title)（\(tag)）"
+            }
+            if active.count > previewLimit {
+                lines.append(L10n.t("… 等共 \(active.count) 个任务", "… and \(active.count - previewLimit) more"))
+            }
+            let detail = lines.joined(separator: "\n")
+            let hint = L10n.t(
+                "\n\n关闭主窗口后，后台会话仍会继续运行，但你会暂时看不到实时输出。随时可从顶部菜单栏重新打开主窗口。",
+                "\n\nClosing the main window keeps background sessions running, but hides live output until you reopen PiTask from the menu bar."
+            )
+            alert.informativeText = detail + hint
+
+            alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+            alert.addButton(withTitle: L10n.t("仍要关闭窗口", "Close Window"))
+
+            let response = alert.runModal()
+            if response == .alertSecondButtonReturn {
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+            return false
+        }
     }
 }

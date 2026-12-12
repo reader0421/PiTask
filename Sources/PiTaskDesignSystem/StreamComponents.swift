@@ -28,23 +28,82 @@ public enum PiTaskTimeFormat {
     }
 }
 
-// MARK: - Stream Status Breathing Indicator
+// MARK: - Stream Status Animated Indicator
 
 public struct StreamStatusDot: View {
     public let status: TaskStreamStatus
+
+    @State private var isSpinning = false
+    @State private var isPulsing = false
 
     public init(status: TaskStreamStatus) {
         self.status = status
     }
 
     public var body: some View {
-        Circle()
-            .fill(dotColor)
-            .frame(width: 8, height: 8)
-            .overlay(
+        Group {
+            switch status {
+            case .running, .relaying:
+                ZStack {
+                    Circle()
+                        .stroke(dotColor.opacity(0.22), lineWidth: 2)
+                    Circle()
+                        .trim(from: 0.08, to: 0.82)
+                        .stroke(
+                            AngularGradient(
+                                gradient: Gradient(colors: [
+                                    dotColor.opacity(0.15),
+                                    dotColor.opacity(0.85),
+                                    dotColor,
+                                ]),
+                                center: .center
+                            ),
+                            style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(isSpinning ? 360 : 0))
+                        .animation(
+                            .linear(duration: status == .relaying ? 0.75 : 0.95)
+                                .repeatForever(autoreverses: false),
+                            value: isSpinning
+                        )
+                }
+                .frame(width: 13, height: 13)
+                .onAppear {
+                    isSpinning = true
+                }
+                .onDisappear {
+                    isSpinning = false
+                }
+
+            case .waitingInput:
+                ZStack {
+                    Circle()
+                        .stroke(dotColor.opacity(isPulsing ? 0.0 : 0.7), lineWidth: 1.6)
+                        .frame(width: 12, height: 12)
+                        .scaleEffect(isPulsing ? 1.55 : 0.85)
+                        .animation(
+                            .easeOut(duration: 1.25).repeatForever(autoreverses: false),
+                            value: isPulsing
+                        )
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7.5, height: 7.5)
+                }
+                .frame(width: 13, height: 13)
+                .onAppear {
+                    isPulsing = true
+                }
+                .onDisappear {
+                    isPulsing = false
+                }
+
+            case .error, .idle, .stopped:
                 Circle()
-                    .stroke(dotColor.opacity(0.35), lineWidth: isAnimated ? 3 : 0)
-            )
+                    .fill(dotColor)
+                    .frame(width: 7.5, height: 7.5)
+            }
+        }
+        .accessibilityLabel(statusLabel)
     }
 
     private var dotColor: Color {
@@ -57,10 +116,14 @@ public struct StreamStatusDot: View {
         }
     }
 
-    private var isAnimated: Bool {
+    private var statusLabel: String {
         switch status {
-        case .running, .waitingInput, .relaying: return true
-        default: return false
+        case .running: return L10n.t("运行中", "Running")
+        case .waitingInput: return L10n.t("待确认", "Waiting for input")
+        case .relaying: return L10n.t("结构化接力中", "Relaying")
+        case .error: return L10n.t("异常", "Error")
+        case .idle: return L10n.t("空闲", "Idle")
+        case .stopped: return L10n.t("已停止", "Stopped")
         }
     }
 }

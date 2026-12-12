@@ -140,6 +140,27 @@ public final class PiTaskAppState {
         streamStatusByTask.values.filter { $0 == .waitingInput }.count
     }
 
+    public var liveActiveTasks: [(id: String, title: String, status: TaskStreamStatus)] {
+        let activePairs = streamStatusByTask
+            .filter { $0.value == .running || $0.value == .relaying || $0.value == .waitingInput }
+            .sorted { $0.key < $1.key }
+        guard !activePairs.isEmpty else { return [] }
+
+        var titleMap: [String: String] = [:]
+        func collect(_ nodes: [TaskTreeNode]) {
+            for node in nodes {
+                titleMap[node.task.id] = node.task.title
+                collect(node.children)
+            }
+        }
+        collect(taskTree)
+
+        return activePairs.map { (id, status) in
+            let title = titleMap[id] ?? (try? env.tasks.getTask(id)?.title) ?? id
+            return (id: id, title: title, status: status)
+        }
+    }
+
     public var pendingSecretSlotsForSelectedTask: [EphemeralConfigSlot] {
         guard let taskId = selectedTaskId else { return [] }
         let projectId = activeBrief?.task.projectId

@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
     private var windowObservers: [NSObjectProtocol] = []
+    weak var appState: PiTaskAppState?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Force floating overlay scrollbars globally (no legacy gray track gutter)
@@ -24,6 +25,29 @@ final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         windowObservers.append(token)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let active = appState?.liveActiveTasks, !active.isEmpty else {
+            return .terminateNow
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t(
+            "当前有 \(active.count) 个任务正在运行，确定退出 PiTask 吗？",
+            "\(active.count) Task(s) Running — Quit PiTask?"
+        )
+        let preview = active.prefix(5).map { "• \($0.title)" }.joined(separator: "\n")
+        let extra = active.count > 5 ? L10n.t("\n… 等共 \(active.count) 个任务", "\n… and \(active.count - 5) more") : ""
+        alert.informativeText = preview + extra + L10n.t(
+            "\n\n退出应用将立即终止所有正在执行的 Agent 会话。",
+            "\n\nQuitting will terminate all currently running Agent sessions."
+        )
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
+        alert.addButton(withTitle: L10n.t("仍要退出", "Quit Anyway"))
+
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
 
     private func applyOverlayScrollbarsToAllWindows() {
@@ -61,6 +85,9 @@ struct PiTaskApp: App {
         Window("PiTask", id: "task-workspace") {
             TaskWorkspaceWindowView(appState: appState)
                 .pitaskWindowChrome()
+                .onAppear {
+                    appDelegate.appState = appState
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)
