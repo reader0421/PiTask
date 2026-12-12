@@ -283,14 +283,6 @@ struct StreamAnchorRailView: View {
             }
             .frame(width: 22)
             .padding(.vertical, 6)
-            .background {
-                if visibleDots.count > 1 {
-                    Rectangle()
-                        .fill(PiTaskTheme.subtleBorder.opacity(isRailHovered ? 0.9 : 0.45))
-                        .frame(width: 1)
-                        .padding(.vertical, 10)
-                }
-            }
         }
         .padding(.leading, 6)
         .onHover { hovering in
