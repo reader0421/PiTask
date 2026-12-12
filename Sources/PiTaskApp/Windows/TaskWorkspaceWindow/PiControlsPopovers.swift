@@ -454,11 +454,17 @@ struct PiSessionActionsPopover: View {
 // MARK: - Token & Context Usage Detail Popover
 
 struct PiSessionStatsPopover: View {
+    private enum StatsScope: String, CaseIterable, Hashable {
+        case segment
+        case taskTotal
+    }
+
     @Bindable var appState: PiTaskAppState
     let taskId: String
     let segmentIndex: Int
     let status: TaskStreamStatus
     @Binding var isPresented: Bool
+    @State private var scope: StatsScope = .segment
 
     var body: some View {
         let stats = appState.sessionStatsByTask[taskId]
@@ -583,29 +589,82 @@ struct PiSessionStatsPopover: View {
                         .stroke(recommendRelay ? PiTaskTheme.warnColor.opacity(0.35) : PiTaskTheme.subtleBorder, lineWidth: 1)
                 )
 
-                // Cumulative Segment Token Breakdown
+                // Cumulative Token Breakdown (Current Segment vs Full Task Cumulative)
+                let cumulative = stats.taskTotal
+                let showTaskScope = scope == .taskTotal && cumulative != nil
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.t("本段累计 Token 明细", "Segment Token Breakdown"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-
-                    statRow(L10n.t("输入 (Input)", "Input"), value: Self.formatFull(stats.inputTokens))
-                    statRow(L10n.t("输出 (Output)", "Output"), value: Self.formatFull(stats.outputTokens))
-                    statRow(
-                        L10n.t("缓存命中 (Cache Read)", "Cache Read"),
-                        value: Self.formatFull(stats.cacheReadTokens),
-                        badge: stats.cacheHitRate.map { String(format: "%.0f%%", $0) },
-                        badgeTone: .ok
-                    )
-                    if stats.cacheWriteTokens > 0 {
-                        statRow(L10n.t("缓存写入 (Cache Write)", "Cache Write"), value: Self.formatFull(stats.cacheWriteTokens))
+                    HStack {
+                        Text(showTaskScope
+                             ? L10n.t("自任务开始累计（共 \(cumulative?.segmentCount ?? segmentIndex) 段）", "Task Cumulative (\(cumulative?.segmentCount ?? segmentIndex) Segs)")
+                             : L10n.t("本段累计 Token 明细", "Segment Token Breakdown"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if cumulative != nil {
+                            PiTaskSegmentedBar(
+                                selection: $scope,
+                                items: [
+                                    PiTaskSegmentedItem(StatsScope.segment, title: L10n.t("本段", "Seg")),
+                                    PiTaskSegmentedItem(StatsScope.taskTotal, title: L10n.t("全任务", "All")),
+                                ],
+                                compact: true
+                            )
+                        }
                     }
 
-                    Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 2)
+                    if let cum = cumulative, showTaskScope {
+                        statRow(L10n.t("累计对话 / 工具 / 压缩", "Turns / Tools / Compactions"), value: "\(cum.userMessages) / \(cum.toolCalls) / \(cum.compactionCount)")
+                        statRow(L10n.t("输入 (Input)", "Input"), value: Self.formatFull(cum.inputTokens))
+                        statRow(L10n.t("输出 (Output)", "Output"), value: Self.formatFull(cum.outputTokens))
+                        statRow(
+                            L10n.t("缓存命中 (Cache Read)", "Cache Read"),
+                            value: Self.formatFull(cum.cacheReadTokens),
+                            badge: cum.cacheHitRate.map { String(format: "%.0f%%", $0) },
+                            badgeTone: .ok
+                        )
+                        if cum.cacheWriteTokens > 0 {
+                            statRow(L10n.t("缓存写入 (Cache Write)", "Cache Write"), value: Self.formatFull(cum.cacheWriteTokens))
+                        }
 
-                    statRow(L10n.t("本段总计 (Total)", "Total"), value: Self.formatFull(stats.totalTokens), bold: true)
-                    if stats.cost > 0 {
-                        statRow(L10n.t("预估费用 (Cost)", "Estimated Cost"), value: String(format: "$%.4f", stats.cost), bold: true, valueColor: PiTaskTheme.okColor)
+                        Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 2)
+
+                        statRow(L10n.t("任务总计 (Total)", "Task Total"), value: Self.formatFull(cum.totalTokens), bold: true)
+                        if cum.cost > 0 {
+                            statRow(L10n.t("累计预估费用", "Cumulative Cost"), value: String(format: "$%.4f", cum.cost), bold: true, valueColor: PiTaskTheme.okColor)
+                        }
+                    } else {
+                        statRow(L10n.t("输入 (Input)", "Input"), value: Self.formatFull(stats.inputTokens))
+                        statRow(L10n.t("输出 (Output)", "Output"), value: Self.formatFull(stats.outputTokens))
+                        statRow(
+                            L10n.t("缓存命中 (Cache Read)", "Cache Read"),
+                            value: Self.formatFull(stats.cacheReadTokens),
+                            badge: stats.cacheHitRate.map { String(format: "%.0f%%", $0) },
+                            badgeTone: .ok
+                        )
+                        if stats.cacheWriteTokens > 0 {
+                            statRow(L10n.t("缓存写入 (Cache Write)", "Cache Write"), value: Self.formatFull(stats.cacheWriteTokens))
+                        }
+
+                        Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 2)
+
+                        statRow(L10n.t("本段总计 (Total)", "Total"), value: Self.formatFull(stats.totalTokens), bold: true)
+                        if stats.cost > 0 {
+                            statRow(L10n.t("预估费用 (Cost)", "Estimated Cost"), value: String(format: "$%.4f", stats.cost), bold: true, valueColor: PiTaskTheme.okColor)
+                        }
+                        if let cum = cumulative, cum.segmentCount > 1 {
+                            HStack(spacing: 4) {
+                                Text(L10n.t("任务累计（共 \(cum.segmentCount) 段）", "Task Total (\(cum.segmentCount) segs)"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                                Spacer()
+                                Text(cum.cost > 0
+                                     ? "\(Self.formatCompact(cum.totalTokens)) · \(String(format: "$%.2f", cum.cost))"
+                                     : Self.formatCompact(cum.totalTokens))
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 2)
+                        }
                     }
                 }
             }

@@ -470,6 +470,7 @@ public final class PiTaskAppState {
                 let metrics = runtime.segmentStore.activeSegmentRelayMetrics(taskId: taskId)
                 stats.compactionCountSinceRelay = metrics.compactionCount
                 stats.segmentStartedAt = metrics.startedAt
+                stats.taskTotal = runtime.segmentStore.computeTaskCumulativeStats(taskId: taskId)
                 self.sessionStatsByTask[taskId] = stats
                 if stats.contextWindow > 0 {
                     self.currentContextWindow = stats.contextWindow

@@ -141,6 +141,58 @@ public final class StreamSegmentStore: Sendable {
         return (compactions, seg.createdAt)
     }
 
+    /// Aggregates cumulative Token, Cost, Turn, Tool, and Compaction metrics across ALL segments (1..N) since task start.
+    public func computeTaskCumulativeStats(taskId: String) -> TaskCumulativeUsageStats {
+        guard let segments = try? listSegments(taskId: taskId), !segments.isEmpty else {
+            return TaskCumulativeUsageStats()
+        }
+        var total = TaskCumulativeUsageStats(segmentCount: segments.count)
+        for seg in segments {
+            let fileURL = absoluteURL(for: seg)
+            guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { continue }
+            for frame in ByteLineSplitter.splitAll(data) {
+                guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame),
+                      case let .string(type) = obj["type"]
+                else { continue }
+                if type == "compaction" || type == "auto_compaction" {
+                    total.compactionCount += 1
+                    continue
+                }
+                guard type == "message",
+                      case let .object(msg) = obj["message"],
+                      case let .string(role) = msg["role"]
+                else { continue }
+                if role == "user" {
+                    total.userMessages += 1
+                } else if role == "toolResult" {
+                    total.toolCalls += 1
+                } else if role == "assistant", case let .object(usage) = msg["usage"] {
+                    let inp = intVal(usage["input"])
+                    let out = intVal(usage["output"])
+                    let cr = intVal(usage["cacheRead"])
+                    let cw = intVal(usage["cacheWrite"])
+                    let tot = intVal(usage["totalTokens"])
+                    total.inputTokens += inp
+                    total.outputTokens += out
+                    total.cacheReadTokens += cr
+                    total.cacheWriteTokens += cw
+                    total.totalTokens += tot > 0 ? tot : (inp + out + cr + cw)
+                    if case let .object(costObj) = usage["cost"], case let .number(c) = costObj["total"] {
+                        total.cost += c
+                    } else if case let .number(c) = usage["cost"] {
+                        total.cost += c
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    private func intVal(_ value: JSONValue?) -> Int {
+        if case let .number(n) = value { return Int(n) }
+        return 0
+    }
+
     /// Loads and splices all segments (`1..N`) into a single continuous timeline with relay dividers.
     public func loadSplicedTimeline(taskId: String) throws -> [StreamTimelineEntry] {
         let segments = try listSegments(taskId: taskId)
