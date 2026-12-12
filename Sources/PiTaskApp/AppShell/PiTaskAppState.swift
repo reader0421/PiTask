@@ -78,6 +78,7 @@ public final class PiTaskAppState {
     public var config: PiTaskConfig = PiTaskConfig()
     public var repoScanItems: [RepoScanItem] = []
     public var isScanningRepos = false
+    public var requestedCodeRepositoryID: String?
 
     // Feedback
     public var errorBanner: String?

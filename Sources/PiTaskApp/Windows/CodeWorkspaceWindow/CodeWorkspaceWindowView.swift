@@ -227,10 +227,17 @@ struct CodeWorkspaceWindowView: View {
         } message: { target in
             Text("将把「\(target.repo.name)」从项目「\(target.project.name)」中移除登记（不会删除本地磁盘文件）。")
         }
+        .onAppear {
+            consumeRequestedCodeRepositoryIfNeeded()
+        }
+        .onChange(of: appState.requestedCodeRepositoryID) { _, _ in
+            consumeRequestedCodeRepositoryIfNeeded()
+        }
         .onChange(of: appState.turnEndedCounter) { _, _ in
             Task { await appState.scanAllRepositories() }
         }
         .task {
+            consumeRequestedCodeRepositoryIfNeeded()
             if appState.repoScanItems.isEmpty && !visibleProjects.isEmpty {
                 await appState.scanAllRepositories()
             }
@@ -242,6 +249,18 @@ struct CodeWorkspaceWindowView: View {
             }
         }
         .frame(minWidth: 1120, minHeight: 700)
+    }
+
+    private func consumeRequestedCodeRepositoryIfNeeded() {
+        guard let targetID = appState.requestedCodeRepositoryID else { return }
+        selection = .repository(targetID)
+        if let resolved = appState.findProjectAndRepo(byRepoID: targetID) {
+            expandedProjectIDs.insert(resolved.project.id)
+            if resolved.project.archived {
+                showArchivedProjects = true
+            }
+        }
+        appState.requestedCodeRepositoryID = nil
     }
 
     // MARK: - Left Sidebar: Attention + Collapsible Project -> Repository Tree

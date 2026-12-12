@@ -93,7 +93,7 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 700)
 
-        WindowGroup(L10n.t("代码", "Code"), id: "code-workspace") {
+        Window(L10n.t("代码", "Code"), id: "code-workspace") {
             CodeWorkspaceWindowView()
                 .environment(appState)
                 .pitaskWindowChrome()

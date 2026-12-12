@@ -514,14 +514,15 @@ struct TaskInspectorPaneView: View {
                         }
                         Spacer(minLength: 4)
                         Button {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: repo.path, isDirectory: true))
+                            appState.requestedCodeRepositoryID = repo.id
+                            openWindow(id: "code-workspace")
                         } label: {
                             Image(systemName: "arrow.up.forward.square")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help(L10n.t("在访达中打开", "Reveal in Finder"))
+                        .help(L10n.t("在代码窗口中打开", "Open in Code Window"))
                     }
                 }
             }
