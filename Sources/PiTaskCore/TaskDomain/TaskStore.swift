@@ -153,12 +153,48 @@ public final class TaskStore: Sendable {
         guard targetIdx >= 0 && targetIdx < siblings.count else { return }
         var reordered = siblings
         reordered.swapAt(idx, targetIdx)
-        for (order, item) in reordered.enumerated() {
-            try db.execute(
-                "UPDATE tasks SET sort_order = ? WHERE id = ?;",
-                bindings: [.integer(Int64(order)), .text(item.id)]
-            )
+        try db.inTransaction {
+            for (order, item) in reordered.enumerated() {
+                try db.execute(
+                    "UPDATE tasks SET sort_order = ? WHERE id = ?;",
+                    bindings: [.integer(Int64(order)), .text(item.id)]
+                )
+            }
         }
+        try snapshots.exportTasks(from: db)
+    }
+
+    /// Reorders `taskId` among its same-parent siblings, placing it before or after `targetTaskId`.
+    public func reorderTask(taskId: String, relativeTo targetTaskId: String, insertAfter: Bool) throws {
+        guard taskId != targetTaskId else { return }
+        let source = try requireTask(taskId)
+        let target = try requireTask(targetTaskId)
+        let sourceParent = source.parentId?.isEmpty == true ? nil : source.parentId
+        let targetParent = target.parentId?.isEmpty == true ? nil : target.parentId
+        guard sourceParent == targetParent else { return }
+
+        var siblings: [TaskRecord]
+        if let parentId = sourceParent {
+            siblings = try listTasks().filter { $0.parentId == parentId }
+        } else {
+            siblings = try listTasks().filter { $0.parentId == nil || $0.parentId?.isEmpty == true }
+        }
+
+        guard let fromIdx = siblings.firstIndex(where: { $0.id == taskId }) else { return }
+        let moved = siblings.remove(at: fromIdx)
+        guard let targetIdx = siblings.firstIndex(where: { $0.id == targetTaskId }) else { return }
+        let insertionIdx = insertAfter ? (targetIdx + 1) : targetIdx
+        siblings.insert(moved, at: min(max(0, insertionIdx), siblings.count))
+
+        try db.inTransaction {
+            for (order, item) in siblings.enumerated() {
+                try db.execute(
+                    "UPDATE tasks SET sort_order = ? WHERE id = ?;",
+                    bindings: [.integer(Int64(order)), .text(item.id)]
+                )
+            }
+        }
+        try snapshots.exportTasks(from: db)
     }
 
     @discardableResult

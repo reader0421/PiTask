@@ -337,6 +337,15 @@ public final class PiTaskAppState {
         }
     }
 
+    public func reorderTask(taskId: String, relativeTo targetTaskId: String, insertAfter: Bool) {
+        do {
+            try env.tasks.reorderTask(taskId: taskId, relativeTo: targetTaskId, insertAfter: insertAfter)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
     public func updateTaskWakePolicy(taskId: String, policy: WakePolicy) {
         do {
             _ = try env.tasks.updateTask(taskId, wakePolicy: policy)

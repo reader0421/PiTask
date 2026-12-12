@@ -2,6 +2,7 @@ import AppKit
 import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum TaskTreeDisplayMode: String, CaseIterable, Identifiable {
     case compact
@@ -10,6 +11,11 @@ enum TaskTreeDisplayMode: String, CaseIterable, Identifiable {
     static let storageKey = "pitask.sidebar.displayMode"
 
     var id: String { rawValue }
+}
+
+private struct TaskDropTarget: Equatable {
+    let taskId: String
+    let insertAfter: Bool
 }
 
 struct TaskTreeSidebarView: View {
@@ -21,6 +27,9 @@ struct TaskTreeSidebarView: View {
     @State private var expandedTaskIDs: Set<String> = []
     @State private var showNewTaskSheet = false
     @State private var newTaskParentId: String?
+    @State private var draggingTaskId: String?
+    @State private var draggingParentId: String?
+    @State private var dropTarget: TaskDropTarget?
 
     private var displayMode: TaskTreeDisplayMode {
         TaskTreeDisplayMode(rawValue: displayModeRaw) ?? .compact
@@ -178,6 +187,9 @@ struct TaskTreeSidebarView: View {
                                 displayMode: displayMode,
                                 appState: appState,
                                 expandedTaskIDs: $expandedTaskIDs,
+                                draggingTaskId: $draggingTaskId,
+                                draggingParentId: $draggingParentId,
+                                dropTarget: $dropTarget,
                                 onSelectTask: { taskId in
                                     appState.selectedTaskId = taskId
                                 },
@@ -308,11 +320,20 @@ private struct WorkbenchStyleTaskTreeRow: View {
     @Bindable var appState: PiTaskAppState
     @Environment(\.openWindow) private var openWindow
     @Binding var expandedTaskIDs: Set<String>
+    @Binding var draggingTaskId: String?
+    @Binding var draggingParentId: String?
+    @Binding var dropTarget: TaskDropTarget?
     let onSelectTask: (String) -> Void
     let onCreateSubtask: (String) -> Void
 
     @State private var isHovered = false
     @State private var isChevronHovered = false
+    @State private var rowHeight: CGFloat = 34
+
+    private var normalizedParentId: String? {
+        guard let pid = node.task.parentId, !pid.isEmpty else { return nil }
+        return pid
+    }
 
     private var isSelected: Bool { appState.selectedTaskId == node.task.id }
     private var isExpanded: Bool { expandedTaskIDs.contains(node.task.id) }
@@ -529,6 +550,46 @@ private struct WorkbenchStyleTaskTreeRow: View {
                         .padding(.vertical, 6)
                 }
             }
+            .overlay(alignment: .top) {
+                if dropTarget == TaskDropTarget(taskId: node.task.id, insertAfter: false) {
+                    dropIndicatorLine
+                        .offset(y: -1)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if dropTarget == TaskDropTarget(taskId: node.task.id, insertAfter: true) {
+                    dropIndicatorLine
+                        .offset(y: 1)
+                }
+            }
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { rowHeight = proxy.size.height }
+                        .onChange(of: proxy.size.height) { _, newHeight in rowHeight = newHeight }
+                }
+            )
+            .opacity(draggingTaskId == node.task.id ? 0.45 : 1.0)
+            .onDrag {
+                draggingTaskId = node.task.id
+                draggingParentId = normalizedParentId
+                return NSItemProvider(object: node.task.id as NSString)
+            }
+            .onDrop(
+                of: [.plainText],
+                delegate: TaskRowDropDelegate(
+                    targetTaskId: node.task.id,
+                    targetParentId: normalizedParentId,
+                    rowHeight: rowHeight,
+                    draggingTaskId: $draggingTaskId,
+                    draggingParentId: $draggingParentId,
+                    dropTarget: $dropTarget
+                ) { sourceId, targetId, insertAfter in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        appState.reorderTask(taskId: sourceId, relativeTo: targetId, insertAfter: insertAfter)
+                    }
+                }
+            )
             .onHover { isHovered = $0 }
             .contextMenu {
                 Button(L10n.t("在独立窗口打开详情", "Open Detail in New Window")) {
@@ -577,12 +638,29 @@ private struct WorkbenchStyleTaskTreeRow: View {
                         displayMode: displayMode,
                         appState: appState,
                         expandedTaskIDs: $expandedTaskIDs,
+                        draggingTaskId: $draggingTaskId,
+                        draggingParentId: $draggingParentId,
+                        dropTarget: $dropTarget,
                         onSelectTask: onSelectTask,
                         onCreateSubtask: onCreateSubtask
                     )
                 }
             }
         }
+    }
+
+    private var dropIndicatorLine: some View {
+        HStack(spacing: 0) {
+            Circle()
+                .fill(PiTaskTheme.accent)
+                .frame(width: 5, height: 5)
+            Rectangle()
+                .fill(PiTaskTheme.accent)
+                .frame(height: 2)
+        }
+        .padding(.leading, CGFloat(depth) * 14 + 6)
+        .padding(.trailing, 6)
+        .allowsHitTesting(false)
     }
 
     private var leadingDotColor: Color {
@@ -732,5 +810,68 @@ private struct CreateTaskSheetView: View {
                 parentId = defaultParentId
             }
         }
+    }
+}
+
+// MARK: - Task Tree Drag-and-Drop Reorder Delegate
+
+private struct TaskRowDropDelegate: DropDelegate {
+    let targetTaskId: String
+    let targetParentId: String?
+    let rowHeight: CGFloat
+    @Binding var draggingTaskId: String?
+    @Binding var draggingParentId: String?
+    @Binding var dropTarget: TaskDropTarget?
+    let onReorder: (_ sourceId: String, _ targetId: String, _ insertAfter: Bool) -> Void
+
+    private var canAcceptDrop: Bool {
+        guard let sourceId = draggingTaskId, sourceId != targetTaskId else { return false }
+        return draggingParentId == targetParentId
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        canAcceptDrop
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard canAcceptDrop else { return }
+        let insertAfter = info.location.y >= max(12, rowHeight) * 0.5
+        let next = TaskDropTarget(taskId: targetTaskId, insertAfter: insertAfter)
+        if dropTarget != next {
+            dropTarget = next
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard canAcceptDrop else {
+            return DropProposal(operation: .forbidden)
+        }
+        let insertAfter = info.location.y >= max(12, rowHeight) * 0.5
+        let next = TaskDropTarget(taskId: targetTaskId, insertAfter: insertAfter)
+        if dropTarget != next {
+            dropTarget = next
+        }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropTarget?.taskId == targetTaskId {
+            dropTarget = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard let sourceId = draggingTaskId, canAcceptDrop else {
+            draggingTaskId = nil
+            draggingParentId = nil
+            dropTarget = nil
+            return false
+        }
+        let insertAfter = info.location.y >= max(12, rowHeight) * 0.5
+        draggingTaskId = nil
+        draggingParentId = nil
+        dropTarget = nil
+        onReorder(sourceId, targetTaskId, insertAfter)
+        return true
     }
 }

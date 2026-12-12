@@ -420,4 +420,24 @@ struct PiTaskM0Tests {
         #expect(try env.logs.list(taskId: task.id).count == 1)
         #expect(stream.taskId == task.id)
     }
+
+    @Test("Task sibling drag-and-drop reorder persists sort_order")
+    func taskSiblingReorder() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let t1 = try env.tasks.createTask(id: "T-ORD-1", title: "First")
+        let t2 = try env.tasks.createTask(id: "T-ORD-2", title: "Second")
+        let t3 = try env.tasks.createTask(id: "T-ORD-3", title: "Third")
+
+        // Move Third before First -> [Third, First, Second]
+        try env.tasks.reorderTask(taskId: t3.id, relativeTo: t1.id, insertAfter: false)
+        var ordered = try env.tasks.listTasks().map(\.id)
+        #expect(ordered == [t3.id, t1.id, t2.id])
+
+        // Move Third after Second -> [First, Second, Third]
+        try env.tasks.reorderTask(taskId: t3.id, relativeTo: t2.id, insertAfter: true)
+        ordered = try env.tasks.listTasks().map(\.id)
+        #expect(ordered == [t1.id, t2.id, t3.id])
+    }
 }
