@@ -9,6 +9,20 @@ struct SchedulerWindowView: View {
     @State private var runs: [JobRunRecord] = []
     @State private var showCreateSheet = false
     @State private var runningJobId: String?
+    @State private var statusFilter: JobStatus? = nil
+    @State private var searchText: String = ""
+
+    private var filteredJobs: [JobRecord] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return jobs.filter { job in
+            if let statusFilter, job.status != statusFilter { return false }
+            guard !q.isEmpty else { return true }
+            return job.title.lowercased().contains(q)
+                || job.id.lowercased().contains(q)
+                || job.shellCommand.lowercased().contains(q)
+                || (job.taskId?.lowercased().contains(q) ?? false)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,49 +44,87 @@ struct SchedulerWindowView: View {
                 }
             }
 
-            PiTaskSplitLayout(sidebarWidth: 270, minSidebarWidth: 220, maxSidebarWidth: 360) {
-                if jobs.isEmpty {
-                    PiTaskEmptyState(
-                        icon: "clock.arrow.2.circlepath",
-                        title: L10n.t("暂无定时任务", "No Scheduled Jobs"),
-                        subtitle: L10n.t("0-Token 确定性 Shell 定时任务按周期运行，异常或结果自动投递至目标任务收件箱。", "0-Token deterministic shell jobs run on schedule and deliver alerts to Task Inbox."),
-                        accent: PiTaskModuleAccent.scheduler.color
-                    )
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(jobs) { job in
-                                Button {
-                                    selectedJobId = job.id
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack {
-                                            Text(job.title)
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Spacer()
-                                            PiTaskStatusBadge(job.status.rawValue, tone: job.status == .active ? .ok : .neutral)
-                                        }
-                                        HStack(spacing: 6) {
-                                            Text(job.id).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
-                                            Text("\(job.intervalSeconds)s").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                                            Spacer()
-                                            if !job.lastStatus.isEmpty {
-                                                PiTaskStatusBadge(job.lastStatus, tone: job.lastStatus == "ok" ? .ok : .error)
-                                            }
-                                        }
-                                    }
-                                    .pitaskSidebarRow(isSelected: selectedJobId == job.id, accent: PiTaskModuleAccent.scheduler.color)
+            PiTaskSplitLayout(sidebarWidth: 280, minSidebarWidth: 230, maxSidebarWidth: 380) {
+                VStack(alignment: .leading, spacing: 8) {
+                    PiTaskSearchField(L10n.t("搜索标题 / ID / 命令...", "Search title / ID / command..."), text: $searchText)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 10)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            statusFilterChip(
+                                title: L10n.t("全部", "All"),
+                                count: jobs.count,
+                                color: PiTaskModuleAccent.scheduler.color,
+                                isSelected: statusFilter == nil
+                            ) {
+                                statusFilter = nil
+                            }
+                            ForEach([JobStatus.active, .paused, .done, .cancelled], id: \.self) { st in
+                                let cnt = jobs.filter { $0.status == st }.count
+                                statusFilterChip(
+                                    title: jobStatusLabel(st),
+                                    count: cnt,
+                                    color: jobStatusColor(st),
+                                    isSelected: statusFilter == st
+                                ) {
+                                    statusFilter = (statusFilter == st) ? nil : st
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
-                        .padding(8)
+                        .padding(.horizontal, 10)
+                    }
+
+                    Rectangle()
+                        .fill(PiTaskTheme.subtleBorder)
+                        .frame(height: 1)
+
+                    if filteredJobs.isEmpty {
+                        PiTaskEmptyState(
+                            icon: "clock.arrow.2.circlepath",
+                            title: jobs.isEmpty ? L10n.t("暂无定时任务", "No Scheduled Jobs") : L10n.t("无匹配定时任务", "No Matching Jobs"),
+                            subtitle: jobs.isEmpty
+                                ? L10n.t("0-Token 确定性 Shell 定时任务按周期运行，异常或结果自动投递至目标任务收件箱。", "0-Token deterministic shell jobs run on schedule and deliver alerts to Task Inbox.")
+                                : L10n.t("调整状态筛选或搜索关键字后查看。", "Try adjusting status filter or search query."),
+                            accent: PiTaskModuleAccent.scheduler.color
+                        )
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 3) {
+                                ForEach(filteredJobs) { job in
+                                    Button {
+                                        selectedJobId = job.id
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack {
+                                                Text(job.title)
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                PiTaskStatusBadge(jobStatusLabel(job.status), tone: jobStatusTone(job.status))
+                                            }
+                                            HStack(spacing: 6) {
+                                                Text(job.id).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
+                                                Text("\(job.intervalSeconds)s").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                                Spacer()
+                                                if !job.lastStatus.isEmpty {
+                                                    PiTaskStatusBadge(job.lastStatus, tone: job.lastStatus == "ok" ? .ok : .error)
+                                                }
+                                            }
+                                        }
+                                        .pitaskSidebarRow(isSelected: selectedJobId == job.id, accent: PiTaskModuleAccent.scheduler.color)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 8)
+                        }
                     }
                 }
             } detail: {
-                if let id = selectedJobId, let job = jobs.first(where: { $0.id == id }) {
+                if let id = selectedJobId, let job = filteredJobs.first(where: { $0.id == id }) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             HStack {
@@ -159,6 +211,8 @@ struct SchedulerWindowView: View {
         .background(PiTaskTheme.canvasBackground)
         .onAppear { reloadJobs() }
         .onChange(of: selectedJobId) { _, _ in reloadRuns() }
+        .onChange(of: statusFilter) { _, _ in syncSelectionToFiltered() }
+        .onChange(of: searchText) { _, _ in syncSelectionToFiltered() }
         .sheet(isPresented: $showCreateSheet) {
             CreateJobSheet(appState: appState, isPresented: $showCreateSheet) { createdId in
                 reloadJobs()
@@ -167,11 +221,71 @@ struct SchedulerWindowView: View {
         }
     }
 
+    private func statusFilterChip(title: String, count: Int, color: Color, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 0.5)
+                    .background(
+                        Capsule().fill(isSelected ? color.opacity(0.22) : PiTaskTheme.surfaceElevated)
+                    )
+            }
+            .foregroundStyle(isSelected ? color : .secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? color.opacity(0.14) : PiTaskTheme.inputBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(isSelected ? color.opacity(0.45) : PiTaskTheme.subtleBorder, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func jobStatusLabel(_ status: JobStatus) -> String {
+        switch status {
+        case .active: return L10n.t("运行中", "Active")
+        case .paused: return L10n.t("已暂停", "Paused")
+        case .done: return L10n.t("已完成", "Done")
+        case .cancelled: return L10n.t("已取消", "Cancelled")
+        }
+    }
+
+    private func jobStatusColor(_ status: JobStatus) -> Color {
+        switch status {
+        case .active: return PiTaskTheme.okColor
+        case .paused: return PiTaskTheme.warnColor
+        case .done: return PiTaskTheme.infoColor
+        case .cancelled: return .secondary
+        }
+    }
+
+    private func jobStatusTone(_ status: JobStatus) -> PiTaskBadgeTone {
+        switch status {
+        case .active: return .ok
+        case .paused: return .warn
+        case .done: return .info
+        case .cancelled: return .neutral
+        }
+    }
+
+    private func syncSelectionToFiltered() {
+        if let id = selectedJobId, filteredJobs.contains(where: { $0.id == id }) {
+            return
+        }
+        selectedJobId = filteredJobs.first?.id
+    }
+
     private func reloadJobs() {
         jobs = (try? appState.scheduler.listJobs()) ?? []
-        if selectedJobId == nil {
-            selectedJobId = jobs.first?.id
-        }
+        syncSelectionToFiltered()
         reloadRuns()
     }
 
