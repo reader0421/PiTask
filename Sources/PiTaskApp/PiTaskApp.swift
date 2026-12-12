@@ -1,10 +1,59 @@
+import AppKit
 import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
 
+@MainActor
+final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
+    private var windowObservers: [NSObjectProtocol] = []
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Force floating overlay scrollbars globally (no legacy gray track gutter)
+        UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        applyOverlayScrollbarsToAllWindows()
+        let center = NotificationCenter.default
+        let token = center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            guard let window = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated {
+                self?.applyOverlayScrollbars(in: window.contentView)
+            }
+        }
+        windowObservers.append(token)
+    }
+
+    private func applyOverlayScrollbarsToAllWindows() {
+        for window in NSApp.windows {
+            applyOverlayScrollbars(in: window.contentView)
+        }
+    }
+
+    private func applyOverlayScrollbars(in view: NSView?) {
+        guard let view else { return }
+        if let scrollView = view as? NSScrollView {
+            if scrollView.scrollerStyle != .overlay {
+                scrollView.scrollerStyle = .overlay
+            }
+            if scrollView.drawsBackground {
+                scrollView.drawsBackground = false
+            }
+        }
+        for subview in view.subviews {
+            applyOverlayScrollbars(in: subview)
+        }
+    }
+}
+
 @main
 struct PiTaskApp: App {
+    @NSApplicationDelegateAdaptor(PiTaskAppDelegate.self) private var appDelegate
     @State private var appState = PiTaskAppState()
+
+    init() {
+        UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
+    }
 
     var body: some Scene {
         WindowGroup("PiTask", id: "task-workspace") {

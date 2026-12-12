@@ -45,6 +45,7 @@ struct TaskInspectorPaneView: View {
     @State private var showAddMilestoneSheet = false
     @State private var showStatusPopover = false
     @State private var showProjectPopover = false
+    @State private var copiedTaskID = false
     @State private var newCheckpointSummary = ""
     @State private var newCheckpointLevel: CheckpointLevel = .ok
     @State private var newTodoTitle = ""
@@ -193,65 +194,61 @@ struct TaskInspectorPaneView: View {
             !brief.task.projectId.isEmpty && ($0.id == brief.task.projectId || $0.slug == brief.task.projectId)
         }
         return VStack(alignment: .leading, spacing: 8) {
-            // Row 1: Task ID pill + Quick actions
-            HStack(spacing: 8) {
-                Text(brief.task.id)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(PiTaskModuleAccent.task.color)
+            // Row 1: Click-to-copy Task ID + Status Pill + Project Pill + Quick Actions
+            HStack(spacing: 6) {
+                Button {
+                    appState.copyToClipboard(brief.task.id)
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        copiedTaskID = true
+                    }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            copiedTaskID = false
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if copiedTaskID {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(L10n.t("已复制", "Copied"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                        } else {
+                            Text(brief.task.id)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(copiedTaskID ? PiTaskTheme.okColor : PiTaskModuleAccent.task.color)
                     .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2.5)
+                    .padding(.vertical, 3.5)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(PiTaskModuleAccent.task.color.opacity(0.14))
+                            .fill((copiedTaskID ? PiTaskTheme.okColor : PiTaskModuleAccent.task.color).opacity(0.14))
                     )
-
-                Spacer(minLength: 4)
-
-                if !isStandaloneWindow {
-                    Button {
-                        openWindow(id: "task-detail", value: brief.task.id)
-                    } label: {
-                        Image(systemName: "macwindow.badge.plus")
-                    }
-                    .buttonStyle(PiTaskGhostButtonStyle())
-                    .help(L10n.t("在独立窗口打开任务详情", "Open Task Detail in Separate Window"))
                 }
+                .buttonStyle(.plain)
+                .help(L10n.t("点击复制任务 ID（\(brief.task.id)）", "Click to copy Task ID (\(brief.task.id))"))
 
-                Button {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: brief.taskDir, isDirectory: true))
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .help(L10n.t("在访达中打开任务目录", "Open Task Folder in Finder"))
-            }
-
-            // Row 2: Full task title (wraps cleanly, never truncated)
-            Text(brief.task.title)
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-
-            // Row 3: Custom Status Pill + Parent Badge + Custom Project Pill
-            HStack(spacing: 6) {
                 let statusColor = taskStatusColor(brief.task.status)
                 Button {
                     showStatusPopover.toggle()
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Circle()
                             .fill(statusColor)
                             .frame(width: 6, height: 6)
                         Text(statusLabel(brief.task.status))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(statusColor)
+                            .lineLimit(1)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(statusColor.opacity(0.8))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
                     .background(statusColor.opacity(0.12), in: Capsule())
                     .overlay(Capsule().stroke(statusColor.opacity(showStatusPopover ? 0.55 : 0.28), lineWidth: 1))
                 }
@@ -295,20 +292,9 @@ struct TaskInspectorPaneView: View {
                     .background(PiTaskTheme.cardBackground)
                 }
 
-                if let parent = brief.parent {
-                    Button {
-                        appState.selectedTaskId = parent.id
-                    } label: {
-                        PiTaskStatusBadge(L10n.t("父: \(parent.id)", "Parent: \(parent.id)"), tone: .neutral)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.t("跳转到父任务 \(parent.id)", "Jump to parent \(parent.id)"))
-                }
-
                 let hasProject = !brief.task.projectId.isEmpty
                 let currentProjectName: String = {
-                    guard hasProject else { return L10n.t("关联项目", "Project") }
+                    guard hasProject else { return L10n.t("项目", "Project") }
                     if let proj = linkedProject { return proj.name }
                     return brief.task.projectId
                 }()
@@ -328,8 +314,8 @@ struct TaskInspectorPaneView: View {
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(projColor.opacity(0.75))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
                     .background(hasProject ? projColor.opacity(0.11) : PiTaskTheme.inputBackground, in: Capsule())
                     .overlay(Capsule().stroke(showProjectPopover ? PiTaskTheme.accent.opacity(0.5) : (hasProject ? projColor.opacity(0.28) : PiTaskTheme.subtleBorder), lineWidth: 1))
                 }
@@ -357,7 +343,45 @@ struct TaskInspectorPaneView: View {
                     .background(PiTaskTheme.cardBackground)
                 }
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+
+                if !isStandaloneWindow {
+                    Button {
+                        openWindow(id: "task-detail", value: brief.task.id)
+                    } label: {
+                        Image(systemName: "macwindow.badge.plus")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .help(L10n.t("在独立窗口打开任务详情", "Open Task Detail in Separate Window"))
+                }
+
+                Button {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: brief.taskDir, isDirectory: true))
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("在访达中打开任务目录", "Open Task Folder in Finder"))
+            }
+
+            // Row 2: Full task title (wraps cleanly, never truncated) + optional parent jump badge
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(brief.task.title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+
+                if let parent = brief.parent {
+                    Button {
+                        appState.selectedTaskId = parent.id
+                    } label: {
+                        PiTaskStatusBadge(L10n.t("父: \(parent.id)", "Parent: \(parent.id)"), tone: .neutral)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("跳转到父任务 \(parent.id)", "Jump to parent \(parent.id)"))
+                }
             }
         }
     }
