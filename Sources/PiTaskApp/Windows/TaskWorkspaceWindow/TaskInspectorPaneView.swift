@@ -454,11 +454,9 @@ struct TaskInspectorPaneView: View {
         let activeMilestone = brief.milestones.first(where: { $0.status == .active })?.title
         let fileCount = fileTreeNodes.reduce(0) { $0 + $1.fileCount }
 
-        // Summary tiles grid (3-column in standalone window, 2-column in right sidebar)
-        let tileColumns = isStandaloneWindow
-            ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-            : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-        LazyVGrid(columns: tileColumns, spacing: 8) {
+        // Adaptive compact summary tiles grid (2-col on narrow sidebar, 3-col when wide / standalone)
+        let tileColumns = [GridItem(.adaptive(minimum: 150), spacing: 6)]
+        LazyVGrid(columns: tileColumns, spacing: 6) {
             overviewSummaryTile(
                 title: L10n.t("里程碑", "Milestones"),
                 value: "\(doneMilestones)/\(brief.milestones.count)",
@@ -608,8 +606,8 @@ struct TaskInspectorPaneView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Image(systemName: icon)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(accent)
@@ -617,20 +615,20 @@ struct TaskInspectorPaneView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Spacer(minLength: 2)
+                    Spacer(minLength: 4)
+                    Text(value)
+                        .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                 }
-                Text(value)
-                    .font(.system(size: 15, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .pitaskCard(padding: 10)
+            .pitaskCard(padding: 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

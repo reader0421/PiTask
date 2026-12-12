@@ -20,6 +20,7 @@ struct TaskStreamCenterView: View {
     @State private var showSessionActionsPopover = false
     @State private var showUsagePopover = false
     @State private var highlightedEntryId: String?
+    @State private var streamPaneWidth: CGFloat = 820
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -31,6 +32,8 @@ struct TaskStreamCenterView: View {
             let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
             let uiRequests = appState.pendingUIRequestsByTask[taskId] ?? []
             let pendingSecrets = appState.pendingSecretSlotsForSelectedTask
+            let anchors = StreamAnchorItem.extract(from: timeline)
+            let hasAnchorRail = anchors.count >= 2
 
             VStack(spacing: 0) {
                 streamControlBar(taskId: taskId, brief: brief, status: status)
@@ -117,7 +120,8 @@ struct TaskStreamCenterView: View {
                             Color.clear.frame(height: 12).id("stream-bottom")
                         }
                         .frame(maxWidth: readingColumnMaxWidth, alignment: .leading)
-                        .padding(.horizontal, 28)
+                        .padding(.leading, hasAnchorRail ? 48 : 28)
+                        .padding(.trailing, 28)
                         .padding(.vertical, 20)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
@@ -140,8 +144,7 @@ struct TaskStreamCenterView: View {
                         proxy.scrollTo("stream-bottom", anchor: .bottom)
                     }
                     .overlay(alignment: .leading) {
-                        let anchors = StreamAnchorItem.extract(from: timeline)
-                        if anchors.count >= 2 {
+                        if hasAnchorRail {
                             StreamAnchorRailView(anchors: anchors) { targetId in
                                 withAnimation(.easeInOut(duration: 0.25)) {
                                     proxy.scrollTo(targetId, anchor: .top)
@@ -159,8 +162,9 @@ struct TaskStreamCenterView: View {
                     }
                 }
 
-                floatingComposer(taskId: taskId, status: status)
+                floatingComposer(taskId: taskId, status: status, hasAnchorRail: hasAnchorRail)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { streamPaneWidth = $0 }
             .onAppear {
                 appState.loadPiCapabilities(for: taskId)
             }
@@ -211,6 +215,8 @@ struct TaskStreamCenterView: View {
                     return Double(ctxTokens) / Double(ctxWindow) * 100.0
                 }()
                 let ctxColor: Color = pct >= 85 ? PiTaskTheme.errorColor : ((pct >= 60 || (stats?.recommendsStructuredRelay ?? false)) ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                let isWide = streamPaneWidth >= 780
+                let isMedium = streamPaneWidth >= 600
                 Button {
                     showUsagePopover.toggle()
                 } label: {
@@ -219,8 +225,13 @@ struct TaskStreamCenterView: View {
                             .fill(ctxColor)
                             .frame(width: 6, height: 6)
                         if ctxWindow > 0 {
-                            Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) / \(PiSessionStatsPopover.formatCompact(ctxWindow))")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            if isWide {
+                                Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) / \(PiSessionStatsPopover.formatCompact(ctxWindow))")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            } else if isMedium {
+                                Text(PiSessionStatsPopover.formatCompact(ctxTokens))
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            }
                             Text(String(format: "%.1f%%", min(100, pct)))
                                 .font(.system(size: 10.5, weight: .bold).monospacedDigit())
                                 .foregroundStyle(ctxColor)
@@ -228,22 +239,24 @@ struct TaskStreamCenterView: View {
                             Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) tok")
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                         }
-                        if let stats, stats.userMessages > 0 {
+                        if isMedium, let stats, stats.userMessages > 0 {
                             Text(L10n.t("· \(stats.userMessages)轮", "· \(stats.userMessages)t"))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
-                        if let stats, stats.compactionCountSinceRelay > 0 {
+                        if isMedium, let stats, stats.compactionCountSinceRelay > 0 {
                             Text(L10n.t("· 压缩\(stats.compactionCountSinceRelay)", "· C\(stats.compactionCountSinceRelay)"))
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(stats.compactionCountSinceRelay >= 2 ? PiTaskTheme.warnColor : .secondary)
+                                .foregroundStyle(stats.compactionCountSinceRelay >= 5 ? PiTaskTheme.warnColor : .secondary)
                         }
-                        if let cost = stats?.cost, cost >= 0.001 {
+                        if isWide, let cost = stats?.cost, cost >= 0.001 {
                             Text(String(format: "· $%.2f", cost))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4.5)
@@ -267,10 +280,11 @@ struct TaskStreamCenterView: View {
                 PiTaskStatusBadge(L10n.t("压缩中…", "Compacting…"), tone: .warn, showDot: true)
             }
 
+            let compactHeaderActions = streamPaneWidth < 660
             Button {
                 appState.compactSession(for: taskId)
             } label: {
-                Label(L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
+                Label(compactHeaderActions ? L10n.t("压缩", "Compact") : L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
             }
             .buttonStyle(PiTaskGhostButtonStyle())
             .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
@@ -279,7 +293,7 @@ struct TaskStreamCenterView: View {
             Button {
                 appState.triggerStructuredRelay(taskId: taskId)
             } label: {
-                Label(L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
+                Label(compactHeaderActions ? L10n.t("接力", "Relay") : L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
             }
             .buttonStyle(PiTaskGhostButtonStyle())
             .disabled(status != .idle && status != .stopped)
@@ -339,7 +353,7 @@ struct TaskStreamCenterView: View {
     // MARK: - Big Three Floating Pill Composer
 
     @ViewBuilder
-    private func floatingComposer(taskId: String, status: TaskStreamStatus) -> some View {
+    private func floatingComposer(taskId: String, status: TaskStreamStatus, hasAnchorRail: Bool) -> some View {
         let isEmpty = composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachedPaths.isEmpty
 
         VStack(spacing: 0) {
@@ -397,11 +411,12 @@ struct TaskStreamCenterView: View {
                         pickAttachment(taskId: taskId)
                     } label: {
                         Image(systemName: "paperclip")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
+                            .frame(width: 26, height: 26)
                             .background(PiTaskTheme.surfaceElevated.opacity(0.5))
                             .clipShape(Circle())
+                            .overlay(Circle().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .help(L10n.t("添加附件到任务 artifacts/ 目录", "Attach file to task artifacts/"))
@@ -423,7 +438,7 @@ struct TaskStreamCenterView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
+                        .frame(height: 26)
                         .background(showModelPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.65))
                         .clipShape(Capsule())
                         .overlay(
@@ -452,7 +467,7 @@ struct TaskStreamCenterView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
+                        .frame(height: 26)
                         .background(showThinkingPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.65))
                         .clipShape(Capsule())
                         .overlay(
@@ -478,7 +493,7 @@ struct TaskStreamCenterView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .frame(height: 26)
                         .background(showCommandsPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.5))
                         .clipShape(Capsule())
                         .overlay(
@@ -502,9 +517,9 @@ struct TaskStreamCenterView: View {
                         showSessionActionsPopover.toggle()
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
+                            .frame(width: 26, height: 26)
                             .background(showSessionActionsPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.5))
                             .clipShape(Circle())
                             .overlay(
@@ -603,7 +618,8 @@ struct TaskStreamCenterView: View {
                 handleComposerDrop(providers: providers, taskId: taskId)
             }
             .frame(maxWidth: readingColumnMaxWidth)
-            .padding(.horizontal, 24)
+            .padding(.leading, hasAnchorRail ? 44 : 24)
+            .padding(.trailing, 24)
             .padding(.top, 6)
             .padding(.bottom, 14)
         }

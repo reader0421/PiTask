@@ -548,12 +548,12 @@ struct PiSessionStatsPopover: View {
                         miniStatPill(
                             L10n.t("对话轮次", "Turns"),
                             "\(stats.userMessages)",
-                            highlight: stats.userMessages >= 20 ? PiTaskTheme.warnColor : nil
+                            highlight: nil
                         )
                         miniStatPill(
                             L10n.t("已压缩次数", "Compactions"),
                             "\(stats.compactionCountSinceRelay)",
-                            highlight: stats.compactionCountSinceRelay >= 2 ? PiTaskTheme.warnColor : nil
+                            highlight: stats.compactionCountSinceRelay >= 5 ? PiTaskTheme.warnColor : nil
                         )
                         miniStatPill(
                             L10n.t("工具调用", "Tool Calls"),

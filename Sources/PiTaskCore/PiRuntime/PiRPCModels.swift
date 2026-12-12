@@ -312,9 +312,9 @@ public struct PiSessionStats: Sendable, Equatable {
         self.segmentStartedAt = segmentStartedAt
     }
 
-    /// True when the active segment has accumulated enough compactions, turns, or context pressure to warrant a Structured Relay.
+    /// True when the active segment has been compacted 5+ times since the last Structured Relay.
     public var recommendsStructuredRelay: Bool {
-        compactionCountSinceRelay >= 2 || contextPercent >= 75.0 || userMessages >= 20
+        compactionCountSinceRelay >= 5
     }
 
     public var cacheHitRate: Double? {

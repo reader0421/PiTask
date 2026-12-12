@@ -295,20 +295,20 @@ public struct PiTaskSegmentedBar<Value: Hashable>: View {
     }
 
     public var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: compact ? 1 : 2) {
             ForEach(items) { item in
                 let isSelected = selection == item.id
                 Button {
                     selection = item.id
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: compact ? 3 : 5) {
                         Text(item.title)
                             .font(.system(size: compact ? 11 : 12, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
                         if let badge = item.badge, !badge.isEmpty {
                             Text(badge)
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .padding(.horizontal, 5)
+                                .font(.system(size: compact ? 9.5 : 10, weight: .semibold).monospacedDigit())
+                                .padding(.horizontal, compact ? 4 : 5)
                                 .padding(.vertical, 1)
                                 .background(
                                     Capsule()
@@ -317,7 +317,7 @@ public struct PiTaskSegmentedBar<Value: Hashable>: View {
                         }
                     }
                     .foregroundStyle(isSelected ? .primary : .secondary)
-                    .padding(.horizontal, compact ? 9 : 11)
+                    .padding(.horizontal, compact ? 6.5 : 11)
                     .padding(.vertical, compact ? 4 : 5)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
