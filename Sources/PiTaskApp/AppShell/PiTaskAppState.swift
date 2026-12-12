@@ -60,6 +60,14 @@ public final class PiTaskAppState {
     public var pendingUIRequestsByTask: [String: [ExtensionUIRequest]] = [:]
     public var selectedThinkingLevel: ThinkingLevel = .medium
     public var currentModelLabel: String = "pi default"
+    public var currentProvider: String = ""
+    public var currentModelId: String = ""
+    public var currentContextWindow: Int = 0
+    public var availableModels: [PiModelInfo] = []
+    public var availableCommands: [PiCommandInfo] = []
+    public var isLoadingPiCapabilities = false
+    public var isCompactingByTask: [String: Bool] = [:]
+    public var autoCompactionEnabledByTask: [String: Bool] = [:]
 
     // Secrets
     public var allSecretSlots: [EphemeralConfigSlot] = []
@@ -422,15 +430,113 @@ public final class PiTaskAppState {
 
     public func refreshLiveModelLabel(for taskId: String) async {
         guard let sess = await runtime.existingSession(for: taskId) else { return }
-        if let state = try? await sess.getState(),
-           case let .object(data) = state.data,
-           case let .object(model) = data["model"]
-        {
-            if case let .string(name) = model["name"], !name.isEmpty {
-                currentModelLabel = name
-            } else if case let .string(id) = model["id"], !id.isEmpty {
-                currentModelLabel = id
+        if let snap = try? await sess.getStateSnapshot() {
+            applySessionSnapshot(snap, for: taskId)
+        }
+    }
+
+    private func applySessionSnapshot(_ snap: PiSessionStateSnapshot, for taskId: String) {
+        if !snap.provider.isEmpty { currentProvider = snap.provider }
+        if !snap.modelId.isEmpty { currentModelId = snap.modelId }
+        if !snap.modelName.isEmpty {
+            currentModelLabel = snap.modelName
+        } else if !snap.modelId.isEmpty {
+            currentModelLabel = snap.modelId
+        }
+        if snap.contextWindow > 0 { currentContextWindow = snap.contextWindow }
+        selectedThinkingLevel = snap.thinkingLevel
+        autoCompactionEnabledByTask[taskId] = snap.autoCompactionEnabled
+        isCompactingByTask[taskId] = snap.isCompacting
+    }
+
+    public func loadPiCapabilities(for taskId: String, force: Bool = false) {
+        if isLoadingPiCapabilities { return }
+        if !force && !availableModels.isEmpty {
+            Task { await refreshLiveModelLabel(for: taskId) }
+            return
+        }
+        isLoadingPiCapabilities = true
+        Task {
+            defer { self.isLoadingPiCapabilities = false }
+            do {
+                let sess = try await runtime.session(for: taskId)
+                async let stateSnap = sess.getStateSnapshot()
+                async let models = sess.getAvailableModels()
+                async let commands = sess.getCommands()
+
+                let snap = try await stateSnap
+                let fetchedModels = try await models
+                let fetchedCommands = try await commands
+
+                self.applySessionSnapshot(snap, for: taskId)
+                if !fetchedModels.isEmpty {
+                    self.availableModels = fetchedModels
+                }
+                self.availableCommands = fetchedCommands
+            } catch {
+                self.errorBanner = error.localizedDescription
             }
+        }
+    }
+
+    public func selectModel(_ model: PiModelInfo, for taskId: String) {
+        currentProvider = model.provider
+        currentModelId = model.modelId
+        currentModelLabel = model.name
+        currentContextWindow = model.contextWindow
+        Task {
+            do {
+                let sess = try await runtime.session(for: taskId)
+                let res = try await sess.setModel(provider: model.provider, modelId: model.modelId)
+                if !res.success {
+                    self.errorBanner = res.error ?? "切换模型失败"
+                }
+                if let snap = try? await sess.getStateSnapshot() {
+                    self.applySessionSnapshot(snap, for: taskId)
+                }
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func compactSession(for taskId: String) {
+        guard !(isCompactingByTask[taskId] ?? false) else { return }
+        isCompactingByTask[taskId] = true
+        Task {
+            defer { self.isCompactingByTask[taskId] = false }
+            do {
+                let sess = try await runtime.session(for: taskId)
+                let res = try await sess.compact()
+                if !res.success {
+                    self.errorBanner = res.error ?? "压缩上下文失败"
+                }
+                if let snap = try? await sess.getStateSnapshot() {
+                    self.applySessionSnapshot(snap, for: taskId)
+                }
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func toggleAutoCompaction(for taskId: String) {
+        let next = !(autoCompactionEnabledByTask[taskId] ?? true)
+        autoCompactionEnabledByTask[taskId] = next
+        Task {
+            do {
+                let sess = try await runtime.session(for: taskId)
+                _ = try await sess.setAutoCompaction(next)
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func restartSession(for taskId: String) {
+        Task {
+            await runtime.stopSession(taskId: taskId)
+            loadPiCapabilities(for: taskId, force: true)
         }
     }
 
@@ -497,8 +603,14 @@ public final class PiTaskAppState {
     public func setThinkingLevel(_ level: ThinkingLevel, for taskId: String) {
         selectedThinkingLevel = level
         Task {
-            if let sess = await runtime.existingSession(for: taskId) {
-                _ = try? await sess.setThinkingLevel(level)
+            do {
+                let sess = try await runtime.session(for: taskId)
+                let res = try await sess.setThinkingLevel(level)
+                if !res.success {
+                    self.errorBanner = res.error ?? "切换思考强度失败"
+                }
+            } catch {
+                self.errorBanner = error.localizedDescription
             }
         }
     }

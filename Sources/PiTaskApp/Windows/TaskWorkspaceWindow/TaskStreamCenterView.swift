@@ -8,6 +8,10 @@ struct TaskStreamCenterView: View {
     @State private var composerText = ""
     @State private var composerHeight: CGFloat = 38
     @State private var attachedPaths: [String] = []
+    @State private var showModelPopover = false
+    @State private var showThinkingPopover = false
+    @State private var showCommandsPopover = false
+    @State private var showSessionActionsPopover = false
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -103,6 +107,12 @@ struct TaskStreamCenterView: View {
 
                 floatingComposer(taskId: taskId, status: status)
             }
+            .onAppear {
+                appState.loadPiCapabilities(for: taskId)
+            }
+            .onChange(of: taskId) { _, newTaskId in
+                appState.loadPiCapabilities(for: newTaskId)
+            }
         } else {
             PiTaskEmptyState(
                 icon: "sidebar.left",
@@ -138,8 +148,26 @@ struct TaskStreamCenterView: View {
             Spacer()
 
             if let usage = appState.usageByTask[taskId], usage.totalTokens > 0 {
-                PiTaskStatusBadge("\(usage.totalTokens) tok", tone: .info)
+                let cwLabel: String = {
+                    guard appState.currentContextWindow > 0 else { return "\(usage.totalTokens) tok" }
+                    let pct = min(100, Int(Double(usage.totalTokens) / Double(appState.currentContextWindow) * 100.0))
+                    return "\(usage.totalTokens) tok (\(pct)%)"
+                }()
+                PiTaskStatusBadge(cwLabel, tone: .info)
             }
+
+            if appState.isCompactingByTask[taskId] ?? false {
+                PiTaskStatusBadge(L10n.t("压缩中…", "Compacting…"), tone: .warn, showDot: true)
+            }
+
+            Button {
+                appState.compactSession(for: taskId)
+            } label: {
+                Label(L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
+            }
+            .buttonStyle(PiTaskGhostButtonStyle())
+            .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
+            .help(L10n.t("调用 Pi compact 压缩当前上下文窗口", "Run Pi context compaction"))
 
             Button {
                 appState.triggerStructuredRelay(taskId: taskId)
@@ -258,50 +286,116 @@ struct TaskStreamCenterView: View {
                     .buttonStyle(.plain)
                     .help(L10n.t("添加附件到任务 artifacts/ 目录", "Attach file to task artifacts/"))
 
-                    // Live Model indicator
-                    HStack(spacing: 5) {
-                        Image(systemName: "cpu")
-                            .font(.system(size: 10.5))
-                        Text(appState.currentModelLabel)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(PiTaskTheme.surfaceElevated.opacity(0.55))
-                    .clipShape(Capsule())
-
-                    // Thinking level menu pill
-                    Menu {
-                        ForEach(ThinkingLevel.allCases, id: \.self) { level in
-                            Button {
-                                appState.setThinkingLevel(level, for: taskId)
-                            } label: {
-                                if appState.selectedThinkingLevel == level {
-                                    Label(level.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(level.rawValue)
-                                }
-                            }
+                    // Interactive Model Switcher Pill (Custom Dark Popover)
+                    Button {
+                        showModelPopover.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "cpu")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(PiTaskTheme.accent)
+                            Text(appState.currentModelLabel)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
                         }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(showModelPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.65))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(showModelPopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("切换 Pi 模型", "Switch Pi model"))
+                    .popover(isPresented: $showModelPopover, arrowEdge: .top) {
+                        PiModelPickerPopover(appState: appState, taskId: taskId, isPresented: $showModelPopover)
+                    }
+
+                    // Interactive Thinking Level Pill (Custom Dark Popover)
+                    Button {
+                        showThinkingPopover.toggle()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "brain")
                                 .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
                             Text(L10n.t("思考：\(appState.selectedThinkingLevel.rawValue)", "Think: \(appState.selectedThinkingLevel.rawValue)"))
                                 .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9))
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
                         }
-                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(PiTaskTheme.surfaceElevated.opacity(0.55))
+                        .background(showThinkingPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.65))
                         .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(showThinkingPopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                    .buttonStyle(.plain)
+                    .help(L10n.t("调整思考强度（Thinking Level）", "Set thinking level"))
+                    .popover(isPresented: $showThinkingPopover, arrowEdge: .top) {
+                        PiThinkingPickerPopover(appState: appState, taskId: taskId, isPresented: $showThinkingPopover)
+                    }
+
+                    // Slash Commands & Skills Picker Pill
+                    Button {
+                        showCommandsPopover.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("/")
+                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(PiTaskTheme.accent)
+                            Text(L10n.t("命令", "Commands"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(showCommandsPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.5))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(showCommandsPopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("插入 Pi 斜杠命令或技能", "Insert Pi slash command or skill"))
+                    .popover(isPresented: $showCommandsPopover, arrowEdge: .top) {
+                        PiCommandsPickerPopover(appState: appState, taskId: taskId, isPresented: $showCommandsPopover) { cmd in
+                            if composerText.isEmpty {
+                                composerText = cmd
+                            } else {
+                                composerText += (composerText.hasSuffix(" ") || composerText.hasSuffix("\n") ? "" : " ") + cmd
+                            }
+                        }
+                    }
+
+                    // Pi Session Actions (Compact / Auto-Compact / Relay / Restart)
+                    Button {
+                        showSessionActionsPopover.toggle()
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(showSessionActionsPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.5))
+                            .clipShape(Circle())
+                            .overlay(
+                                Circle().stroke(showSessionActionsPopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("Pi 会话控制（压缩 / 自动压缩 / 接力 / 重启）", "Pi session controls"))
+                    .popover(isPresented: $showSessionActionsPopover, arrowEdge: .top) {
+                        PiSessionActionsPopover(appState: appState, taskId: taskId, status: status, isPresented: $showSessionActionsPopover)
+                    }
 
                     Spacer()
 

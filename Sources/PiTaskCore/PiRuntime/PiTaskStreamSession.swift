@@ -296,6 +296,114 @@ public actor PiTaskStreamSession {
         ])
     }
 
+    public func getStateSnapshot() async throws -> PiSessionStateSnapshot {
+        let response = try await getState()
+        var snap = PiSessionStateSnapshot()
+        if case let .object(data) = response.data {
+            if case let .object(model) = data["model"] {
+                if case let .string(p) = model["provider"] { snap.provider = p }
+                if case let .string(mid) = model["id"] { snap.modelId = mid }
+                if case let .string(mname) = model["name"] { snap.modelName = mname }
+                if case let .number(cw) = model["contextWindow"] { snap.contextWindow = Int(cw) }
+            }
+            if case let .string(tl) = data["thinkingLevel"], let parsed = ThinkingLevel(rawValue: tl) {
+                snap.thinkingLevel = parsed
+            }
+            if case let .bool(ac) = data["autoCompactionEnabled"] {
+                snap.autoCompactionEnabled = ac
+            }
+            if case let .bool(ic) = data["isCompacting"] {
+                snap.isCompacting = ic
+            }
+        }
+        return snap
+    }
+
+    public func getAvailableModels() async throws -> [PiModelInfo] {
+        try await startIfNeeded()
+        let response = try await sendCommand(type: "get_available_models", payload: [:])
+        guard response.success,
+              case let .object(data) = response.data,
+              case let .array(modelsArray) = data["models"]
+        else {
+            return []
+        }
+        var results: [PiModelInfo] = []
+        for item in modelsArray {
+            guard case let .object(obj) = item,
+                  case let .string(modelId) = obj["id"],
+                  case let .string(provider) = obj["provider"]
+            else { continue }
+            let name: String
+            if case let .string(n) = obj["name"], !n.isEmpty {
+                name = n
+            } else {
+                name = modelId
+            }
+            let reasoning: Bool
+            if case let .bool(r) = obj["reasoning"] {
+                reasoning = r
+            } else {
+                reasoning = false
+            }
+            let contextWindow: Int
+            if case let .number(cw) = obj["contextWindow"] {
+                contextWindow = Int(cw)
+            } else {
+                contextWindow = 0
+            }
+            results.append(PiModelInfo(
+                provider: provider,
+                modelId: modelId,
+                name: name,
+                reasoning: reasoning,
+                contextWindow: contextWindow
+            ))
+        }
+        return results
+    }
+
+    public func getCommands() async throws -> [PiCommandInfo] {
+        try await startIfNeeded()
+        let response = try await sendCommand(type: "get_commands", payload: [:])
+        guard response.success,
+              case let .object(data) = response.data,
+              case let .array(cmdsArray) = data["commands"]
+        else {
+            return []
+        }
+        var results: [PiCommandInfo] = []
+        for item in cmdsArray {
+            guard case let .object(obj) = item,
+                  case let .string(name) = obj["name"]
+            else { continue }
+            let desc: String
+            if case let .string(d) = obj["description"] { desc = d } else { desc = "" }
+            let src: String
+            if case let .string(s) = obj["source"] { src = s } else { src = "builtin" }
+            results.append(PiCommandInfo(name: name, description: desc, source: src))
+        }
+        return results
+    }
+
+    @discardableResult
+    public func compact(customInstructions: String? = nil) async throws -> PiRPCResponse {
+        try await startIfNeeded()
+        var payload: [String: JSONValue] = [:]
+        if let customInstructions, !customInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["customInstructions"] = .string(customInstructions)
+        }
+        return try await sendCommand(type: "compact", payload: payload)
+    }
+
+    @discardableResult
+    public func setAutoCompaction(_ enabled: Bool) async throws -> PiRPCResponse {
+        try await startIfNeeded()
+        return try await sendCommand(type: "set_auto_compaction", payload: [
+            "enabled": .bool(enabled),
+        ])
+    }
+
     public func respondToUIRequest(_ response: ExtensionUIResponse) async throws {
         guard pendingUIRequests[response.id] != nil else {
             throw PiTaskError.notFound("No pending extension_ui_request with id '\(response.id)'.")

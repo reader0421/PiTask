@@ -181,3 +181,78 @@ public struct PiLaunchOverride: Sendable {
         self.argumentsBuilder = argumentsBuilder
     }
 }
+
+public struct PiModelInfo: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var provider: String
+    public var modelId: String
+    public var name: String
+    public var reasoning: Bool
+    public var contextWindow: Int
+
+    public var id: String { "\(provider)/\(modelId)" }
+
+    public init(
+        provider: String,
+        modelId: String,
+        name: String,
+        reasoning: Bool = false,
+        contextWindow: Int = 0
+    ) {
+        self.provider = provider
+        self.modelId = modelId
+        self.name = name
+        self.reasoning = reasoning
+        self.contextWindow = contextWindow
+    }
+
+    public var contextWindowLabel: String? {
+        guard contextWindow > 0 else { return nil }
+        if contextWindow >= 1_000_000 {
+            let m = Double(contextWindow) / 1_000_000.0
+            return String(format: "%.1fM", m).replacingOccurrences(of: ".0M", with: "M")
+        }
+        return "\(contextWindow / 1000)K"
+    }
+}
+
+public struct PiCommandInfo: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var name: String
+    public var description: String
+    public var source: String
+
+    public var id: String { "\(source):\(name)" }
+
+    public init(name: String, description: String, source: String) {
+        self.name = name
+        self.description = description
+        self.source = source
+    }
+}
+
+public struct PiSessionStateSnapshot: Sendable, Equatable {
+    public var provider: String
+    public var modelId: String
+    public var modelName: String
+    public var thinkingLevel: ThinkingLevel
+    public var contextWindow: Int
+    public var autoCompactionEnabled: Bool
+    public var isCompacting: Bool
+
+    public init(
+        provider: String = "",
+        modelId: String = "",
+        modelName: String = "",
+        thinkingLevel: ThinkingLevel = .medium,
+        contextWindow: Int = 0,
+        autoCompactionEnabled: Bool = true,
+        isCompacting: Bool = false
+    ) {
+        self.provider = provider
+        self.modelId = modelId
+        self.modelName = modelName
+        self.thinkingLevel = thinkingLevel
+        self.contextWindow = contextWindow
+        self.autoCompactionEnabled = autoCompactionEnabled
+        self.isCompacting = isCompacting
+    }
+}
