@@ -453,7 +453,10 @@ public final class PiTaskAppState {
     public func refreshSessionStats(for taskId: String) {
         Task {
             guard let sess = try? await runtime.session(for: taskId) else { return }
-            if let stats = try? await sess.getSessionStats() {
+            if var stats = try? await sess.getSessionStats() {
+                let metrics = runtime.segmentStore.activeSegmentRelayMetrics(taskId: taskId)
+                stats.compactionCountSinceRelay = metrics.compactionCount
+                stats.segmentStartedAt = metrics.startedAt
                 self.sessionStatsByTask[taskId] = stats
                 if stats.contextWindow > 0 {
                     self.currentContextWindow = stats.contextWindow
@@ -482,14 +485,17 @@ public final class PiTaskAppState {
                 let snap = try await stateSnap
                 let fetchedModels = try await models
                 let fetchedCommands = try await commands
-                let fetchedStats = try? await stats
 
                 self.applySessionSnapshot(snap, for: taskId)
                 if !fetchedModels.isEmpty {
                     self.availableModels = fetchedModels
                 }
                 self.availableCommands = fetchedCommands
-                if let fetchedStats {
+
+                if var fetchedStats = try? await stats {
+                    let metrics = runtime.segmentStore.activeSegmentRelayMetrics(taskId: taskId)
+                    fetchedStats.compactionCountSinceRelay = metrics.compactionCount
+                    fetchedStats.segmentStartedAt = metrics.startedAt
                     self.sessionStatsByTask[taskId] = fetchedStats
                 }
             } catch {
@@ -513,6 +519,7 @@ public final class PiTaskAppState {
                 if let snap = try? await sess.getStateSnapshot() {
                     self.applySessionSnapshot(snap, for: taskId)
                 }
+                self.refreshSessionStats(for: taskId)
             } catch {
                 self.errorBanner = error.localizedDescription
             }
@@ -533,6 +540,7 @@ public final class PiTaskAppState {
                 if let snap = try? await sess.getStateSnapshot() {
                     self.applySessionSnapshot(snap, for: taskId)
                 }
+                self.refreshSessionStats(for: taskId)
             } catch {
                 self.errorBanner = error.localizedDescription
             }

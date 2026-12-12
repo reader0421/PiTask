@@ -158,7 +158,7 @@ struct TaskStreamCenterView: View {
                     guard ctxWindow > 0 else { return 0 }
                     return Double(ctxTokens) / Double(ctxWindow) * 100.0
                 }()
-                let ctxColor: Color = pct >= 85 ? PiTaskTheme.errorColor : (pct >= 60 ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                let ctxColor: Color = pct >= 85 ? PiTaskTheme.errorColor : ((pct >= 60 || (stats?.recommendsStructuredRelay ?? false)) ? PiTaskTheme.warnColor : PiTaskTheme.accent)
                 Button {
                     showUsagePopover.toggle()
                 } label: {
@@ -175,6 +175,16 @@ struct TaskStreamCenterView: View {
                         } else {
                             Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) tok")
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        }
+                        if let stats, stats.userMessages > 0 {
+                            Text(L10n.t("· \(stats.userMessages)轮", "· \(stats.userMessages)t"))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        if let stats, stats.compactionCountSinceRelay > 0 {
+                            Text(L10n.t("· 压缩\(stats.compactionCountSinceRelay)", "· C\(stats.compactionCountSinceRelay)"))
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(stats.compactionCountSinceRelay >= 2 ? PiTaskTheme.warnColor : .secondary)
                         }
                         if let cost = stats?.cost, cost >= 0.001 {
                             Text(String(format: "· $%.2f", cost))

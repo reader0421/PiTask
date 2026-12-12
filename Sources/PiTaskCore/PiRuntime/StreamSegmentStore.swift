@@ -119,6 +119,28 @@ public final class StreamSegmentStore: Sendable {
         return nextSeg
     }
 
+    /// Counts compaction events recorded in the currently active segment file (since the last Structured Relay).
+    public func activeSegmentRelayMetrics(taskId: String) -> (compactionCount: Int, startedAt: String) {
+        guard let seg = try? activeSegment(taskId: taskId) else {
+            return (0, "")
+        }
+        let fileURL = absoluteURL(for: seg)
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+            return (0, seg.createdAt)
+        }
+        let frames = ByteLineSplitter.splitAll(data)
+        var compactions = 0
+        for frame in frames {
+            guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame),
+                  case let .string(type) = obj["type"]
+            else { continue }
+            if type == "compaction" || type == "auto_compaction" {
+                compactions += 1
+            }
+        }
+        return (compactions, seg.createdAt)
+    }
+
     /// Loads and splices all segments (`1..N`) into a single continuous timeline with relay dividers.
     public func loadSplicedTimeline(taskId: String) throws -> [StreamTimelineEntry] {
         let segments = try listSegments(taskId: taskId)

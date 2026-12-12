@@ -528,8 +528,62 @@ struct PiSessionStatsPopover: View {
             .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
 
-            // Cumulative Segment Token Breakdown
+            // Since Last Structured Relay (Turns & Compactions -> Relay Readiness)
             if let stats {
+                let recommendRelay = stats.recommendsStructuredRelay
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: recommendRelay ? "exclamationmark.triangle.fill" : "bolt.horizontal.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(recommendRelay ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                        Text(segmentIndex > 1
+                             ? L10n.t("自上次结构化交接以来（第 \(segmentIndex) 段）", "Since Last Relay (Seg #\(segmentIndex))")
+                             : L10n.t("当前分段健康度（第 1 段）", "Current Segment Health (Seg #1)"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(recommendRelay ? PiTaskTheme.warnColor : .secondary)
+                        Spacer()
+                    }
+
+                    HStack(spacing: 8) {
+                        miniStatPill(
+                            L10n.t("对话轮次", "Turns"),
+                            "\(stats.userMessages)",
+                            highlight: stats.userMessages >= 20 ? PiTaskTheme.warnColor : nil
+                        )
+                        miniStatPill(
+                            L10n.t("已压缩次数", "Compactions"),
+                            "\(stats.compactionCountSinceRelay)",
+                            highlight: stats.compactionCountSinceRelay >= 2 ? PiTaskTheme.warnColor : nil
+                        )
+                        miniStatPill(
+                            L10n.t("工具调用", "Tool Calls"),
+                            "\(stats.toolCalls)",
+                            highlight: nil
+                        )
+                    }
+
+                    if recommendRelay {
+                        Text(L10n.t("建议执行「结构化接力」：将结论落盘后开启干净新段，避免长上下文衰减。", "Structured Relay recommended: flush state and start a clean segment."))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(PiTaskTheme.warnColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(L10n.t("上下文状态健康，暂无需结构化交接。", "Context is healthy — no relay needed yet."))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(recommendRelay ? PiTaskTheme.warnColor.opacity(0.08) : PiTaskTheme.inputBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(recommendRelay ? PiTaskTheme.warnColor.opacity(0.35) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                )
+
+                // Cumulative Segment Token Breakdown
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.t("本段累计 Token 明细", "Segment Token Breakdown"))
                         .font(.system(size: 11, weight: .semibold))
@@ -553,16 +607,6 @@ struct PiSessionStatsPopover: View {
                     if stats.cost > 0 {
                         statRow(L10n.t("预估费用 (Cost)", "Estimated Cost"), value: String(format: "$%.4f", stats.cost), bold: true, valueColor: PiTaskTheme.okColor)
                     }
-                }
-
-                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
-
-                // Message & Tool Counters
-                HStack(spacing: 10) {
-                    miniStatPill(L10n.t("用户", "User"), "\(stats.userMessages)")
-                    miniStatPill(L10n.t("回复", "Asst"), "\(stats.assistantMessages)")
-                    miniStatPill(L10n.t("工具", "Tools"), "\(stats.toolCalls)")
-                    miniStatPill(L10n.t("总消息", "Msgs"), "\(stats.totalMessages)")
                 }
             }
 
@@ -619,18 +663,22 @@ struct PiSessionStatsPopover: View {
         }
     }
 
-    private func miniStatPill(_ label: String, _ value: String) -> some View {
+    private func miniStatPill(_ label: String, _ value: String, highlight: Color? = nil) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(.primary)
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundStyle(highlight ?? .primary)
             Text(label)
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
-        .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke((highlight ?? PiTaskTheme.subtleBorder).opacity(highlight != nil ? 0.45 : 1.0), lineWidth: 1)
+        )
     }
 
     static func formatCompact(_ n: Int) -> String {

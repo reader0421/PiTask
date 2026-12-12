@@ -243,6 +243,8 @@ public struct PiSessionStats: Sendable, Equatable {
     public var contextTokens: Int
     public var contextWindow: Int
     public var contextPercent: Double
+    public var compactionCountSinceRelay: Int
+    public var segmentStartedAt: String
 
     public init(
         userMessages: Int = 0,
@@ -257,7 +259,9 @@ public struct PiSessionStats: Sendable, Equatable {
         cost: Double = 0,
         contextTokens: Int = 0,
         contextWindow: Int = 0,
-        contextPercent: Double = 0
+        contextPercent: Double = 0,
+        compactionCountSinceRelay: Int = 0,
+        segmentStartedAt: String = ""
     ) {
         self.userMessages = userMessages
         self.assistantMessages = assistantMessages
@@ -272,6 +276,13 @@ public struct PiSessionStats: Sendable, Equatable {
         self.contextTokens = contextTokens
         self.contextWindow = contextWindow
         self.contextPercent = contextPercent
+        self.compactionCountSinceRelay = compactionCountSinceRelay
+        self.segmentStartedAt = segmentStartedAt
+    }
+
+    /// True when the active segment has accumulated enough compactions, turns, or context pressure to warrant a Structured Relay.
+    public var recommendsStructuredRelay: Bool {
+        compactionCountSinceRelay >= 2 || contextPercent >= 75.0 || userMessages >= 20
     }
 
     public var cacheHitRate: Double? {
