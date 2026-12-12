@@ -62,7 +62,7 @@ struct TaskLiveLogsTabView: View {
                         }
                     }
                 } else {
-                    Text(L10n.t("托管实时日志端口", "Managed Live Log Streams"))
+                    Text(L10n.t("托管输出端口", "Managed Output Ports"))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -75,12 +75,12 @@ struct TaskLiveLogsTabView: View {
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
-                .help(L10n.t("手动申请一个新的日志输出端口", "Allocate a new log stdout port"))
+                .help(L10n.t("手动申请一个新的输出端口", "Allocate a new stdout output port"))
                 .popover(isPresented: $showCreatePopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L10n.t("新建托管日志端口", "New Managed Log Port"))
+                        Text(L10n.t("新建托管输出端口", "New Managed Output Port"))
                             .font(.system(size: 12.5, weight: .semibold))
-                        TextField(L10n.t("例如：数据迁移脚本输出", "e.g. Data Migration Script"), text: $newLogTitle)
+                        TextField(L10n.t("例如：数据迁移脚本输出", "e.g. Data Migration Output"), text: $newLogTitle)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 240)
                             .onSubmit { createManualLog() }
@@ -104,7 +104,7 @@ struct TaskLiveLogsTabView: View {
                         .foregroundStyle(showArchived ? PiTaskTheme.accent : .secondary)
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
-                .help(showArchived ? L10n.t("隐藏已归档日志", "Hide archived logs") : L10n.t("显示已归档日志", "Show archived logs"))
+                .help(showArchived ? L10n.t("隐藏已归档输出", "Hide archived outputs") : L10n.t("显示已归档输出", "Show archived outputs"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -123,17 +123,17 @@ struct TaskLiveLogsTabView: View {
                 VStack(spacing: 12) {
                     PiTaskEmptyState(
                         icon: "terminal.fill",
-                        title: L10n.t("暂无托管日志流", "No Live Log Streams"),
+                        title: L10n.t("暂无托管输出流", "No Live Output Streams"),
                         subtitle: L10n.t(
-                            "AI 运行迁移/批处理脚本时可调用 pitask_log 申请输出端口，脚本只需重定向 stdout 到分配的文件，即可在此实时流式查看、暂停复制 ID，关闭 PiTask 也不受影响。",
-                            "AI can call pitask_log to allocate a managed stdout file for long-running scripts. Stream, pause, filter, and copy IDs here even across PiTask restarts."
+                            "AI 运行迁移/批处理脚本时可调用 pitask_log 申请输出端口，脚本只需重定向 stdout 到分配的地址，即可在此实时流式查看、暂停复制 ID，关闭 PiTask 也不受影响。",
+                            "AI can call pitask_log to allocate a managed stdout port for long-running scripts. Stream, pause, filter, and copy IDs here even across PiTask restarts."
                         ),
                         accent: PiTaskModuleAccent.task.color
                     )
                     Button {
                         showCreatePopover = true
                     } label: {
-                        Label(L10n.t("申请日志输出端口", "Allocate Log Port"), systemImage: "plus")
+                        Label(L10n.t("申请输出端口", "Allocate Output Port"), systemImage: "plus")
                     }
                     .buttonStyle(PiTaskPrimaryButtonStyle())
                 }
@@ -202,7 +202,7 @@ struct GlobalLiveLogsView: View {
     var body: some View {
         PiTaskSplitLayout(sidebarWidth: 280, minSidebarWidth: 220, maxSidebarWidth: 400) {
             VStack(alignment: .leading, spacing: 8) {
-                PiTaskSearchField(L10n.t("搜索日志标题 / 任务 ID...", "Search log title / task ID..."), text: $searchText)
+                PiTaskSearchField(L10n.t("搜索输出标题 / 任务 ID...", "Search output title / task ID..."), text: $searchText)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
 
@@ -219,8 +219,8 @@ struct GlobalLiveLogsView: View {
                 if filteredStreams.isEmpty {
                     PiTaskEmptyState(
                         icon: "terminal.fill",
-                        title: L10n.t("暂无日志流", "No Log Streams"),
-                        subtitle: L10n.t("当 AI 或你在任意任务中申请日志输出端口后，将在此集中实时监控。", "Log streams allocated in any task appear here for live monitoring."),
+                        title: L10n.t("暂无输出流", "No Output Streams"),
+                        subtitle: L10n.t("当 AI 或你在任意任务中申请输出端口后，将在此集中实时监控。", "Output streams allocated in any task appear here for live monitoring."),
                         accent: PiTaskModuleAccent.task.color
                     )
                 } else {
@@ -285,7 +285,7 @@ struct GlobalLiveLogsView: View {
             } else {
                 PiTaskEmptyState(
                     icon: "terminal.fill",
-                    title: L10n.t("选择一个日志流开始实时查看", "Select a Log Stream"),
+                    title: L10n.t("选择一个输出流开始实时查看", "Select an Output Stream"),
                     subtitle: L10n.t("支持流式跟随、随时暂停复制 ID、关键字过滤与多任务并行监控。", "Supports live tailing, instant pause-to-copy, filtering, and multi-task monitoring."),
                     accent: PiTaskModuleAccent.task.color
                 )
@@ -455,7 +455,7 @@ struct LiveLogStreamConsoleView: View {
                         }
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help(L10n.t("复制托管日志文件路径（可直接重定向输出或 tail -f）", "Copy managed log file path"))
+                    .help(L10n.t("复制托管输出文件路径（可直接重定向输出或 tail -f）", "Copy managed output file path"))
 
                     Button {
                         rawBuffer = ""
@@ -467,14 +467,14 @@ struct LiveLogStreamConsoleView: View {
                     .help(L10n.t("清空当前屏幕显示（不删除原文件）", "Clear screen buffer (keeps file intact)"))
 
                     Menu {
-                        Button(L10n.t("重新加载最新尾部日志", "Reload Latest Tail")) {
+                        Button(L10n.t("重新加载最新尾部输出", "Reload Latest Output")) {
                             currentOffset = nil
                             pollLogFile()
                         }
                         Button(wrapLines ? L10n.t("关闭自动换行", "Disable Line Wrap") : L10n.t("开启自动换行", "Enable Line Wrap")) {
                             wrapLines.toggle()
                         }
-                        Button(L10n.t("在访达中显示日志文件", "Reveal Log File in Finder")) {
+                        Button(L10n.t("在访达中显示输出文件", "Reveal Output File in Finder")) {
                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: stream.filePath)])
                         }
                         Divider()
@@ -494,7 +494,7 @@ struct LiveLogStreamConsoleView: View {
                             }
                         }
                         Divider()
-                        Button(L10n.t("删除日志流与文件", "Delete Stream & File"), role: .destructive) {
+                        Button(L10n.t("删除输出端口与文件", "Delete Output & File"), role: .destructive) {
                             appState.deleteLogStream(id: stream.id)
                         }
                     } label: {

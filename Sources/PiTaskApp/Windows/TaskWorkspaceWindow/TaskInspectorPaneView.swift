@@ -18,7 +18,7 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .overview: return L10n.t("概览", "Overview")
-        case .logs: return L10n.t("日志", "Logs")
+        case .logs: return L10n.t("输出", "Output")
         case .files: return L10n.t("文件", "Files")
         case .milestones: return L10n.t("里程碑", "Milestones")
         case .checkpoints: return L10n.t("检查点", "Checkpoints")

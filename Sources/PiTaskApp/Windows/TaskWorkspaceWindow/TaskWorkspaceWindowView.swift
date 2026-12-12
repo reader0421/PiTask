@@ -73,8 +73,8 @@ struct TaskWorkspaceWindowView: View {
                     } label: {
                         Label(
                             appState.activeLogStreamsCount > 0
-                                ? L10n.t("日志 (\(appState.activeLogStreamsCount))", "Logs (\(appState.activeLogStreamsCount))")
-                                : L10n.t("日志", "Logs"),
+                                ? L10n.t("输出 (\(appState.activeLogStreamsCount))", "Output (\(appState.activeLogStreamsCount))")
+                                : L10n.t("输出", "Output"),
                             systemImage: "terminal"
                         )
                         .foregroundStyle(appState.activeLogStreamsCount > 0 ? PiTaskTheme.okColor : .primary)

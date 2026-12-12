@@ -122,7 +122,7 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 700)
 
-        Window(L10n.t("实时日志", "Live Logs"), id: "global-logs") {
+        Window(L10n.t("实时输出", "Live Output"), id: "global-logs") {
             GlobalLogsWindowView(appState: appState)
                 .pitaskWindowChrome()
         }

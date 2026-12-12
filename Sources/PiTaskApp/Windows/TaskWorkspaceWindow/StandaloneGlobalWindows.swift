@@ -195,8 +195,8 @@ struct GlobalLogsWindowView: View {
     var body: some View {
         VStack(spacing: 0) {
             PiTaskWindowHeader(
-                title: L10n.t("实时日志", "Live Logs"),
-                subtitle: L10n.t("跨任务托管日志输出端口 · 流式跟随与暂停抽查", "Managed stdout ports across tasks · Live tail & pause-to-copy"),
+                title: L10n.t("实时输出", "Live Output"),
+                subtitle: L10n.t("跨任务托管输出端口 · 流式跟随与暂停抽查", "Managed stdout ports across tasks · Live stream & pause-to-copy"),
                 module: .task
             ) {
                 HStack(spacing: 6) {
