@@ -267,28 +267,66 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_list",
     label: "PiTask Structured List",
-    description: "Create a typed wide-table list, upsert a record, or compute grouped stats.",
+    description:
+      'Manage typed wide-table lists (create, show, items, upsert, stats, archive). For action="create", pass fields as a map of columnName -> { type: "text"|"number"|"select"|"date"|"link"|"bool", required?: boolean, options?: string[], description?: string }. Example fields: {"item": {"type": "text", "required": true}, "status": {"type": "select", "options": ["todo", "doing", "done"]}}.',
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["create", "upsert", "stats"] },
-        key: { type: "string" },
-        title: { type: "string" },
-        fields: { type: "object" },
-        record_id: { type: "number" },
-        data: { type: "object" },
-        group_by: { type: "string" },
+        action: { type: "string", enum: ["create", "show", "items", "upsert", "stats", "archive"] },
+        key: { type: "string", description: "Unique list key within the task (e.g. 'checklist')" },
+        title: { type: "string", description: "Human-readable list title (for action=create)" },
+        description: { type: "string", description: "Optional list description (for action=create)" },
+        fields: {
+          type: "object",
+          description:
+            'Column definitions map for action=create. Each value is { type: "text"|"number"|"select"|"date"|"link"|"bool", required?: boolean, options?: string[], description?: string }.',
+          additionalProperties: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["text", "number", "select", "date", "link", "bool"] },
+              required: { type: "boolean" },
+              options: { type: "array", items: { type: "string" } },
+              description: { type: "string" },
+            },
+            required: ["type"],
+          },
+        },
+        record_id: { type: "number", description: "Optional existing record ID to update when action=upsert" },
+        data: { type: "object", description: "Row values map for action=upsert (keys match defined fields)" },
+        group_by: { type: "string", description: "Field name to group counts by when action=stats" },
       },
       required: ["action", "key"],
     },
     async execute(_id: string, params: any) {
       if (params.action === "create") {
-        return textResult(await runPiTask(["list", "create", "--task", PITASK_TASK_ID, "--key", params.key, "--title", params.title || params.key, "--fields", JSON.stringify(params.fields || {})]));
+        const args = [
+          "list",
+          "create",
+          "--task",
+          PITASK_TASK_ID,
+          "--key",
+          params.key,
+          "--title",
+          params.title || params.key,
+          "--fields",
+          JSON.stringify(params.fields || {}),
+        ];
+        if (params.description) args.push("--description", params.description);
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "show") {
+        return textResult(await runPiTask(["list", "show", params.key, "--task", PITASK_TASK_ID]));
+      }
+      if (params.action === "items") {
+        return textResult(await runPiTask(["list", "items", params.key, "--task", PITASK_TASK_ID]));
       }
       if (params.action === "upsert") {
         const args = ["list", "upsert", params.key, "--task", PITASK_TASK_ID, "--data", JSON.stringify(params.data || {})];
         if (params.record_id) args.push("--record-id", String(params.record_id));
         return textResult(await runPiTask(args));
+      }
+      if (params.action === "archive") {
+        return textResult(await runPiTask(["list", "archive", params.key, "--task", PITASK_TASK_ID]));
       }
       const args = ["list", "stats", params.key, "--task", PITASK_TASK_ID];
       if (params.group_by) args.push("--group-by", params.group_by);

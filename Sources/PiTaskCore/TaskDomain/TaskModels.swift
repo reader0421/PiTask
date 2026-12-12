@@ -316,6 +316,13 @@ public struct ListFieldDefinition: Codable, Sendable, Equatable {
     public var options: [String]?
     public var description: String?
 
+    enum CodingKeys: String, CodingKey {
+        case type
+        case required
+        case options
+        case description
+    }
+
     public init(
         type: ListFieldType,
         required: Bool = false,
@@ -326,6 +333,23 @@ public struct ListFieldDefinition: Codable, Sendable, Equatable {
         self.required = required
         self.options = options
         self.description = description
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let rawType = try? single.decode(ListFieldType.self)
+        {
+            self.type = rawType
+            self.required = false
+            self.options = nil
+            self.description = nil
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.type = try container.decode(ListFieldType.self, forKey: .type)
+        self.required = try container.decodeIfPresent(Bool.self, forKey: .required) ?? false
+        self.options = try container.decodeIfPresent([String].self, forKey: .options)
+        self.description = try container.decodeIfPresent(String.self, forKey: .description)
     }
 }
 

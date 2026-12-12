@@ -20,6 +20,7 @@ enum ListCommands {
                 fields: fields,
                 actor: parsed.option("actor") ?? "cli"
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(created)
             } else {
@@ -63,6 +64,7 @@ enum ListCommands {
                 data: data,
                 actor: parsed.option("actor") ?? "cli"
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: list.taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(item)
             } else {
@@ -72,6 +74,7 @@ enum ListCommands {
         case "archive":
             let list = try resolveList(parsed, env: env)
             let archived = try env.lists.archiveList(listId: list.id, actor: parsed.option("actor") ?? "cli")
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: list.taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(archived)
             } else {

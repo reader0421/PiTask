@@ -864,12 +864,17 @@ struct PiTaskCLI {
             pitask list — Manage structured typed wide-table lists
 
             Subcommands:
-              pitask list create --key <key> --title <title> [--task <task-id>] [--fields '<json>'] [--json]
-              pitask list show <key> [--task <task-id>] [--json]
-              pitask list items <key> [--task <task-id>] [--json]
-              pitask list upsert <key> --data '<json>' [--task <task-id>] [--record-id <id>] [--json]
-              pitask list stats <key> [--task <task-id>] [--group-by <field>] [--json]
-              pitask list archive <key> [--task <task-id>] [--json]
+              pitask list create --task <task-id> --key <key> --title <title> --fields '<json>' [--description "..."] [--json]
+              pitask list show <key> --task <task-id> [--json]
+              pitask list items <key> --task <task-id> [--all] [--json]
+              pitask list upsert <key> --task <task-id> --data '<json>' [--record-id <id>] [--json]
+              pitask list stats <key> --task <task-id> [--group-by <field>] [--json]
+              pitask list archive <key> --task <task-id> [--json]
+
+            Field types: text | number | select | date | link | bool
+            Example:
+              pitask list create --task T-20261211-01 --key checklist --title "核对清单" \\
+                --fields '{"item":{"type":"text","required":true},"status":{"type":"select","options":["todo","done"]}}' --json
             """)
         case ("secret", _):
             print("""
