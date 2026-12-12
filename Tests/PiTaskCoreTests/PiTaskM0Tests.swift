@@ -381,6 +381,10 @@ struct PiTaskM0Tests {
         #expect(tail.content.contains("id=1003"))
 
         // Update status and delete cleans up physical log file
+        let withLivePid = try env.logs.update(id: stream.id, pid: getpid())
+        #expect(withLivePid.processAlive == true)
+        #expect((withLivePid.fileSizeBytes ?? 0) > 0)
+
         let finished = try env.logs.update(id: stream.id, status: .finished)
         #expect(finished.status == .finished)
         #expect(finished.finishedAt != nil)

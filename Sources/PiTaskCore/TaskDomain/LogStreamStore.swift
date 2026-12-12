@@ -22,6 +22,10 @@ public struct LogStreamRecord: Codable, Sendable, Equatable, Identifiable {
     public var createdAt: String
     public var updatedAt: String
     public var finishedAt: String?
+    /// Real-time POSIX PID probe when `pid` is set (`nil` if no PID was registered).
+    public var processAlive: Bool?
+    /// Current managed output file size in bytes (best-effort snapshot at query time).
+    public var fileSizeBytes: UInt64?
 
     public init(
         id: String,
@@ -34,7 +38,9 @@ public struct LogStreamRecord: Codable, Sendable, Equatable, Identifiable {
         note: String = "",
         createdAt: String,
         updatedAt: String,
-        finishedAt: String? = nil
+        finishedAt: String? = nil,
+        processAlive: Bool? = nil,
+        fileSizeBytes: UInt64? = nil
     ) {
         self.id = id
         self.taskId = taskId
@@ -47,6 +53,8 @@ public struct LogStreamRecord: Codable, Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.finishedAt = finishedAt
+        self.processAlive = processAlive
+        self.fileSizeBytes = fileSizeBytes
     }
 
     enum CodingKeys: String, CodingKey {
@@ -61,11 +69,17 @@ public struct LogStreamRecord: Codable, Sendable, Equatable, Identifiable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case finishedAt = "finished_at"
+        case processAlive = "process_alive"
+        case fileSizeBytes = "file_size_bytes"
     }
 
     /// Zero-overhead POSIX probe to check whether the associated background process is still alive.
     public var isProcessAlive: Bool {
-        guard let pid, pid > 0 else { return false }
+        Self.probeProcessAlive(pid) ?? false
+    }
+
+    public static func probeProcessAlive(_ pid: Int32?) -> Bool? {
+        guard let pid, pid > 0 else { return nil }
         if kill(pid, 0) == 0 { return true }
         return errno == EPERM
     }
@@ -366,18 +380,28 @@ public final class LogStreamStore: Sendable {
 
     private func decode(_ row: SQLiteRow) throws -> LogStreamRecord {
         let rawStatus = try row.string("status")
+        let filePath = try row.string("file_path")
+        let pid = try row.optionalInt64("pid").map(Int32.init)
+        let fileSize: UInt64? = {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: filePath),
+                  let num = attrs[.size] as? NSNumber
+            else { return nil }
+            return num.uint64Value
+        }()
         return LogStreamRecord(
             id: try row.string("id"),
             taskId: try row.string("task_id"),
             title: try row.string("title"),
             command: try row.string("command"),
-            filePath: try row.string("file_path"),
+            filePath: filePath,
             status: LogStreamStatus(rawValue: rawStatus) ?? .active,
-            pid: try row.optionalInt64("pid").map(Int32.init),
+            pid: pid,
             note: try row.string("note"),
             createdAt: try row.string("created_at"),
             updatedAt: try row.string("updated_at"),
-            finishedAt: try row.optionalString("finished_at")
+            finishedAt: try row.optionalString("finished_at"),
+            processAlive: LogStreamRecord.probeProcessAlive(pid),
+            fileSizeBytes: fileSize
         )
     }
 
