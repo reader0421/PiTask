@@ -27,6 +27,15 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
     }
 }
 
+private enum InspectorTodoFilter: String, CaseIterable, Identifiable {
+    case all
+    case open
+    case done
+    case dismissed
+
+    var id: String { rawValue }
+}
+
 struct TaskInspectorPaneView: View {
     @Bindable var appState: PiTaskAppState
     var pinnedTaskId: String? = nil
@@ -54,6 +63,7 @@ struct TaskInspectorPaneView: View {
     @State private var newCheckpointSummary = ""
     @State private var newCheckpointLevel: CheckpointLevel = .ok
     @State private var newTodoTitle = ""
+    @State private var todoFilter: InspectorTodoFilter = .all
 
     private var resolvedBrief: TaskBrief? {
         if let pinnedTaskId {
@@ -1047,6 +1057,34 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func todosTab(_ brief: TaskBrief) -> some View {
+        let taskTodos = appState.allTodos
+            .filter { $0.taskId == brief.task.id }
+            .sorted { a, b in
+                let rank: (TodoStatus) -> Int = { s in
+                    switch s {
+                    case .open: return 0
+                    case .done: return 1
+                    case .dismissed: return 2
+                    }
+                }
+                if rank(a.status) != rank(b.status) {
+                    return rank(a.status) < rank(b.status)
+                }
+                return a.updatedAt > b.updatedAt
+            }
+        let openCount = taskTodos.filter { $0.status == .open }.count
+        let doneCount = taskTodos.filter { $0.status == .done }.count
+        let dismissedCount = taskTodos.filter { $0.status == .dismissed }.count
+
+        let displayedTodos: [TodoRecord] = {
+            switch todoFilter {
+            case .all: return taskTodos
+            case .open: return taskTodos.filter { $0.status == .open }
+            case .done: return taskTodos.filter { $0.status == .done }
+            case .dismissed: return taskTodos.filter { $0.status == .dismissed }
+            }
+        }()
+
         HStack(spacing: 6) {
             PiTaskTextField(L10n.t("新建待办事项…", "New todo item…"), text: $newTodoTitle)
             Button(L10n.t("添加", "Add")) {
@@ -1058,36 +1096,87 @@ struct TaskInspectorPaneView: View {
             .disabled(newTodoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
 
-        if brief.openTodos.isEmpty {
+        if !taskTodos.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                PiTaskSegmentedBar(
+                    selection: $todoFilter,
+                    items: [
+                        PiTaskSegmentedItem(InspectorTodoFilter.all, title: L10n.t("全部", "All"), badge: "\(taskTodos.count)"),
+                        PiTaskSegmentedItem(InspectorTodoFilter.open, title: L10n.t("未完成", "Open"), badge: openCount > 0 ? "\(openCount)" : nil),
+                        PiTaskSegmentedItem(InspectorTodoFilter.done, title: L10n.t("已完成", "Done"), badge: doneCount > 0 ? "\(doneCount)" : nil),
+                        PiTaskSegmentedItem(InspectorTodoFilter.dismissed, title: L10n.t("已取消", "Dismissed"), badge: dismissedCount > 0 ? "\(dismissedCount)" : nil),
+                    ],
+                    compact: true
+                )
+            }
+        }
+
+        if displayedTodos.isEmpty {
             PiTaskEmptyState(
                 icon: "checklist",
-                title: L10n.t("暂无未完成待办", "No Open Todos"),
+                title: todoFilter == .open
+                    ? L10n.t("暂无未完成待办", "No Open Todos")
+                    : L10n.t("暂无匹配的待办事项", "No Matching Todos"),
                 accent: PiTaskModuleAccent.task.color
             )
-            .frame(minHeight: 200)
+            .frame(minHeight: 180)
         } else {
-            ForEach(brief.openTodos) { td in
+            ForEach(displayedTodos) { td in
+                let isClosed = td.status != .open
                 HStack(alignment: .top, spacing: 8) {
                     Button {
-                        appState.completeTodo(id: td.id)
+                        appState.updateTodoStatus(id: td.id, status: td.status == .open ? .done : .open)
                     } label: {
-                        Image(systemName: "circle")
+                        Image(systemName: td.status == .done ? "checkmark.circle.fill" : (td.status == .dismissed ? "minus.circle.fill" : "circle"))
                             .font(.system(size: 14))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(td.status == .done ? PiTaskTheme.okColor : .secondary)
                     }
                     .buttonStyle(.plain)
+                    .help(td.status == .open ? L10n.t("标记为已完成", "Mark Done") : L10n.t("重新打开", "Reopen"))
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(td.title)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .textSelection(.enabled)
-                        if !td.dueAt.isEmpty {
-                            Text(L10n.t("截止：\(td.dueAt)", "Due: \(td.dueAt)"))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(PiTaskTheme.warnColor)
+                        HStack(spacing: 6) {
+                            Text(td.title)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .strikethrough(isClosed, color: .secondary)
+                                .foregroundStyle(isClosed ? .secondary : .primary)
+                                .textSelection(.enabled)
+                            if td.status == .dismissed {
+                                PiTaskStatusBadge(L10n.t("已取消", "Dismissed"), tone: .neutral)
+                            }
+                        }
+                        if !td.note.isEmpty {
+                            Text(td.note)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 8) {
+                            if !td.dueAt.isEmpty {
+                                Text(L10n.t("截止：\(td.dueAt)", "Due: \(td.dueAt)"))
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(isClosed ? .secondary : PiTaskTheme.warnColor)
+                            }
+                            if isClosed, !td.updatedAt.isEmpty {
+                                Text(L10n.t("完结：\(PiTaskTimeFormat.shortTimestamp(td.updatedAt))", "Closed: \(PiTaskTimeFormat.shortTimestamp(td.updatedAt))"))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
                     }
+
                     Spacer()
+
+                    if td.status == .open {
+                        Button {
+                            appState.updateTodoStatus(id: td.id, status: .dismissed)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.t("取消此待办", "Dismiss Todo"))
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .pitaskCard(padding: 10)
