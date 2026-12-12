@@ -154,9 +154,56 @@ public final class StreamSegmentStore: Sendable {
             return nil
         }
         guard case let .object(msg) = obj["message"],
-              case let .string(role) = msg["role"],
-              role == "user" || role == "assistant"
+              case let .string(role) = msg["role"]
         else {
+            return nil
+        }
+
+        if role == "toolResult" {
+            let toolName: String
+            if case let .string(name) = msg["toolName"], !name.isEmpty {
+                toolName = name
+            } else {
+                toolName = "tool"
+            }
+            let callId: String
+            if case let .string(cid) = msg["toolCallId"], !cid.isEmpty {
+                callId = cid
+            } else {
+                callId = "line\(lineNo)"
+            }
+            let isError: Bool
+            if case let .bool(err) = msg["isError"] {
+                isError = err
+            } else {
+                isError = false
+            }
+
+            var resultParts: [String] = []
+            if case let .string(plain) = msg["content"] {
+                resultParts.append(plain)
+            } else if case let .array(blocks) = msg["content"] {
+                for block in blocks {
+                    guard case let .object(b) = block,
+                          case let .string(bType) = b["type"],
+                          bType == "text",
+                          case let .string(t) = b["text"]
+                    else { continue }
+                    resultParts.append(t)
+                }
+            }
+            let resultText = resultParts.joined(separator: "\n")
+            return .toolActivity(
+                id: "seg\(segmentIndex)-tool-\(callId)",
+                segmentIndex: segmentIndex,
+                toolName: toolName,
+                summary: String(resultText.prefix(4000)),
+                isPiTaskTool: toolName.hasPrefix("pitask_"),
+                isError: isError
+            )
+        }
+
+        guard role == "user" || role == "assistant" else {
             return nil
         }
 
