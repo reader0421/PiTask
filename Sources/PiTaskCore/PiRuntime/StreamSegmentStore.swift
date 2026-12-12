@@ -230,7 +230,7 @@ public final class StreamSegmentStore: Sendable {
                 id: "seg\(segmentIndex)-tool-\(callId)",
                 segmentIndex: segmentIndex,
                 toolName: toolName,
-                summary: String(resultText.prefix(4000)),
+                summary: String(resultText.prefix(24_000)),
                 isPiTaskTool: toolName.hasPrefix("pitask_"),
                 isError: isError,
                 images: toolImages

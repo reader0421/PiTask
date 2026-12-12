@@ -1097,7 +1097,7 @@ public final class PiTaskAppState {
                 id: entryId,
                 segmentIndex: segIdx,
                 toolName: toolName,
-                summary: String(resultText.prefix(4000)),
+                summary: String(resultText.prefix(24_000)),
                 isPiTaskTool: isPiTaskTool,
                 isError: isError,
                 images: images

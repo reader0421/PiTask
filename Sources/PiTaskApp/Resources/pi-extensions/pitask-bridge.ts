@@ -274,7 +274,7 @@ export default function piTaskBridge(pi: any) {
     parameters: {
       type: "object",
       properties: {
-        status: { type: "string", enum: ["active", "paused", "completed"] },
+        status: { type: "string", enum: ["active", "paused", "done", "cancelled"] },
         all_tasks: { type: "boolean" },
       },
     },

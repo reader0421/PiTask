@@ -551,6 +551,30 @@ public struct PiTaskToolCapsuleView: View {
         if trimmed.isEmpty { return "" }
         if trimmed == "Running…" { return L10n.t("执行中…", "Running…") }
 
+        if trimmed.hasPrefix("["),
+           let data = trimmed.data(using: .utf8),
+           let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        {
+            if array.isEmpty {
+                return L10n.t("共 0 条记录", "0 items")
+            }
+            if toolName == "pitask_job_list" {
+                let firstTitle = (array.first?["title"] as? String) ?? (array.first?["id"] as? String) ?? ""
+                return firstTitle.isEmpty
+                    ? L10n.t("共 \(array.count) 个定时任务", "\(array.count) jobs")
+                    : L10n.t("共 \(array.count) 个定时任务 · \(firstTitle)", "\(array.count) jobs · \(firstTitle)")
+            }
+            if toolName == "pitask_job_manage" {
+                let firstStatus = (array.first?["status"] as? String) ?? ""
+                let firstSummary = (array.first?["summary"] as? String) ?? ""
+                let detail = [firstStatus, firstSummary].filter { !$0.isEmpty }.joined(separator: " · ")
+                return detail.isEmpty
+                    ? L10n.t("共 \(array.count) 条执行记录", "\(array.count) runs")
+                    : L10n.t("共 \(array.count) 条执行记录 · \(detail)", "\(array.count) runs · \(detail)")
+            }
+            return L10n.t("共 \(array.count) 条记录", "\(array.count) items")
+        }
+
         if trimmed.hasPrefix("{"),
            let data = trimmed.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

@@ -751,7 +751,7 @@ struct PiTaskCLI {
             pitask job list — List scheduled jobs
 
             Usage:
-              pitask job list [--task <task-id>] [--status active|paused|completed] [--json]
+              pitask job list [--task <task-id>] [--status active|paused|done|cancelled] [--json]
             """)
         case ("job", "run-now"), ("job", "pause"), ("job", "resume"):
             print("""
@@ -772,7 +772,7 @@ struct PiTaskCLI {
             pitask job — Manage 0-Token deterministic shell scheduled jobs
 
             Subcommands:
-              pitask job list [--task <task-id>] [--status active|paused|completed] [--json]
+              pitask job list [--task <task-id>] [--status active|paused|done|cancelled] [--json]
               pitask job add [--title <title> | <title>] --cmd "<shell>" [--task <task-id>]
                              [--kind interval|once] [--interval <seconds>]
                              [--inbox-trigger never|on_failure|on_non_empty_output|always]
