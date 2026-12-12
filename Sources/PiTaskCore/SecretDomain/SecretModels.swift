@@ -175,6 +175,59 @@ public struct EphemeralConfigSlot: Codable, Sendable, Equatable, Identifiable {
         }.joined(separator: "\n") + (orderedKeys.isEmpty ? "" : "\n")
     }
 
+    public func renderJSON() -> String {
+        if kind == .file, fileExtension.lowercased() == "json", !fileContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return fileContent
+        }
+        let map = kind == .env ? resolvedEnvMap : EphemeralConfigStore.parseStructuredConfig(fileContent).values
+        if let data = try? JSONSerialization.data(withJSONObject: map, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8)
+        {
+            return text + "\n"
+        }
+        return "{}\n"
+    }
+
+    public func renderYAML() -> String {
+        if kind == .file, (fileExtension.lowercased() == "yaml" || fileExtension.lowercased() == "yml"),
+           !fileContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return fileContent
+        }
+        let map = kind == .env ? resolvedEnvMap : EphemeralConfigStore.parseStructuredConfig(fileContent).values
+        var orderedKeys: [String] = []
+        var seen = Set<String>()
+        for field in fields where map[field.key] != nil {
+            orderedKeys.append(field.key)
+            seen.insert(field.key)
+        }
+        for key in map.keys.sorted() where !seen.contains(key) {
+            orderedKeys.append(key)
+        }
+        return orderedKeys.map { key in
+            "\(key): \(Self.escapeYAMLValue(map[key] ?? ""))"
+        }.joined(separator: "\n") + (orderedKeys.isEmpty ? "" : "\n")
+    }
+
+    private static func escapeYAMLValue(_ value: String) -> String {
+        let lower = value.lowercased()
+        let needsQuotes = value.isEmpty
+            || lower == "true" || lower == "false" || lower == "null" || lower == "~"
+            || value.contains(":")
+            || value.contains("#")
+            || value.contains("\n")
+            || value.contains("\"")
+            || value.contains("'")
+            || value.hasPrefix(" ") || value.hasSuffix(" ")
+            || value.hasPrefix("-") || value.hasPrefix("[") || value.hasPrefix("{")
+        guard needsQuotes else { return value }
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        return "\"\(escaped)\""
+    }
+
     private static func escapeDotEnvValue(_ value: String) -> String {
         let needsQuotes = value.isEmpty
             || value.contains(" ")

@@ -57,6 +57,11 @@ public enum SecretRedactor {
             let trimmed = slot.fileContent.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 addVariants(key: "FILE_CONTENT", rawValue: trimmed)
+                // Also extract individual key-value secrets when the file is JSON, YAML, or .env
+                let parsed = EphemeralConfigStore.parseStructuredConfig(trimmed).values
+                for (k, v) in parsed where v.count >= 4 {
+                    addVariants(key: k, rawValue: v)
+                }
                 for line in trimmed.components(separatedBy: .newlines) {
                     let cleanLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     if cleanLine.count >= 8 {
@@ -101,6 +106,8 @@ public final class SecretExecutor: Sendable {
         command: [String],
         workingDirectory: String? = nil,
         envFileVar: String? = nil,
+        jsonFileVar: String? = nil,
+        yamlFileVar: String? = nil,
         fileVar: String? = nil,
         redactOutput: Bool = true,
         now: Date = Date()
@@ -128,11 +135,22 @@ public final class SecretExecutor: Sendable {
             for (k, v) in slot.resolvedEnvMap {
                 env[k] = v
             }
-            if let envFileVar, !envFileVar.isEmpty {
-                let tmpURL = try writeEphemeralTempFile(content: slot.renderDotEnv(), ext: "env")
-                tempFilesToClean.append(tmpURL)
-                env[envFileVar] = tmpURL.path
-            }
+        }
+        if let envFileVar, !envFileVar.isEmpty {
+            let content = slot.kind == .env ? slot.renderDotEnv() : slot.fileContent
+            let tmpURL = try writeEphemeralTempFile(content: content, ext: "env")
+            tempFilesToClean.append(tmpURL)
+            env[envFileVar] = tmpURL.path
+        }
+        if let jsonFileVar, !jsonFileVar.isEmpty {
+            let tmpURL = try writeEphemeralTempFile(content: slot.renderJSON(), ext: "json")
+            tempFilesToClean.append(tmpURL)
+            env[jsonFileVar] = tmpURL.path
+        }
+        if let yamlFileVar, !yamlFileVar.isEmpty {
+            let tmpURL = try writeEphemeralTempFile(content: slot.renderYAML(), ext: "yaml")
+            tempFilesToClean.append(tmpURL)
+            env[yamlFileVar] = tmpURL.path
         }
 
         if let fileVar, !fileVar.isEmpty {

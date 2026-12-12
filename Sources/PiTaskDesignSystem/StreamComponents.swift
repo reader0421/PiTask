@@ -875,16 +875,26 @@ public struct InlineSecretRequestCard: View {
                 if slot.kind == .env {
                     Button {
                         if let clip = NSPasteboard.general.string(forType: .string) {
-                            let parsed = EphemeralConfigStore.parseDotEnv(clip)
-                            for (k, v) in parsed {
+                            let res = EphemeralConfigStore.parseStructuredConfig(clip)
+                            for (k, v) in res.values {
                                 fieldValues[k] = v
                             }
                         }
                     } label: {
-                        Label(L10n.t("粘贴 .env", "Paste .env"), systemImage: "doc.on.clipboard")
+                        Label(L10n.t("粘贴 .env / JSON / YAML", "Paste .env / JSON / YAML"), systemImage: "doc.on.clipboard")
                             .font(.caption)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                } else {
+                    Button {
+                        if let clip = NSPasteboard.general.string(forType: .string) {
+                            fileText = clip
+                        }
+                    } label: {
+                        Label(L10n.t("粘贴 \(slot.fileExtension.uppercased())", "Paste \(slot.fileExtension.uppercased())"), systemImage: "doc.on.clipboard")
+                            .font(.caption)
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
                 }
             }
 
@@ -908,19 +918,20 @@ public struct InlineSecretRequestCard: View {
                             set: { fieldValues[field.key] = $0 }
                         )
                         if field.sensitive {
-                            SecureField(L10n.t("输入敏感值…", "Enter secret value…"), text: binding)
-                                .textFieldStyle(.roundedBorder)
+                            PiTaskSecureField(L10n.t("输入敏感值…", "Enter secret value…"), text: binding, monospaced: true)
                         } else {
-                            TextField(L10n.t("输入值…", "Enter value…"), text: binding)
-                                .textFieldStyle(.roundedBorder)
+                            PiTaskTextField(L10n.t("输入值…", "Enter value…"), text: binding, monospaced: true)
                         }
                     }
                 }
             } else {
                 TextEditor(text: $fileText)
-                    .font(.caption.monospaced())
-                    .frame(minHeight: 80, maxHeight: 160)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 90, maxHeight: 180)
+                    .padding(6)
+                    .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
             }
 
             HStack {

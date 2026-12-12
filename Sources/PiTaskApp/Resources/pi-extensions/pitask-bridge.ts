@@ -8,15 +8,40 @@ const PITASK_TASK_ID = process.env.PITASK_TASK_ID || "";
 const PITASK_PROJECT_ID = process.env.PITASK_PROJECT_ID || "";
 
 async function runPiTask(args: string[]): Promise<any> {
-  const { stdout } = await execFileAsync(PITASK_BIN, [...args, "--json"], {
-    env: process.env,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-  const parsed = JSON.parse(stdout.trim());
-  if (!parsed.ok) {
-    throw new Error(parsed.error?.message || "pitask command failed");
+  const sepIdx = args.indexOf("--");
+  const finalArgs =
+    sepIdx >= 0
+      ? [...args.slice(0, sepIdx), "--json", ...args.slice(sepIdx)]
+      : [...args, "--json"];
+  try {
+    const { stdout } = await execFileAsync(PITASK_BIN, finalArgs, {
+      env: process.env,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    const parsed = JSON.parse(stdout.trim());
+    if (!parsed.ok) {
+      throw new Error(parsed.error?.message || "pitask command failed");
+    }
+    return parsed.data;
+  } catch (err: any) {
+    const rawOut = typeof err?.stdout === "string" ? err.stdout.trim() : "";
+    if (rawOut.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(rawOut);
+        if (parsed.ok && parsed.data !== undefined) {
+          return parsed.data;
+        }
+        if (parsed.error?.message) {
+          throw new Error(parsed.error.message);
+        }
+      } catch (inner) {
+        if (inner instanceof Error && inner.message !== err?.message && !inner.message.includes("JSON")) {
+          throw inner;
+        }
+      }
+    }
+    throw err;
   }
-  return parsed.data;
 }
 
 function textResult(data: unknown) {
@@ -237,12 +262,14 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_secret_request",
     label: "PiTask Secret Request",
-    description: "Request a zero-leak ephemeral secret slot for human input (never passes plaintext into LLM context).",
+    description: "Request a zero-leak ephemeral secret slot (.env, JSON, or YAML) for human input (never passes plaintext into LLM context).",
     parameters: {
       type: "object",
       properties: {
         id: { type: "string" },
         title: { type: "string" },
+        kind: { type: "string", enum: ["env", "file"], description: "Slot kind: env (key-value) or file (json/yaml/custom)" },
+        ext: { type: "string", description: "File extension when kind=file: json, yaml, env, txt, etc." },
         scope: { type: "string", enum: ["task", "project", "global"] },
         keys: { type: "array", items: { type: "string" } },
         ttl: { type: "string" },
@@ -252,6 +279,8 @@ export default function piTaskBridge(pi: any) {
     },
     async execute(_id: string, params: any, signal: AbortSignal) {
       const args = ["secret", "request", params.id, "--title", params.title, "--scope", params.scope || "task", "--task", PITASK_TASK_ID];
+      if (params.kind) args.push("--kind", params.kind);
+      if (params.ext) args.push("--ext", params.ext);
       if (PITASK_PROJECT_ID) args.push("--project", PITASK_PROJECT_ID);
       if (params.ttl) args.push("--ttl", params.ttl);
       for (const k of params.keys || []) args.push("--key", k);
@@ -367,15 +396,17 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_secret_exec",
     label: "PiTask Secret Exec",
-    description: "Execute a command with an ephemeral secret slot injected; sensitive values are auto-redacted from output.",
+    description: "Execute a command with an ephemeral secret slot injected (.env, JSON, or YAML); sensitive values are auto-redacted from output.",
     parameters: {
       type: "object",
       properties: {
         slot_id: { type: "string" },
         command: { type: "array", items: { type: "string" } },
         cwd: { type: "string" },
-        env_file_var: { type: "string" },
-        file_var: { type: "string" },
+        env_file_var: { type: "string", description: "Inject temp .env file path into this env var" },
+        json_file_var: { type: "string", description: "Inject temp .json file path into this env var" },
+        yaml_file_var: { type: "string", description: "Inject temp .yaml file path into this env var" },
+        file_var: { type: "string", description: "Inject raw slot file path into this env var" },
       },
       required: ["slot_id", "command"],
     },
@@ -383,6 +414,8 @@ export default function piTaskBridge(pi: any) {
       const args = ["secret", "exec", params.slot_id];
       if (params.cwd) args.push("--cwd", params.cwd);
       if (params.env_file_var) args.push("--env-file-var", params.env_file_var);
+      if (params.json_file_var) args.push("--json-file-var", params.json_file_var);
+      if (params.yaml_file_var) args.push("--yaml-file-var", params.yaml_file_var);
       if (params.file_var) args.push("--file-var", params.file_var);
       args.push("--", ...params.command);
       return textResult(await runPiTask(args));

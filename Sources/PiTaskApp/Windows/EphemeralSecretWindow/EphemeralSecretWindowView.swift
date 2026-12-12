@@ -107,6 +107,7 @@ private struct SecretSlotEditorView: View {
     @State private var fileContent: String
     @State private var extraKey = ""
     @State private var extraVal = ""
+    @State private var importFeedback: String?
 
     init(slot: EphemeralConfigSlot, appState: PiTaskAppState) {
         self.slot = slot
@@ -145,14 +146,20 @@ private struct SecretSlotEditorView: View {
                 if slot.kind == .env {
                     HStack {
                         Text(L10n.t("环境变量键值", "Environment Variables")).font(.headline)
+                        if let importFeedback {
+                            PiTaskStatusBadge(importFeedback, tone: .ok)
+                        }
                         Spacer()
                         Button {
                             if let clip = NSPasteboard.general.string(forType: .string) {
-                                let parsed = EphemeralConfigStore.parseDotEnv(clip)
-                                for (k, v) in parsed { values[k] = v }
+                                let res = EphemeralConfigStore.parseStructuredConfig(clip)
+                                for (k, v) in res.values { values[k] = v }
+                                importFeedback = res.values.isEmpty
+                                    ? L10n.t("未识别到键值", "No keys found")
+                                    : L10n.t("已导入 \(res.values.count) 项 (\(res.format.uppercased()))", "Imported \(res.values.count) (\(res.format.uppercased()))")
                             }
                         } label: {
-                            Label(L10n.t("从剪贴板一键粘贴 .env", "Paste .env from Clipboard"), systemImage: "doc.on.clipboard")
+                            Label(L10n.t("从剪贴板导入 (.env / JSON / YAML)", "Paste .env / JSON / YAML"), systemImage: "doc.on.clipboard")
                         }
                         .buttonStyle(PiTaskGhostButtonStyle())
                     }
@@ -190,11 +197,44 @@ private struct SecretSlotEditorView: View {
                         .disabled(extraKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else {
-                    PiTaskSectionLabel("Ephemeral File Content (.\(slot.fileExtension))")
+                    HStack(spacing: 8) {
+                        PiTaskSectionLabel(L10n.t("凭据文件内容 (.\(slot.fileExtension))", "Secret File Content (.\(slot.fileExtension))"))
+                        PiTaskStatusBadge(slot.fileExtension.uppercased(), tone: .tinted(PiTaskModuleAccent.secret.color))
+                        if let importFeedback {
+                            PiTaskStatusBadge(importFeedback, tone: .info)
+                        }
+                        Spacer()
+                        if slot.fileExtension.lowercased() == "json" {
+                            Button {
+                                if let data = fileContent.data(using: .utf8),
+                                   let obj = try? JSONSerialization.jsonObject(with: data),
+                                   let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+                                   let str = String(data: pretty, encoding: .utf8)
+                                {
+                                    fileContent = str
+                                    importFeedback = L10n.t("JSON 校验并格式化通过", "Valid JSON formatted")
+                                } else {
+                                    importFeedback = L10n.t("JSON 格式无效", "Invalid JSON")
+                                }
+                            } label: {
+                                Label(L10n.t("格式化 JSON", "Format JSON"), systemImage: "curlybraces")
+                            }
+                            .buttonStyle(PiTaskGhostButtonStyle())
+                        }
+                        Button {
+                            if let clip = NSPasteboard.general.string(forType: .string) {
+                                fileContent = clip
+                                importFeedback = L10n.t("已从剪贴板粘贴", "Pasted")
+                            }
+                        } label: {
+                            Label(L10n.t("粘贴剪贴板", "Paste"), systemImage: "doc.on.clipboard")
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                    }
                     TextEditor(text: $fileContent)
                         .font(.system(size: 12.5, design: .monospaced))
                         .scrollContentBackground(.hidden)
-                        .frame(minHeight: 200)
+                        .frame(minHeight: 220)
                         .padding(8)
                         .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
@@ -218,6 +258,13 @@ private struct SecretSlotEditorView: View {
     }
 }
 
+private enum SecretSlotFormatPreset: String, CaseIterable, Hashable {
+    case env
+    case json
+    case yaml
+    case custom
+}
+
 private struct CreateSecretSlotSheet: View {
     @Bindable var appState: PiTaskAppState
     @Binding var isPresented: Bool
@@ -226,9 +273,25 @@ private struct CreateSecretSlotSheet: View {
     @State private var id = ""
     @State private var title = ""
     @State private var scope: EphemeralConfigScope = .global
-    @State private var kind: EphemeralConfigKind = .env
+    @State private var formatPreset: SecretSlotFormatPreset = .env
+    @State private var customExt = "txt"
     @State private var keysText = "API_KEY"
     @State private var ttlHours = 24
+
+    private var resolvedKind: EphemeralConfigKind {
+        formatPreset == .env ? .env : .file
+    }
+
+    private var resolvedExtension: String {
+        switch formatPreset {
+        case .env: return "env"
+        case .json: return "json"
+        case .yaml: return "yaml"
+        case .custom:
+            let cleaned = customExt.trimmingCharacters(in: CharacterSet(charactersIn: ". \n\t"))
+            return cleaned.isEmpty ? "txt" : cleaned
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -258,20 +321,26 @@ private struct CreateSecretSlotSheet: View {
                 )
             }
 
-            PiTaskFormField(L10n.t("类型", "Kind")) {
+            PiTaskFormField(L10n.t("格式", "Format")) {
                 PiTaskSegmentedBar(
-                    selection: $kind,
+                    selection: $formatPreset,
                     items: [
-                        PiTaskSegmentedItem(EphemeralConfigKind.env, title: L10n.t("环境变量", "Env Vars")),
-                        PiTaskSegmentedItem(EphemeralConfigKind.file, title: L10n.t("临时文件", "Temp File")),
+                        PiTaskSegmentedItem(SecretSlotFormatPreset.env, title: ".env"),
+                        PiTaskSegmentedItem(SecretSlotFormatPreset.json, title: "JSON"),
+                        PiTaskSegmentedItem(SecretSlotFormatPreset.yaml, title: "YAML"),
+                        PiTaskSegmentedItem(SecretSlotFormatPreset.custom, title: L10n.t("其他文件", "Other")),
                     ],
                     compact: true
                 )
             }
 
-            if kind == .env {
-                PiTaskFormField(L10n.t("预设键名（逗号分隔）", "Keys (comma-separated)")) {
+            if formatPreset == .env {
+                PiTaskFormField(L10n.t("预设键名（逗号分隔，创建后也支持粘贴 .env / JSON / YAML）", "Keys (comma-separated)")) {
                     PiTaskTextField("STRIPE_KEY, DB_URL", text: $keysText, monospaced: true)
+                }
+            } else if formatPreset == .custom {
+                PiTaskFormField(L10n.t("文件扩展名", "File Extension")) {
+                    PiTaskTextField("pem / ini / toml / txt", text: $customExt, monospaced: true)
                 }
             }
 
@@ -303,11 +372,12 @@ private struct CreateSecretSlotSheet: View {
                     if let slot = try? appState.env.secrets.requestSlot(
                         id: id.isEmpty ? nil : id,
                         title: title.isEmpty ? nil : title,
-                        kind: kind,
+                        kind: resolvedKind,
                         scope: scope,
                         taskId: scope == .task ? appState.selectedTaskId : nil,
                         projectId: scope == .project ? appState.activeBrief?.task.projectId : nil,
-                        fields: kind == .env ? fields : [],
+                        fileExtension: resolvedExtension,
+                        fields: resolvedKind == .env ? fields : [],
                         ttlSeconds: ttlHours * 3600
                     ) {
                         appState.reloadAll()

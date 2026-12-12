@@ -155,6 +155,101 @@ public final class EphemeralConfigStore: Sendable {
         return result
     }
 
+    /// Parses a JSON object (`{"KEY": "value", "nested": {"k": "v"}}`) into a flat key-value map.
+    public static func parseJSON(_ text: String) -> [String: String] {
+        guard let data = text.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [:] }
+        var result: [String: String] = [:]
+        func flatten(_ obj: [String: Any], prefix: String) {
+            for (k, v) in obj {
+                let fullKey = prefix.isEmpty ? k : "\(prefix)_\(k)"
+                if let dict = v as? [String: Any] {
+                    flatten(dict, prefix: fullKey)
+                } else if let str = v as? String {
+                    result[fullKey] = str
+                } else if let num = v as? NSNumber {
+                    if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                        result[fullKey] = num.boolValue ? "true" : "false"
+                    } else {
+                        result[fullKey] = num.stringValue
+                    }
+                } else if !(v is NSNull) {
+                    result[fullKey] = String(describing: v)
+                }
+            }
+        }
+        flatten(raw, prefix: "")
+        return result
+    }
+
+    /// Parses YAML key-value mappings (`key: value`, including simple 2-space nested blocks & comments).
+    public static func parseYAML(_ text: String) -> [String: String] {
+        var result: [String: String] = [:]
+        var stack: [(indent: Int, key: String)] = []
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed == "---" || trimmed == "..." {
+                continue
+            }
+            let indent = rawLine.prefix(while: { $0 == " " || $0 == "\t" }).count
+            guard let colonIdx = trimmed.firstIndex(of: ":") else { continue }
+            let rawKey = String(trimmed[..<colonIdx]).trimmingCharacters(in: .whitespaces)
+            let key = rawKey.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            guard !key.isEmpty else { continue }
+
+            while let last = stack.last, last.indent >= indent {
+                stack.removeLast()
+            }
+
+            var val = String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+            if val.isEmpty {
+                stack.append((indent: indent, key: key))
+                continue
+            }
+            // Strip trailing inline comment when unquoted
+            if !val.hasPrefix("\"") && !val.hasPrefix("'"), let hashRange = val.range(of: " #") {
+                val = String(val[..<hashRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+            if (val.hasPrefix("\"") && val.hasSuffix("\"") && val.count >= 2)
+                || (val.hasPrefix("'") && val.hasSuffix("'") && val.count >= 2)
+            {
+                val = String(val.dropFirst().dropLast())
+                val = val
+                    .replacingOccurrences(of: "\\n", with: "\n")
+                    .replacingOccurrences(of: "\\\"", with: "\"")
+                    .replacingOccurrences(of: "\\\\", with: "\\")
+            }
+
+            let fullKey = (stack.map(\.key) + [key]).joined(separator: "_")
+            result[fullKey] = val
+        }
+        return result
+    }
+
+    /// Auto-detects and parses JSON, YAML, or `.env` text equally.
+    public static func parseStructuredConfig(_ text: String) -> (format: String, values: [String: String]) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ("env", [:]) }
+        if trimmed.hasPrefix("{") {
+            let parsed = parseJSON(trimmed)
+            if !parsed.isEmpty { return ("json", parsed) }
+        }
+        let envParsed = parseDotEnv(trimmed)
+        let yamlParsed = parseYAML(trimmed)
+        if yamlParsed.count > envParsed.count {
+            return ("yaml", yamlParsed)
+        }
+        if !envParsed.isEmpty {
+            return ("env", envParsed)
+        }
+        if !yamlParsed.isEmpty {
+            return ("yaml", yamlParsed)
+        }
+        return ("env", [:])
+    }
+
     @discardableResult
     public func purgeExpired(now: Date = Date()) -> Int {
         let fm = FileManager.default

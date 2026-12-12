@@ -196,6 +196,14 @@ enum SecretCommands {
             if let dotenvPath = parsed.option("from-dotenv") {
                 let raw = try String(contentsOfFile: dotenvPath, encoding: .utf8)
                 values = EphemeralConfigStore.parseDotEnv(raw)
+            } else if let jsonPath = parsed.option("from-json") {
+                let raw = try String(contentsOfFile: jsonPath, encoding: .utf8)
+                values = EphemeralConfigStore.parseJSON(raw)
+                fileContent = raw
+            } else if let yamlPath = parsed.option("from-yaml") {
+                let raw = try String(contentsOfFile: yamlPath, encoding: .utf8)
+                values = EphemeralConfigStore.parseYAML(raw)
+                fileContent = raw
             } else if let filePath = parsed.option("from-file") {
                 fileContent = try String(contentsOfFile: filePath, encoding: .utf8)
             } else {
@@ -239,6 +247,8 @@ enum SecretCommands {
                 command: parsed.passthrough,
                 workingDirectory: parsed.option("cwd"),
                 envFileVar: parsed.option("env-file-var"),
+                jsonFileVar: parsed.option("json-file-var"),
+                yamlFileVar: parsed.option("yaml-file-var"),
                 fileVar: parsed.option("file-var"),
                 redactOutput: redact
             )
