@@ -43,6 +43,8 @@ struct TaskInspectorPaneView: View {
 
     // Inline / Sheet quick-create states
     @State private var showAddMilestoneSheet = false
+    @State private var showStatusPopover = false
+    @State private var showProjectPopover = false
     @State private var newCheckpointSummary = ""
     @State private var newCheckpointLevel: CheckpointLevel = .ok
     @State private var newTodoTitle = ""
@@ -191,19 +193,18 @@ struct TaskInspectorPaneView: View {
             !brief.task.projectId.isEmpty && ($0.id == brief.task.projectId || $0.slug == brief.task.projectId)
         }
         return VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Task ID pill + Quick actions
             HStack(spacing: 8) {
                 Text(brief.task.id)
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(PiTaskModuleAccent.task.color)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 6.5)
                     .padding(.vertical, 2.5)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(PiTaskModuleAccent.task.color.opacity(0.14))
                     )
-                Text(brief.task.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
+
                 Spacer(minLength: 4)
 
                 if !isStandaloneWindow {
@@ -225,24 +226,74 @@ struct TaskInspectorPaneView: View {
                 .help(L10n.t("在访达中打开任务目录", "Open Task Folder in Finder"))
             }
 
-            // Status Menu + Parent Badge + Project Menu
+            // Row 2: Full task title (wraps cleanly, never truncated)
+            Text(brief.task.title)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+
+            // Row 3: Custom Status Pill + Parent Badge + Custom Project Pill
             HStack(spacing: 6) {
-                Menu {
-                    ForEach([TaskStatus.active, .todo, .done, .archived], id: \.self) { st in
-                        Button(statusLabel(st)) {
-                            appState.updateTaskStatus(taskId: brief.task.id, status: st)
+                let statusColor = taskStatusColor(brief.task.status)
+                Button {
+                    showStatusPopover.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                        Text(statusLabel(brief.task.status))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(statusColor)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(statusColor.opacity(0.8))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(statusColor.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().stroke(statusColor.opacity(showStatusPopover ? 0.55 : 0.28), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(L10n.t("切换任务状态", "Change task status"))
+                .popover(isPresented: $showStatusPopover, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach([TaskStatus.active, .todo, .done, .archived], id: \.self) { st in
+                            let isCur = brief.task.status == st
+                            let c = taskStatusColor(st)
+                            Button {
+                                appState.updateTaskStatus(taskId: brief.task.id, status: st)
+                                showStatusPopover = false
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Circle().fill(c).frame(width: 6.5, height: 6.5)
+                                    Text(statusLabel(st))
+                                        .font(.system(size: 12, weight: isCur ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                    Spacer(minLength: 12)
+                                    if isCur {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(c)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5.5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isCur ? c.opacity(0.14) : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                } label: {
-                    HStack(spacing: 3) {
-                        PiTaskStatusBadge(statusLabel(brief.task.status), tone: taskStatusTone(brief.task.status), showDot: true)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8.5))
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(6)
+                    .frame(width: 140)
+                    .background(PiTaskTheme.cardBackground)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
 
                 if let parent = brief.parent {
                     Button {
@@ -255,45 +306,93 @@ struct TaskInspectorPaneView: View {
                     .help(L10n.t("跳转到父任务 \(parent.id)", "Jump to parent \(parent.id)"))
                 }
 
-                Menu {
-                    Button {
-                        appState.updateTaskProject(taskId: brief.task.id, projectId: "")
-                    } label: {
-                        if brief.task.projectId.isEmpty {
-                            Label(L10n.t("未关联项目", "No Project"), systemImage: "checkmark")
-                        } else {
-                            Text(L10n.t("未关联项目", "No Project"))
-                        }
+                let hasProject = !brief.task.projectId.isEmpty
+                let currentProjectName: String = {
+                    guard hasProject else { return L10n.t("关联项目", "Project") }
+                    if let proj = linkedProject { return proj.name }
+                    return brief.task.projectId
+                }()
+                let projColor: Color = hasProject ? PiTaskTheme.infoColor : .secondary
+                Button {
+                    showProjectPopover.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(projColor)
+                        Text(currentProjectName)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(hasProject ? projColor : .secondary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(projColor.opacity(0.75))
                     }
-                    Divider()
-                    ForEach(appState.projects.filter { !$0.archived }) { project in
-                        let isSelected = brief.task.projectId == project.id || brief.task.projectId == project.slug
-                        Button {
-                            appState.updateTaskProject(taskId: brief.task.id, projectId: project.id)
-                        } label: {
-                            if isSelected {
-                                Label(project.name, systemImage: "checkmark")
-                            } else {
-                                Text(project.name)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(hasProject ? projColor.opacity(0.11) : PiTaskTheme.inputBackground, in: Capsule())
+                    .overlay(Capsule().stroke(showProjectPopover ? PiTaskTheme.accent.opacity(0.5) : (hasProject ? projColor.opacity(0.28) : PiTaskTheme.subtleBorder), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(L10n.t("设置或修改此任务所属的项目", "Assign project"))
+                .popover(isPresented: $showProjectPopover, arrowEdge: .bottom) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            projectPopoverOption(title: L10n.t("未关联项目", "No Project"), isSelected: brief.task.projectId.isEmpty) {
+                                appState.updateTaskProject(taskId: brief.task.id, projectId: "")
+                                showProjectPopover = false
+                            }
+                            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 3)
+                            ForEach(appState.projects.filter { !$0.archived }) { project in
+                                let isSelected = brief.task.projectId == project.id || brief.task.projectId == project.slug
+                                projectPopoverOption(title: project.name, isSelected: isSelected) {
+                                    appState.updateTaskProject(taskId: brief.task.id, projectId: project.id)
+                                    showProjectPopover = false
+                                }
                             }
                         }
+                        .padding(6)
                     }
-                } label: {
-                    let currentProjectName: String = {
-                        guard !brief.task.projectId.isEmpty else { return L10n.t("关联项目 ▾", "Project ▾") }
-                        if let proj = linkedProject {
-                            return "\(proj.name) ▾"
-                        }
-                        return "\(brief.task.projectId) ▾"
-                    }()
-                    PiTaskStatusBadge(currentProjectName, tone: brief.task.projectId.isEmpty ? .neutral : .info)
+                    .frame(minWidth: 165, maxWidth: 240, maxHeight: 240)
+                    .background(PiTaskTheme.cardBackground)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help(L10n.t("设置或修改此任务所属的项目", "Assign project"))
 
                 Spacer(minLength: 0)
             }
+        }
+    }
+
+    private func projectPopoverOption(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(isSelected ? PiTaskTheme.accent : .clear)
+                    .frame(width: 12)
+                Text(title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? PiTaskTheme.accent.opacity(0.14) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func taskStatusColor(_ status: TaskStatus) -> Color {
+        switch status {
+        case .active: return PiTaskTheme.okColor
+        case .todo: return PiTaskTheme.infoColor
+        case .done: return PiTaskModuleAccent.task.color
+        case .archived: return .secondary
         }
     }
 
@@ -832,8 +931,9 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func inboxTab(_ brief: TaskBrief) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 10) {
             PiTaskSectionLabel(L10n.t("自动唤醒策略", "Auto-Wake Policy"))
+            Spacer(minLength: 8)
             PiTaskSegmentedBar(
                 selection: Binding(
                     get: { brief.task.wakePolicy },
@@ -847,7 +947,8 @@ struct TaskInspectorPaneView: View {
                 compact: true
             )
         }
-        .pitaskCard(padding: 12)
+        .frame(maxWidth: .infinity)
+        .pitaskCard(padding: 10)
 
         if !brief.unreadInbox.isEmpty {
             HStack(spacing: 8) {
