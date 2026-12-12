@@ -668,6 +668,52 @@ public struct PiTaskTextField: View {
     }
 }
 
+public struct PiTaskTextArea: View {
+    private let placeholder: String
+    @Binding private var text: String
+    private let minHeight: CGFloat
+    private let monospaced: Bool
+
+    public init(
+        _ placeholder: String,
+        text: Binding<String>,
+        minHeight: CGFloat = 92,
+        monospaced: Bool = false
+    ) {
+        self.placeholder = placeholder
+        self._text = text
+        self.minHeight = minHeight
+        self.monospaced = monospaced
+    }
+
+    public var body: some View {
+        ZStack(alignment: .topLeading) {
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 12.5))
+                    .foregroundStyle(.secondary.opacity(0.65))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: $text)
+                .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 12.5))
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .frame(minHeight: minHeight)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(PiTaskTheme.inputBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(PiTaskTheme.strongBorder, lineWidth: 1)
+        )
+    }
+}
+
 public struct PiTaskSecureField: View {
     private let placeholder: String
     @Binding private var text: String

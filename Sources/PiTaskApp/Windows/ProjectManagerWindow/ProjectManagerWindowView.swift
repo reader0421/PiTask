@@ -7,13 +7,12 @@ struct ProjectManagerWindowView: View {
     @Bindable var appState: PiTaskAppState
     @State private var selectedProjectId: String?
     @State private var showCreateSheet = false
-    @State private var config = PiTaskConfig()
 
     var body: some View {
         VStack(spacing: 0) {
             PiTaskWindowHeader(
                 title: L10n.t("项目管理", "Projects"),
-                subtitle: L10n.t("逻辑项目 × 0..N 代码库 × 外部联动动作", "Projects × 0..N Repos × External Actions"),
+                subtitle: L10n.t("逻辑项目 × 0..N 代码库 × 外部快捷入口", "Projects × 0..N Repos × External Shortcuts"),
                 module: .project
             ) {
                 Button {
@@ -55,41 +54,6 @@ struct ProjectManagerWindowView: View {
                                 }
                             }
                         }
-
-                        Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            PiTaskSectionLabel(L10n.t("全局运行策略", "Global Preferences"))
-                            PiTaskFormField(L10n.t("子任务派发", "Subtask Dispatch")) {
-                                PiTaskSelect(
-                                    selection: $config.subtaskDispatchMode,
-                                    options: [
-                                        PiTaskSelectOption(SubtaskDispatchMode.confirm, title: L10n.t("人工确认（推荐）", "Confirm")),
-                                        PiTaskSelectOption(SubtaskDispatchMode.auto, title: L10n.t("自动开跑", "Auto Start")),
-                                    ],
-                                    compact: true
-                                )
-                                .onChange(of: config.subtaskDispatchMode) { _, _ in
-                                    try? config.save(to: appState.env.paths)
-                                }
-                            }
-
-                            PiTaskFormField(L10n.t("默认唤醒策略", "Default Wake")) {
-                                PiTaskSelect(
-                                    selection: $config.defaultWakePolicy,
-                                    options: [
-                                        PiTaskSelectOption(WakePolicy.manual, title: L10n.t("手动", "Manual")),
-                                        PiTaskSelectOption(WakePolicy.onAttention, title: L10n.t("高优唤醒", "Attention")),
-                                        PiTaskSelectOption(WakePolicy.always, title: L10n.t("总是唤醒", "Always")),
-                                    ],
-                                    compact: true
-                                )
-                                .onChange(of: config.defaultWakePolicy) { _, _ in
-                                    try? config.save(to: appState.env.paths)
-                                }
-                            }
-                        }
-                        .pitaskCard(padding: 10)
                     }
                     .padding(10)
                 }
@@ -109,7 +73,6 @@ struct ProjectManagerWindowView: View {
         }
         .background(PiTaskTheme.canvasBackground)
         .onAppear {
-            config = (try? PiTaskConfig.load(from: appState.env.paths)) ?? PiTaskConfig()
             if selectedProjectId == nil {
                 selectedProjectId = appState.projects.first?.id
             }
@@ -166,7 +129,11 @@ private struct ProjectDetailEditorView: View {
                         PiTaskTextField(L10n.t("项目名称", "Project Name"), text: $name)
                     }
                     PiTaskFormField(L10n.t("项目说明", "Description")) {
-                        PiTaskTextField(L10n.t("项目说明", "Description"), text: $description)
+                        PiTaskTextArea(
+                            L10n.t("记录项目背景、核心架构、线上地址或协作约定…", "Project overview, architecture notes, or conventions…"),
+                            text: $description,
+                            minHeight: 96
+                        )
                     }
                     HStack {
                         Spacer()
@@ -238,7 +205,12 @@ private struct ProjectDetailEditorView: View {
                 .pitaskCard(padding: 14)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    PiTaskSectionLabel(L10n.t("外部联动动作（无插件双向互联）", "External Actions (Plugin-Free Interop)"))
+                    VStack(alignment: .leading, spacing: 2) {
+                        PiTaskSectionLabel(L10n.t("外部快捷入口（URL / 命令）", "External Shortcuts (URL / Command)"))
+                        Text(L10n.t("为该项目绑定常用外部链接（如 GitHub、飞书文档、监控面板）或本地脚本，支持 {{project_slug}} 占位符。", "Bind quick external links (GitHub, docs, dashboards) or local commands using {{project_slug}}."))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(project.externalActions) { act in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -323,7 +295,7 @@ private struct CreateProjectSheet: View {
             }
 
             PiTaskFormField(L10n.t("项目简介（可选）", "Description (optional)")) {
-                PiTaskTextField(L10n.t("简述项目职责与边界", "Brief description"), text: $description)
+                PiTaskTextArea(L10n.t("简述项目职责、技术栈或边界…", "Brief description, stack, or scope…"), text: $description, minHeight: 88)
             }
 
             HStack {
