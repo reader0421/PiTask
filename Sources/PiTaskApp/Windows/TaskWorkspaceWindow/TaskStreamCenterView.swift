@@ -7,11 +7,13 @@ struct TaskStreamCenterView: View {
     @Bindable var appState: PiTaskAppState
     @State private var composerText = ""
     @State private var composerHeight: CGFloat = 38
+    @State private var isComposerIMEComposing = false
     @State private var attachedPaths: [String] = []
     @State private var showModelPopover = false
     @State private var showThinkingPopover = false
     @State private var showCommandsPopover = false
     @State private var showSessionActionsPopover = false
+    @State private var showUsagePopover = false
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -147,13 +149,56 @@ struct TaskStreamCenterView: View {
 
             Spacer()
 
-            if let usage = appState.usageByTask[taskId], usage.totalTokens > 0 {
-                let cwLabel: String = {
-                    guard appState.currentContextWindow > 0 else { return "\(usage.totalTokens) tok" }
-                    let pct = min(100, Int(Double(usage.totalTokens) / Double(appState.currentContextWindow) * 100.0))
-                    return "\(usage.totalTokens) tok (\(pct)%)"
+            let stats = appState.sessionStatsByTask[taskId]
+            let ctxTokens = stats?.contextTokens ?? (appState.usageByTask[taskId]?.totalTokens ?? 0)
+            let ctxWindow = stats?.contextWindow ?? appState.currentContextWindow
+            if ctxTokens > 0 || (stats?.totalTokens ?? 0) > 0 {
+                let pct: Double = {
+                    if let stats, stats.contextPercent > 0 { return stats.contextPercent }
+                    guard ctxWindow > 0 else { return 0 }
+                    return Double(ctxTokens) / Double(ctxWindow) * 100.0
                 }()
-                PiTaskStatusBadge(cwLabel, tone: .info)
+                let ctxColor: Color = pct >= 85 ? PiTaskTheme.errorColor : (pct >= 60 ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                Button {
+                    showUsagePopover.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(ctxColor)
+                            .frame(width: 6, height: 6)
+                        if ctxWindow > 0 {
+                            Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) / \(PiSessionStatsPopover.formatCompact(ctxWindow))")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            Text(String(format: "%.1f%%", min(100, pct)))
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(ctxColor)
+                        } else {
+                            Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) tok")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        }
+                        if let cost = stats?.cost, cost >= 0.001 {
+                            Text(String(format: "· $%.2f", cost))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background(showUsagePopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.inputBackground, in: Capsule())
+                    .overlay(Capsule().stroke(showUsagePopover ? ctxColor.opacity(0.55) : PiTaskTheme.subtleBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(L10n.t("点击查看上下文占用、缓存命中率与费用明细", "Click for context window, cache hit rate & cost breakdown"))
+                .popover(isPresented: $showUsagePopover, arrowEdge: .bottom) {
+                    PiSessionStatsPopover(
+                        appState: appState,
+                        taskId: taskId,
+                        segmentIndex: brief.activeSegmentIndex,
+                        status: status,
+                        isPresented: $showUsagePopover
+                    )
+                }
             }
 
             if appState.isCompactingByTask[taskId] ?? false {
@@ -246,7 +291,7 @@ struct TaskStreamCenterView: View {
                 }
 
                 ZStack(alignment: .topLeading) {
-                    if composerText.isEmpty {
+                    if composerText.isEmpty && !isComposerIMEComposing {
                         Text(status == .running
                              ? L10n.t("输入插话纠偏指令（Enter 实时纠偏，Shift+Enter 换行）…", "Type to steer or queue follow-up…")
                              : L10n.t("给 Pi 发送指令…（Enter 发送，Shift+Enter 换行）", "Message Pi… (Enter to send, Shift+Enter for newline)"))
@@ -260,6 +305,7 @@ struct TaskStreamCenterView: View {
                     BigThreeComposerTextView(
                         text: $composerText,
                         measuredHeight: $composerHeight,
+                        isComposing: $isComposerIMEComposing,
                         placeholder: "",
                         minHeight: 36,
                         maxHeight: 180

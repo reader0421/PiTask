@@ -404,6 +404,39 @@ public actor PiTaskStreamSession {
         ])
     }
 
+    public func getSessionStats() async throws -> PiSessionStats {
+        try await startIfNeeded()
+        let response = try await sendCommand(type: "get_session_stats", payload: [:])
+        var stats = PiSessionStats()
+        guard response.success, case let .object(data) = response.data else {
+            return stats
+        }
+        stats.userMessages = intField(data, "userMessages") ?? 0
+        stats.assistantMessages = intField(data, "assistantMessages") ?? 0
+        stats.toolCalls = intField(data, "toolCalls") ?? 0
+        stats.totalMessages = intField(data, "totalMessages") ?? 0
+        if case let .number(c) = data["cost"] {
+            stats.cost = c
+        }
+        if case let .object(tokens) = data["tokens"] {
+            stats.inputTokens = intField(tokens, "input") ?? 0
+            stats.outputTokens = intField(tokens, "output") ?? 0
+            stats.cacheReadTokens = intField(tokens, "cacheRead") ?? 0
+            stats.cacheWriteTokens = intField(tokens, "cacheWrite") ?? 0
+            stats.totalTokens = intField(tokens, "total") ?? (stats.inputTokens + stats.outputTokens)
+        }
+        if case let .object(ctx) = data["contextUsage"] {
+            stats.contextTokens = intField(ctx, "tokens") ?? 0
+            stats.contextWindow = intField(ctx, "contextWindow") ?? 0
+            if case let .number(pct) = ctx["percent"] {
+                stats.contextPercent = pct
+            } else if stats.contextWindow > 0 {
+                stats.contextPercent = Double(stats.contextTokens) / Double(stats.contextWindow) * 100.0
+            }
+        }
+        return stats
+    }
+
     public func respondToUIRequest(_ response: ExtensionUIResponse) async throws {
         guard pendingUIRequests[response.id] != nil else {
             throw PiTaskError.notFound("No pending extension_ui_request with id '\(response.id)'.")

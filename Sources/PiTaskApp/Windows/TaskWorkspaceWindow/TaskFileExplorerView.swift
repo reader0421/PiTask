@@ -275,9 +275,14 @@ struct TaskFileContentPreviewView: View {
                         Button {
                             onCopyText(content)
                         } label: {
-                            Label(L10n.t("复制内容", "Copy"), systemImage: "doc.on.clipboard")
+                            if standalone {
+                                Label(L10n.t("复制内容", "Copy"), systemImage: "doc.on.clipboard")
+                            } else {
+                                Image(systemName: "doc.on.clipboard")
+                            }
                         }
                         .buttonStyle(PiTaskGhostButtonStyle())
+                        .help(L10n.t("复制文件内容", "Copy File Content"))
                     }
 
                     Button {

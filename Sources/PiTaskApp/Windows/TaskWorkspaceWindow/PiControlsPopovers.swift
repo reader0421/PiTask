@@ -450,3 +450,202 @@ struct PiSessionActionsPopover: View {
         }
     }
 }
+
+// MARK: - Token & Context Usage Detail Popover
+
+struct PiSessionStatsPopover: View {
+    @Bindable var appState: PiTaskAppState
+    let taskId: String
+    let segmentIndex: Int
+    let status: TaskStreamStatus
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        let stats = appState.sessionStatsByTask[taskId]
+        let ctxTokens = stats?.contextTokens ?? (appState.usageByTask[taskId]?.totalTokens ?? 0)
+        let ctxWindow = stats?.contextWindow ?? appState.currentContextWindow
+        let ctxPct: Double = {
+            if let stats, stats.contextPercent > 0 { return stats.contextPercent }
+            guard ctxWindow > 0 else { return 0 }
+            return Double(ctxTokens) / Double(ctxWindow) * 100.0
+        }()
+        let ctxColor: Color = ctxPct >= 85 ? PiTaskTheme.errorColor : (ctxPct >= 60 ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+        let autoCompact = appState.autoCompactionEnabledByTask[taskId] ?? true
+
+        VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack(spacing: 8) {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(ctxColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L10n.t("上下文与 Token 消耗", "Context & Token Usage"))
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("\(appState.currentModelLabel) · " + L10n.t("第 \(segmentIndex) 段", "Segment #\(segmentIndex)"))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    appState.refreshSessionStats(for: taskId)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("刷新统计", "Refresh Stats"))
+            }
+
+            // Context Window Bar
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(L10n.t("当前上下文窗口", "Context Window"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Self.formatCompact(ctxTokens)) / \(ctxWindow > 0 ? Self.formatCompact(ctxWindow) : "—")")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    Text(String(format: "%.1f%%", min(100, ctxPct)))
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(ctxColor)
+                }
+                PiTaskProgressBar(value: min(100, ctxPct), tint: ctxColor, height: 6)
+                HStack {
+                    Text(autoCompact ? L10n.t("自动压缩：已开启", "Auto-compaction: On") : L10n.t("自动压缩：已关闭", "Auto-compaction: Off"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    if ctxWindow > 0 {
+                        let remaining = max(0, ctxWindow - ctxTokens)
+                        Text(L10n.t("剩余 \(Self.formatCompact(remaining))", "\(Self.formatCompact(remaining)) left"))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            .padding(10)
+            .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+
+            // Cumulative Segment Token Breakdown
+            if let stats {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.t("本段累计 Token 明细", "Segment Token Breakdown"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    statRow(L10n.t("输入 (Input)", "Input"), value: Self.formatFull(stats.inputTokens))
+                    statRow(L10n.t("输出 (Output)", "Output"), value: Self.formatFull(stats.outputTokens))
+                    statRow(
+                        L10n.t("缓存命中 (Cache Read)", "Cache Read"),
+                        value: Self.formatFull(stats.cacheReadTokens),
+                        badge: stats.cacheHitRate.map { String(format: "%.0f%%", $0) },
+                        badgeTone: .ok
+                    )
+                    if stats.cacheWriteTokens > 0 {
+                        statRow(L10n.t("缓存写入 (Cache Write)", "Cache Write"), value: Self.formatFull(stats.cacheWriteTokens))
+                    }
+
+                    Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 2)
+
+                    statRow(L10n.t("本段总计 (Total)", "Total"), value: Self.formatFull(stats.totalTokens), bold: true)
+                    if stats.cost > 0 {
+                        statRow(L10n.t("预估费用 (Cost)", "Estimated Cost"), value: String(format: "$%.4f", stats.cost), bold: true, valueColor: PiTaskTheme.okColor)
+                    }
+                }
+
+                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+                // Message & Tool Counters
+                HStack(spacing: 10) {
+                    miniStatPill(L10n.t("用户", "User"), "\(stats.userMessages)")
+                    miniStatPill(L10n.t("回复", "Asst"), "\(stats.assistantMessages)")
+                    miniStatPill(L10n.t("工具", "Tools"), "\(stats.toolCalls)")
+                    miniStatPill(L10n.t("总消息", "Msgs"), "\(stats.totalMessages)")
+                }
+            }
+
+            // Quick Actions
+            HStack(spacing: 8) {
+                Button {
+                    appState.compactSession(for: taskId)
+                    isPresented = false
+                } label: {
+                    Label(L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
+
+                Button {
+                    appState.triggerStructuredRelay(taskId: taskId)
+                    isPresented = false
+                } label: {
+                    Label(L10n.t("结构化接力", "Relay"), systemImage: "bolt.horizontal.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .disabled(status != .idle && status != .stopped)
+            }
+        }
+        .padding(14)
+        .frame(width: 320)
+        .background(PiTaskTheme.cardBackground)
+        .onAppear {
+            appState.refreshSessionStats(for: taskId)
+        }
+    }
+
+    private func statRow(
+        _ label: String,
+        value: String,
+        badge: String? = nil,
+        badgeTone: PiTaskBadgeTone = .neutral,
+        bold: Bool = false,
+        valueColor: Color = .primary
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 11.5, weight: bold ? .semibold : .regular))
+                .foregroundStyle(bold ? .primary : .secondary)
+            if let badge {
+                PiTaskStatusBadge(badge, tone: badgeTone)
+            }
+            Spacer()
+            Text(value)
+                .font(.system(size: 11.5, weight: bold ? .bold : .medium, design: .monospaced))
+                .foregroundStyle(valueColor)
+        }
+    }
+
+    private func miniStatPill(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(.primary)
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    static func formatCompact(_ n: Int) -> String {
+        if n >= 1_000_000 {
+            return String(format: "%.1fM", Double(n) / 1_000_000.0).replacingOccurrences(of: ".0M", with: "M")
+        }
+        if n >= 1_000 {
+            return String(format: "%.1fK", Double(n) / 1_000.0).replacingOccurrences(of: ".0K", with: "K")
+        }
+        return "\(n)"
+    }
+
+    static func formatFull(_ n: Int) -> String {
+        let fmt = NumberFormatter()
+        fmt.numberStyle = .decimal
+        return fmt.string(from: NSNumber(value: n)) ?? "\(n)"
+    }
+}

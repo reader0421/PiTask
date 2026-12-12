@@ -13,10 +13,12 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
     public let onSubmit: () -> Void
 
     @Binding public var measuredHeight: CGFloat
+    @Binding public var isComposing: Bool
 
     public init(
         text: Binding<String>,
         measuredHeight: Binding<CGFloat>,
+        isComposing: Binding<Bool> = .constant(false),
         placeholder: String,
         minHeight: CGFloat = 34,
         maxHeight: CGFloat = 180,
@@ -24,6 +26,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
     ) {
         self._text = text
         self._measuredHeight = measuredHeight
+        self._isComposing = isComposing
         self.placeholder = placeholder
         self.minHeight = minHeight
         self.maxHeight = maxHeight
@@ -46,6 +49,14 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.onSubmit = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onSubmit()
+        }
+        textView.onMarkedTextChanged = { [weak coordinator = context.coordinator] composing in
+            guard let coordinator else { return }
+            if coordinator.parent.isComposing != composing {
+                DispatchQueue.main.async {
+                    coordinator.parent.isComposing = composing
+                }
+            }
         }
         textView.isEditable = true
         textView.isSelectable = true
@@ -85,7 +96,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView else { return }
-        if textView.string != text {
+        if !textView.hasMarkedText(), textView.string != text {
             textView.string = text
             context.coordinator.recalculateHeight()
         }
@@ -102,7 +113,13 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             guard let tv = textView else { return }
-            if parent.text != tv.string {
+            let composing = tv.hasMarkedText()
+            if parent.isComposing != composing {
+                DispatchQueue.main.async {
+                    self.parent.isComposing = composing
+                }
+            }
+            if !composing, parent.text != tv.string {
                 parent.text = tv.string
             }
             recalculateHeight()
@@ -127,6 +144,17 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
 
 final class ComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
+    var onMarkedTextChanged: ((Bool) -> Void)?
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onMarkedTextChanged?(hasMarkedText())
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        onMarkedTextChanged?(false)
+    }
 
     override func keyDown(with event: NSEvent) {
         // Return / Numpad Enter

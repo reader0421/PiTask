@@ -57,6 +57,7 @@ public final class PiTaskAppState {
     public var streamingTextByTask: [String: String] = [:]
     public var streamingThinkingByTask: [String: String] = [:]
     public var usageByTask: [String: PiUsageSnapshot] = [:]
+    public var sessionStatsByTask: [String: PiSessionStats] = [:]
     public var pendingUIRequestsByTask: [String: [ExtensionUIRequest]] = [:]
     public var selectedThinkingLevel: ThinkingLevel = .medium
     public var currentModelLabel: String = "pi default"
@@ -449,10 +450,23 @@ public final class PiTaskAppState {
         isCompactingByTask[taskId] = snap.isCompacting
     }
 
+    public func refreshSessionStats(for taskId: String) {
+        Task {
+            guard let sess = try? await runtime.session(for: taskId) else { return }
+            if let stats = try? await sess.getSessionStats() {
+                self.sessionStatsByTask[taskId] = stats
+                if stats.contextWindow > 0 {
+                    self.currentContextWindow = stats.contextWindow
+                }
+            }
+        }
+    }
+
     public func loadPiCapabilities(for taskId: String, force: Bool = false) {
         if isLoadingPiCapabilities { return }
         if !force && !availableModels.isEmpty {
             Task { await refreshLiveModelLabel(for: taskId) }
+            refreshSessionStats(for: taskId)
             return
         }
         isLoadingPiCapabilities = true
@@ -463,16 +477,21 @@ public final class PiTaskAppState {
                 async let stateSnap = sess.getStateSnapshot()
                 async let models = sess.getAvailableModels()
                 async let commands = sess.getCommands()
+                async let stats = sess.getSessionStats()
 
                 let snap = try await stateSnap
                 let fetchedModels = try await models
                 let fetchedCommands = try await commands
+                let fetchedStats = try? await stats
 
                 self.applySessionSnapshot(snap, for: taskId)
                 if !fetchedModels.isEmpty {
                     self.availableModels = fetchedModels
                 }
                 self.availableCommands = fetchedCommands
+                if let fetchedStats {
+                    self.sessionStatsByTask[taskId] = fetchedStats
+                }
             } catch {
                 self.errorBanner = error.localizedDescription
             }
@@ -991,6 +1010,7 @@ public final class PiTaskAppState {
             turnEndedCounter += 1
             hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
             reloadAll()
+            refreshSessionStats(for: taskId)
 
         case .wakeDispatched, .wakeCircuitBreakerTripped, .processExited, .stderrLine:
             break

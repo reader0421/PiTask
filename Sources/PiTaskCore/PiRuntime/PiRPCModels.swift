@@ -229,6 +229,58 @@ public struct PiCommandInfo: Codable, Sendable, Equatable, Identifiable, Hashabl
     }
 }
 
+public struct PiSessionStats: Sendable, Equatable {
+    public var userMessages: Int
+    public var assistantMessages: Int
+    public var toolCalls: Int
+    public var totalMessages: Int
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var cacheReadTokens: Int
+    public var cacheWriteTokens: Int
+    public var totalTokens: Int
+    public var cost: Double
+    public var contextTokens: Int
+    public var contextWindow: Int
+    public var contextPercent: Double
+
+    public init(
+        userMessages: Int = 0,
+        assistantMessages: Int = 0,
+        toolCalls: Int = 0,
+        totalMessages: Int = 0,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        cacheReadTokens: Int = 0,
+        cacheWriteTokens: Int = 0,
+        totalTokens: Int = 0,
+        cost: Double = 0,
+        contextTokens: Int = 0,
+        contextWindow: Int = 0,
+        contextPercent: Double = 0
+    ) {
+        self.userMessages = userMessages
+        self.assistantMessages = assistantMessages
+        self.toolCalls = toolCalls
+        self.totalMessages = totalMessages
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.totalTokens = totalTokens
+        self.cost = cost
+        self.contextTokens = contextTokens
+        self.contextWindow = contextWindow
+        self.contextPercent = contextPercent
+    }
+
+    public var cacheHitRate: Double? {
+        let denom = inputTokens + cacheReadTokens
+        guard denom > 0 else { return nil }
+        return Double(cacheReadTokens) / Double(denom) * 100.0
+    }
+}
+
 public struct PiSessionStateSnapshot: Sendable, Equatable {
     public var provider: String
     public var modelId: String
