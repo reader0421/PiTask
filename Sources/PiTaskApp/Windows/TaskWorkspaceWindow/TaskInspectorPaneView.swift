@@ -92,14 +92,13 @@ struct TaskInspectorPaneView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, 10)
+                .padding(.bottom, (isStandaloneWindow && tab == .files) ? 10 : 4)
                 .background(PiTaskTheme.sidebarBackground)
 
-                Rectangle()
-                    .fill(PiTaskTheme.subtleBorder)
-                    .frame(height: 1)
-
                 if isStandaloneWindow && tab == .files {
+                    Rectangle()
+                        .fill(PiTaskTheme.subtleBorder)
+                        .frame(height: 1)
                     standaloneFilesSplitTab(brief)
                 } else {
                     ScrollView {
