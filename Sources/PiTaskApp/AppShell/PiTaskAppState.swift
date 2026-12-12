@@ -908,16 +908,30 @@ public final class PiTaskAppState {
             }
 
         case let .messageCompleted(taskId, role, text, thinking, usage):
-            streamingTextByTask[taskId] = ""
-            streamingThinkingByTask[taskId] = ""
+            guard role == "user" || role == "assistant" else { return }
+            if role == "assistant" {
+                streamingTextByTask[taskId] = ""
+                streamingThinkingByTask[taskId] = ""
+            }
             if let usage {
                 usageByTask[taskId] = usage
             }
             if !text.isEmpty || !thinking.isEmpty {
-                let segIdx = activeBrief?.activeSegmentIndex ?? 1
-                timelineByTask[taskId, default: []].append(
-                    .message(id: "msg-\(UUID().uuidString)", segmentIndex: segIdx, role: role, text: text, thinking: thinking, timestamp: ISO8601Clock.nowString())
-                )
+                let existing = timelineByTask[taskId] ?? []
+                // Deduplicate echoed `role == "user"` message that was already optimistically appended in `sendPrompt`
+                let isDuplicateUserEcho: Bool = {
+                    guard role == "user",
+                          case let .message(_, _, lastRole, lastText, _, _) = existing.last,
+                          lastRole == "user"
+                    else { return false }
+                    return lastText.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }()
+                if !isDuplicateUserEcho {
+                    let segIdx = activeBrief?.activeSegmentIndex ?? 1
+                    timelineByTask[taskId, default: []].append(
+                        .message(id: "msg-\(UUID().uuidString)", segmentIndex: segIdx, role: role, text: text, thinking: thinking, timestamp: ISO8601Clock.nowString())
+                    )
+                }
             }
 
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
@@ -933,7 +947,7 @@ public final class PiTaskAppState {
                 id: entryId,
                 segmentIndex: segIdx,
                 toolName: toolName,
-                summary: String(resultText.prefix(240)),
+                summary: String(resultText.prefix(4000)),
                 isPiTaskTool: isPiTaskTool,
                 isError: isError
             )

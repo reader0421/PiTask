@@ -111,6 +111,14 @@ struct TaskWorkspaceWindowView: View {
                     .help(L10n.t("刷新 (⌘R)", "Refresh (⌘R)"))
 
                     Button {
+                        openWindow(id: "settings")
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .help(L10n.t("设置 (⌘,)", "Settings (⌘,)"))
+
+                    Button {
                         withAnimation(.easeInOut(duration: 0.16)) {
                             showInspector.toggle()
                         }

@@ -105,6 +105,15 @@ struct MenuBarContentView: View {
             }
             .buttonStyle(.borderless)
 
+            Button {
+                openWindow(id: "settings")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label(L10n.t("打开设置…", "Open Settings…"), systemImage: "gearshape")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+
             Divider()
 
             Button(L10n.t("退出 PiTask", "Quit PiTask")) {

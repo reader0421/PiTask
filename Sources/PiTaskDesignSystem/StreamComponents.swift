@@ -76,6 +76,7 @@ public struct PiTaskToolCapsuleView: View {
     public let toolName: String
     public let summary: String
     public let isError: Bool
+    @State private var expanded = false
 
     public init(toolName: String, summary: String, isError: Bool = false) {
         self.toolName = toolName
@@ -84,29 +85,69 @@ public struct PiTaskToolCapsuleView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: iconName)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isError ? .red : .accentColor)
-            Text(displayTitle)
-                .font(.caption.weight(.semibold))
-            if !summary.isEmpty {
-                Text(summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        let oneLine = humanReadableSummary
+        let canExpand = !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && summary != "Running…"
+
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if canExpand {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        expanded.toggle()
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isError ? PiTaskTheme.errorColor : PiTaskTheme.accent)
+                    Text(displayTitle)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    if !oneLine.isEmpty {
+                        Text(oneLine)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                    if canExpand {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6.5)
+                .background((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.24), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
+            .buttonStyle(.plain)
+
+            if expanded && canExpand {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    Text(summary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 240)
+                .padding(10)
+                .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.10))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.25), lineWidth: 1))
     }
 
     private var iconName: String {
         switch toolName {
+        case "pitask_brief": return "doc.text.magnifyingglass"
         case "pitask_milestone": return "flag.checkered"
         case "pitask_checkpoint": return "checkmark.seal"
         case "pitask_inbox_send", "pitask_inbox_ack": return "tray.full"
@@ -118,7 +159,65 @@ public struct PiTaskToolCapsuleView: View {
     }
 
     private var displayTitle: String {
-        toolName.replacingOccurrences(of: "pitask_", with: "").replacingOccurrences(of: "_", with: " ").capitalized
+        switch toolName {
+        case "pitask_brief": return L10n.t("任务简报", "Task Brief")
+        case "pitask_milestone": return L10n.t("里程碑", "Milestone")
+        case "pitask_checkpoint": return L10n.t("检查点", "Checkpoint")
+        case "pitask_inbox_send": return L10n.t("投递收件箱", "Send Inbox")
+        case "pitask_inbox_ack": return L10n.t("已读收件箱", "Ack Inbox")
+        case "pitask_subtask_spawn": return L10n.t("派发子任务", "Spawn Subtask")
+        case "pitask_list": return L10n.t("结构化清单", "Structured List")
+        case "pitask_secret_request": return L10n.t("申请临时凭据", "Request Secret")
+        case "pitask_secret_exec": return L10n.t("注入执行", "Secret Exec")
+        default:
+            return toolName.replacingOccurrences(of: "pitask_", with: "").replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    private var humanReadableSummary: String {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        if trimmed == "Running…" { return L10n.t("执行中…", "Running…") }
+
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            if toolName == "pitask_brief" {
+                var parts: [String] = []
+                if let task = json["task"] as? [String: Any] {
+                    if let tid = task["id"] as? String { parts.append(tid) }
+                    if let title = task["title"] as? String, !title.isEmpty { parts.append(title) }
+                }
+                if let ms = json["milestones"] as? [Any] {
+                    parts.append(L10n.t("\(ms.count) 里程碑", "\(ms.count) milestones"))
+                }
+                if let unread = json["unread_inbox"] as? [Any], !unread.isEmpty {
+                    parts.append(L10n.t("\(unread.count) 未读", "\(unread.count) unread"))
+                }
+                if let todos = json["open_todos"] as? [Any], !todos.isEmpty {
+                    parts.append(L10n.t("\(todos.count) 待办", "\(todos.count) todos"))
+                }
+                if !parts.isEmpty {
+                    return parts.joined(separator: " · ")
+                }
+            }
+            if let s = json["summary"] as? String, !s.isEmpty { return s }
+            if let m = json["message"] as? String, !m.isEmpty { return m }
+            if let t = json["title"] as? String, !t.isEmpty {
+                if let id = json["id"] as? String { return "\(id) · \(t)" }
+                return t
+            }
+            if let err = json["error"] as? String, !err.isEmpty { return err }
+            return L10n.t("已完成（点击展开 JSON 详情）", "Completed (click to inspect JSON)")
+        }
+
+        return trimmed
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .prefix(2)
+            .joined(separator: " ")
     }
 }
 

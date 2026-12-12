@@ -83,6 +83,18 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 880, height: 580)
 
+        Window(L10n.t("设置", "Settings"), id: "settings") {
+            SettingsWindowView(appState: appState)
+                .pitaskWindowChrome()
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 860, height: 600)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                OpenSettingsCommandButton()
+            }
+        }
+
         MenuBarExtra {
             MenuBarContentView(appState: appState)
         } label: {
@@ -94,5 +106,17 @@ struct PiTaskApp: App {
             }
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct OpenSettingsCommandButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(L10n.t("设置…", "Settings…")) {
+            openWindow(id: "settings")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        .keyboardShortcut(",", modifiers: .command)
     }
 }

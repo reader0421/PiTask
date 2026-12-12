@@ -626,13 +626,15 @@ public actor PiTaskStreamSession {
             if currentMessageRole == "assistant" && !finalText.isEmpty {
                 lastAssistantText = finalText
             }
-            await eventHandler(.messageCompleted(
-                taskId: taskId,
-                role: currentMessageRole,
-                text: finalText,
-                thinking: finalThinking,
-                usage: usage
-            ))
+            if currentMessageRole == "user" || currentMessageRole == "assistant" {
+                await eventHandler(.messageCompleted(
+                    taskId: taskId,
+                    role: currentMessageRole,
+                    text: finalText,
+                    thinking: finalThinking,
+                    usage: usage
+                ))
+            }
             currentMessageText = ""
             currentMessageThinking = ""
 
