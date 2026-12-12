@@ -650,6 +650,8 @@ private struct NativeLogTextView: NSViewRepresentable {
 
         scrollView.documentView = textView
         scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
+        textView.postsFrameChangedNotifications = true
 
         context.coordinator.attach(scrollView: scrollView, textView: textView)
         return scrollView
@@ -658,14 +660,16 @@ private struct NativeLogTextView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         context.coordinator.isFollowingBinding = $isFollowing
+        context.coordinator.wrapLines = wrapLines
 
         scrollView.hasHorizontalScroller = !wrapLines
         if let container = textView.textContainer {
             if container.widthTracksTextView != wrapLines {
                 container.widthTracksTextView = wrapLines
                 textView.isHorizontallyResizable = !wrapLines
+                let targetWidth = max(200, scrollView.contentSize.width - textView.textContainerInset.width * 2)
                 container.containerSize = NSSize(
-                    width: wrapLines ? max(200, scrollView.contentSize.width) : CGFloat.greatestFiniteMagnitude,
+                    width: wrapLines ? targetWidth : CGFloat.greatestFiniteMagnitude,
                     height: CGFloat.greatestFiniteMagnitude
                 )
             }
@@ -688,33 +692,28 @@ private struct NativeLogTextView: NSViewRepresentable {
                 }
                 scrollView.contentView.scroll(to: savedOrigin)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
+                context.coordinator.isProgrammaticUpdate = false
             } else {
-                scrollToBottom(scrollView: scrollView, textView: textView)
+                context.coordinator.scrollToBottomNowAndAfterLayout()
             }
-            context.coordinator.isProgrammaticUpdate = false
         } else if isFollowing, textView.selectedRange().length == 0 {
-            context.coordinator.isProgrammaticUpdate = true
-            scrollToBottom(scrollView: scrollView, textView: textView)
-            context.coordinator.isProgrammaticUpdate = false
+            if !context.coordinator.hasPerformedInitialScroll || !context.coordinator.isAtBottom() {
+                context.coordinator.scrollToBottomNowAndAfterLayout()
+            }
         }
-    }
-
-    private func scrollToBottom(scrollView: NSScrollView, textView: NSTextView) {
-        textView.layoutManager?.ensureLayout(for: textView.textContainer!)
-        let docHeight = textView.bounds.height
-        let visibleHeight = scrollView.contentView.bounds.height
-        let targetY = max(0, docHeight - visibleHeight)
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     @MainActor
     final class Coordinator: NSObject {
         var isFollowingBinding: Binding<Bool>
+        var wrapLines: Bool = true
         var isProgrammaticUpdate = false
+        var hasPerformedInitialScroll = false
         private weak var scrollView: NSScrollView?
         private weak var textView: NSTextView?
         nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
+        nonisolated(unsafe) private var clipFrameObserver: NSObjectProtocol?
+        nonisolated(unsafe) private var docFrameObserver: NSObjectProtocol?
 
         init(isFollowing: Binding<Bool>) {
             self.isFollowingBinding = isFollowing
@@ -724,14 +723,21 @@ private struct NativeLogTextView: NSViewRepresentable {
             if let boundsObserver {
                 NotificationCenter.default.removeObserver(boundsObserver)
             }
+            if let clipFrameObserver {
+                NotificationCenter.default.removeObserver(clipFrameObserver)
+            }
+            if let docFrameObserver {
+                NotificationCenter.default.removeObserver(docFrameObserver)
+            }
         }
 
         func attach(scrollView: NSScrollView, textView: NSTextView) {
             self.scrollView = scrollView
             self.textView = textView
-            if let boundsObserver {
-                NotificationCenter.default.removeObserver(boundsObserver)
-            }
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+            if let clipFrameObserver { NotificationCenter.default.removeObserver(clipFrameObserver) }
+            if let docFrameObserver { NotificationCenter.default.removeObserver(docFrameObserver) }
+
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification,
                 object: scrollView.contentView,
@@ -741,16 +747,107 @@ private struct NativeLogTextView: NSViewRepresentable {
                     self?.handleUserScroll()
                 }
             }
+
+            clipFrameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleLayoutFrameChanged()
+                }
+            }
+
+            docFrameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: textView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleLayoutFrameChanged()
+                }
+            }
+        }
+
+        func isAtBottom(tolerance: CGFloat = 12) -> Bool {
+            guard let scrollView, let textView else { return true }
+            let visibleRect = scrollView.contentView.bounds
+            guard visibleRect.height > 1 else { return false }
+            let docHeight = resolvedDocumentHeight(textView: textView)
+            return docHeight - (visibleRect.origin.y + visibleRect.height) <= tolerance
+        }
+
+        func scrollToBottomNowAndAfterLayout() {
+            scrollToBottom()
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
+                      self.isFollowingBinding.wrappedValue,
+                      let textView = self.textView,
+                      textView.selectedRange().length == 0
+                else { return }
+                self.scrollToBottom()
+            }
+        }
+
+        func scrollToBottom() {
+            guard let scrollView, let textView, let container = textView.textContainer else { return }
+            isProgrammaticUpdate = true
+            defer { isProgrammaticUpdate = false }
+
+            let clipSize = scrollView.contentView.bounds.size
+            if wrapLines, clipSize.width > 1 {
+                if abs(textView.frame.width - clipSize.width) > 0.5 {
+                    textView.setFrameSize(NSSize(width: clipSize.width, height: textView.frame.height))
+                }
+                let insetWidth = textView.textContainerInset.width * 2
+                let targetContainerWidth = max(1, clipSize.width - insetWidth)
+                if abs(container.containerSize.width - targetContainerWidth) > 0.5 {
+                    container.containerSize = NSSize(width: targetContainerWidth, height: CGFloat.greatestFiniteMagnitude)
+                }
+            }
+
+            textView.layoutManager?.ensureLayout(for: container)
+            let docHeight = resolvedDocumentHeight(textView: textView)
+            if docHeight > textView.frame.height {
+                textView.setFrameSize(NSSize(width: max(textView.frame.width, clipSize.width), height: docHeight))
+            }
+
+            let visibleHeight = scrollView.contentView.bounds.height
+            guard visibleHeight > 1 else { return }
+            let targetY = max(0, docHeight - visibleHeight)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            hasPerformedInitialScroll = true
+        }
+
+        private func resolvedDocumentHeight(textView: NSTextView) -> CGFloat {
+            if let lm = textView.layoutManager, let container = textView.textContainer {
+                let used = lm.usedRect(for: container).height + textView.textContainerInset.height * 2
+                return max(textView.bounds.height, used)
+            }
+            return textView.bounds.height
+        }
+
+        private func handleLayoutFrameChanged() {
+            guard !isProgrammaticUpdate,
+                  isFollowingBinding.wrappedValue,
+                  let textView,
+                  textView.selectedRange().length == 0
+            else { return }
+            scrollToBottom()
         }
 
         private func handleUserScroll() {
             guard !isProgrammaticUpdate,
+                  hasPerformedInitialScroll,
                   let scrollView,
-                  let textView
+                  let textView,
+                  scrollView.window != nil
             else { return }
 
             let visibleRect = scrollView.contentView.bounds
-            let docHeight = textView.bounds.height
+            guard visibleRect.height > 1 else { return }
+            let docHeight = resolvedDocumentHeight(textView: textView)
             let distanceFromBottom = docHeight - (visibleRect.origin.y + visibleRect.height)
 
             if distanceFromBottom > 28 {
