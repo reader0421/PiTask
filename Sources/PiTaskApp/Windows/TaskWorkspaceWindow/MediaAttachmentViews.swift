@@ -492,3 +492,112 @@ struct ImageLightboxSheet: View {
         .background(PiTaskTheme.canvasBackground)
     }
 }
+
+// MARK: - In-Window Local File Preview Sheet (Zero Context-Switch Fallback)
+
+struct LocalFilePreviewItem: Identifiable {
+    let id = UUID()
+    let path: String
+    let line: Int?
+}
+
+struct LocalFilePreviewSheet: View {
+    let item: LocalFilePreviewItem
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    private var fileURL: URL { URL(fileURLWithPath: item.path) }
+    private var fileName: String { fileURL.lastPathComponent }
+    private var fileExt: String { fileURL.pathExtension.lowercased() }
+
+    private var fileText: String? {
+        guard let data = try? Data(contentsOf: fileURL), data.count <= 2_000_000 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                let meta = PiTaskMediaHelper.fileIconAndColor(for: item.path)
+                Image(systemName: meta.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(meta.color)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(fileName)
+                            .font(.system(size: 13, weight: .semibold))
+                        if let line = item.line {
+                            PiTaskStatusBadge("L\(line)", tone: .info)
+                        }
+                    }
+                    Text(item.path)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer()
+
+                if let text = fileText {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { copied = false }
+                    } label: {
+                        Label(copied ? L10n.t("已复制", "Copied") : L10n.t("复制内容", "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                }
+
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("在访达中显示", "Reveal in Finder"))
+
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(PiTaskTheme.headerBackground)
+
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+            if let text = fileText {
+                ScrollView([.vertical, .horizontal]) {
+                    if fileExt == "md" || fileExt == "markdown" {
+                        StreamingMarkdownView(text, baseDirectory: fileURL.deletingLastPathComponent().path)
+                            .padding(18)
+                    } else {
+                        Text(NativeSyntaxHighlighter.highlight(code: text, language: fileExt))
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .lineSpacing(4)
+                            .textSelection(.enabled)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .background(PiTaskTheme.canvasBackground)
+            } else {
+                PiTaskEmptyState(
+                    icon: "doc.questionmark",
+                    title: L10n.t("无法作为文本预览", "Cannot Preview as Text"),
+                    subtitle: item.path
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 680, idealWidth: 860, maxWidth: 1120, minHeight: 500, idealHeight: 640, maxHeight: 820)
+        .background(PiTaskTheme.canvasBackground)
+    }
+}

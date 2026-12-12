@@ -2,12 +2,26 @@ import AppKit
 import SwiftUI
 
 /// Pure native SwiftUI streaming Markdown renderer modeled after Claude Desktop / ChatGPT / Codex:
-/// clean editorial typography (14pt prose, generous line spacing, headings, blockquotes, lists, and fenced code blocks).
+/// - Clean editorial typography (14pt prose, headings, blockquotes, lists, dividers)
+/// - Inline local Markdown image rendering (`![alt](path)`) with click-to-preview & copy-image
+/// - In-window link interception for local files (relative paths, `file://`, and plain-text `/Users/...` paths)
+/// - Native dark/light-adaptive syntax highlighting for fenced code blocks
 public struct StreamingMarkdownView: View {
     public let markdown: String
+    public let baseDirectory: String?
+    public let onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)?
+    public let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
 
-    public init(_ markdown: String) {
+    public init(
+        _ markdown: String,
+        baseDirectory: String? = nil,
+        onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)? = nil,
+        onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)? = nil
+    ) {
         self.markdown = markdown
+        self.baseDirectory = baseDirectory
+        self.onPreviewImage = onPreviewImage
+        self.onOpenLocalPath = onOpenLocalPath
     }
 
     public var body: some View {
@@ -17,7 +31,9 @@ public struct StreamingMarkdownView: View {
                 case let .heading(level, text):
                     InlineMarkdownText(
                         text: text,
-                        font: headingFont(for: level)
+                        font: headingFont(for: level),
+                        baseDirectory: baseDirectory,
+                        onOpenLocalPath: onOpenLocalPath
                     )
                     .padding(.top, level <= 2 ? 6 : 3)
 
@@ -26,8 +42,13 @@ public struct StreamingMarkdownView: View {
                         RoundedRectangle(cornerRadius: 1.5)
                             .fill(PiTaskTheme.accent.opacity(0.6))
                             .frame(width: 3)
-                        InlineMarkdownText(text: text, font: .system(size: 13.5))
-                            .foregroundStyle(.secondary)
+                        InlineMarkdownText(
+                            text: text,
+                            font: .system(size: 13.5),
+                            baseDirectory: baseDirectory,
+                            onOpenLocalPath: onOpenLocalPath
+                        )
+                        .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 2)
 
@@ -36,7 +57,12 @@ public struct StreamingMarkdownView: View {
                         Text("•")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(.secondary)
-                        InlineMarkdownText(text: text, font: .system(size: 14))
+                        InlineMarkdownText(
+                            text: text,
+                            font: .system(size: 14),
+                            baseDirectory: baseDirectory,
+                            onOpenLocalPath: onOpenLocalPath
+                        )
                     }
                     .padding(.leading, 4)
 
@@ -45,7 +71,12 @@ public struct StreamingMarkdownView: View {
                         Text(prefix)
                             .font(.system(size: 13.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(.secondary)
-                        InlineMarkdownText(text: text, font: .system(size: 14))
+                        InlineMarkdownText(
+                            text: text,
+                            font: .system(size: 14),
+                            baseDirectory: baseDirectory,
+                            onOpenLocalPath: onOpenLocalPath
+                        )
                     }
                     .padding(.leading, 4)
 
@@ -55,8 +86,22 @@ public struct StreamingMarkdownView: View {
                         .frame(height: 1)
                         .padding(.vertical, 4)
 
+                case let .image(alt, source):
+                    MarkdownInlineImageView(
+                        alt: alt,
+                        source: source,
+                        baseDirectory: baseDirectory,
+                        onPreviewImage: onPreviewImage,
+                        onOpenLocalPath: onOpenLocalPath
+                    )
+
                 case let .prose(text):
-                    InlineMarkdownText(text: text, font: .system(size: 14))
+                    InlineMarkdownText(
+                        text: text,
+                        font: .system(size: 14),
+                        baseDirectory: baseDirectory,
+                        onOpenLocalPath: onOpenLocalPath
+                    )
 
                 case let .code(language, code):
                     CodeFenceBlockView(language: language, code: code)
@@ -80,6 +125,7 @@ public struct StreamingMarkdownView: View {
         case bullet(String)
         case numbered(prefix: String, text: String)
         case divider
+        case image(alt: String, source: String)
         case prose(String)
         case code(language: String, code: String)
     }
@@ -127,7 +173,10 @@ public struct StreamingMarkdownView: View {
                 continue
             }
 
-            if trimmed == "---" || trimmed == "***" {
+            if let parsedImage = parseStandaloneImageLine(trimmed) {
+                flushProse()
+                blocks.append(.image(alt: parsedImage.alt, source: parsedImage.source))
+            } else if trimmed == "---" || trimmed == "***" {
                 flushProse()
                 blocks.append(.divider)
             } else if trimmed.hasPrefix("### ") {
@@ -167,33 +216,285 @@ public struct StreamingMarkdownView: View {
         }
         return blocks
     }
+
+    private static func parseStandaloneImageLine(_ trimmed: String) -> (alt: String, source: String)? {
+        guard trimmed.hasPrefix("!["),
+              let midRange = trimmed.range(of: "]("),
+              trimmed.hasSuffix(")")
+        else { return nil }
+        let alt = String(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 2)..<midRange.lowerBound])
+        var src = String(trimmed[midRange.upperBound..<trimmed.index(before: trimmed.endIndex)])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip optional markdown title `"..."` after URL
+        if let quoteSpace = src.range(of: " \""), src.hasSuffix("\"") {
+            src = String(src[..<quoteSpace.lowerBound]).trimmingCharacters(in: .whitespaces)
+        }
+        if src.hasPrefix("<") && src.hasSuffix(">") && src.count > 2 {
+            src = String(src.dropFirst().dropLast())
+        }
+        guard !src.isEmpty else { return nil }
+        return (alt, src)
+    }
+
+    static func resolveLocalPath(_ raw: String, baseDirectory: String?) -> (path: String, line: Int?)? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.hasPrefix("http://") || cleaned.hasPrefix("https://") || cleaned.hasPrefix("mailto:") {
+            return nil
+        }
+
+        var lineNumber: Int? = nil
+        if cleaned.hasPrefix("file://"), let url = URL(string: cleaned) {
+            if let frag = url.fragment {
+                if frag.hasPrefix("L"), let n = Int(frag.dropFirst().prefix(while: \.isNumber)) {
+                    lineNumber = n
+                } else if let n = Int(frag) {
+                    lineNumber = n
+                }
+            }
+            cleaned = url.path
+        } else {
+            cleaned = cleaned.removingPercentEncoding ?? cleaned
+            // Parse optional `:123` or `#L123` suffix
+            if let hashIdx = cleaned.lastIndex(of: "#") {
+                let frag = String(cleaned[cleaned.index(after: hashIdx)...])
+                if frag.hasPrefix("L"), let n = Int(frag.dropFirst().prefix(while: \.isNumber)) {
+                    lineNumber = n
+                    cleaned = String(cleaned[..<hashIdx])
+                }
+            } else if let colonIdx = cleaned.lastIndex(of: ":") {
+                let tail = String(cleaned[cleaned.index(after: colonIdx)...])
+                if !tail.isEmpty, tail.allSatisfy(\.isNumber), let n = Int(tail) {
+                    lineNumber = n
+                    cleaned = String(cleaned[..<colonIdx])
+                }
+            }
+        }
+
+        if cleaned.hasPrefix("~") {
+            cleaned = (cleaned as NSString).expandingTildeInPath
+        }
+        if cleaned.hasPrefix("/") {
+            return (URL(fileURLWithPath: cleaned).standardizedFileURL.path, lineNumber)
+        }
+        if let baseDirectory, !baseDirectory.isEmpty {
+            let resolved = URL(fileURLWithPath: baseDirectory, isDirectory: true)
+                .appendingPathComponent(cleaned)
+                .standardizedFileURL.path
+            return (resolved, lineNumber)
+        }
+        return nil
+    }
 }
+
+// MARK: - Inline Markdown Image Block
+
+private struct MarkdownInlineImageView: View {
+    let alt: String
+    let source: String
+    let baseDirectory: String?
+    let onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)?
+    let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
+
+    @State private var isHovered = false
+    @State private var copied = false
+
+    private var resolvedPath: String? {
+        StreamingMarkdownView.resolveLocalPath(source, baseDirectory: baseDirectory)?.path
+    }
+
+    var body: some View {
+        if let path = resolvedPath, let nsImage = NSImage(contentsOfFile: path) {
+            let title = alt.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : alt
+            VStack(alignment: .leading, spacing: 5) {
+                ZStack(alignment: .topTrailing) {
+                    Button {
+                        if let onPreviewImage {
+                            onPreviewImage(title, nsImage, path)
+                        } else {
+                            onOpenLocalPath?(path, nil)
+                        }
+                    } label: {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: 460, maxHeight: 320, alignment: .leading)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(isHovered ? PiTaskTheme.accent.opacity(0.75) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("点击在应用内放大预览", "Click to preview full image"))
+
+                    if isHovered || copied {
+                        Button {
+                            copyNSImage(nsImage)
+                            copied = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { copied = false }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text(copied ? L10n.t("已复制", "Copied") : L10n.t("复制图片", "Copy Image"))
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(copied ? PiTaskTheme.okColor : Color.black.opacity(0.72), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(8)
+                        .transition(.opacity)
+                    }
+                }
+                .contextMenu {
+                    if let onPreviewImage {
+                        Button { onPreviewImage(title, nsImage, path) } label: {
+                            Label(L10n.t("预览大图", "Preview Image"), systemImage: "eye")
+                        }
+                    }
+                    Button { copyNSImage(nsImage) } label: {
+                        Label(L10n.t("复制图片", "Copy Image"), systemImage: "doc.on.doc")
+                    }
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                    } label: {
+                        Label(L10n.t("在访达中显示", "Reveal in Finder"), systemImage: "folder")
+                    }
+                }
+                .onHover { isHovered = $0 }
+
+                if !alt.isEmpty {
+                    Text(alt)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 2)
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "photo")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Text(alt.isEmpty ? source : "\(alt) (\(source))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+        }
+    }
+
+    private func copyNSImage(_ image: NSImage) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:])
+        {
+            pb.declareTypes([.png, .tiff], owner: nil)
+            pb.setData(png, forType: .png)
+            pb.setData(tiff, forType: .tiff)
+        } else {
+            pb.writeObjects([image])
+        }
+    }
+}
+
+// MARK: - Inline Markdown Text with In-Window Link & Plain-Path Interception
 
 private struct InlineMarkdownText: View {
     let text: String
     let font: Font
+    let baseDirectory: String?
+    let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
+
+    private var preprocessedMarkdown: String {
+        guard onOpenLocalPath != nil else { return text }
+        return Self.linkifyPlainLocalPaths(in: text)
+    }
 
     var body: some View {
-        if let attributed = try? AttributedString(
-            markdown: text,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
-            Text(attributed)
-                .font(font)
-                .lineSpacing(5)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            Text(text)
-                .font(font)
-                .lineSpacing(5)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        let contentView: AnyView = {
+            if let attributed = try? AttributedString(
+                markdown: preprocessedMarkdown,
+                options: AttributedString.MarkdownParsingOptions(
+                    interpretedSyntax: .inlineOnlyPreservingWhitespace
+                )
+            ) {
+                return AnyView(
+                    Text(attributed)
+                        .font(font)
+                        .lineSpacing(5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                )
+            } else {
+                return AnyView(
+                    Text(text)
+                        .font(font)
+                        .lineSpacing(5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                )
+            }
+        }()
+
+        contentView
+            .environment(\.openURL, OpenURLAction { url in
+                guard let onOpenLocalPath else { return .systemAction }
+                let scheme = url.scheme?.lowercased()
+                if scheme == "http" || scheme == "https" || scheme == "mailto" {
+                    return .systemAction
+                }
+                if let resolved = StreamingMarkdownView.resolveLocalPath(url.absoluteString, baseDirectory: baseDirectory) {
+                    onOpenLocalPath(resolved.path, resolved.line)
+                    return .handled
+                }
+                return .systemAction
+            })
+    }
+
+    /// Converts standalone absolute local file paths (e.g. `/Users/.../hello.ts`) outside existing markdown links/code
+    /// into clickable `file://` links if the file exists on disk.
+    private static func linkifyPlainLocalPaths(in source: String) -> String {
+        guard source.contains("/Users/") || source.contains("/tmp/") || source.contains("/var/") else {
+            return source
         }
+        // Skip lines that already contain markdown link syntax targeting the same path to avoid double-wrapping
+        let pattern = #"(?<![(\[`"'/\w])(/(?:Users|tmp|var|opt|Applications)/[^\s`'"\)\]\>,;，。！？；：]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return source }
+        let ns = source as NSString
+        let matches = regex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return source }
+
+        var result = source
+        for match in matches.reversed() {
+            guard match.numberOfRanges >= 2 else { continue }
+            let range = match.range(at: 1)
+            let rawPath = ns.substring(with: range)
+            guard let resolved = StreamingMarkdownView.resolveLocalPath(rawPath, baseDirectory: nil),
+                  FileManager.default.fileExists(atPath: resolved.path)
+            else { continue }
+
+            var fileURLString = URL(fileURLWithPath: resolved.path).absoluteString
+            if let line = resolved.line {
+                fileURLString += "#L\(line)"
+            }
+            if let swiftRange = Range(range, in: result) {
+                result.replaceSubrange(swiftRange, with: "[\(rawPath)](\(fileURLString))")
+            }
+        }
+        return result
     }
 }
+
+// MARK: - Syntax-Highlighted Fenced Code Block
 
 private struct CodeFenceBlockView: View {
     let language: String
@@ -225,9 +526,9 @@ private struct CodeFenceBlockView: View {
             .background(PiTaskTheme.surfaceElevated.opacity(0.65))
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
+                Text(NativeSyntaxHighlighter.highlight(code: code, language: language))
                     .font(.system(size: 12.5, design: .monospaced))
-                    .lineSpacing(3)
+                    .lineSpacing(3.5)
                     .textSelection(.enabled)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,5 +540,121 @@ private struct CodeFenceBlockView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
         )
+    }
+}
+
+// MARK: - Native Zero-Dependency Syntax Highlighter (Light / Dark Adaptive)
+
+public enum NativeSyntaxHighlighter {
+    private static let keywordColor = Color(nsColor: NSColor(name: nil) { app in
+        app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.78, green: 0.57, blue: 0.92, alpha: 1) // Soft Purple
+            : NSColor(srgbRed: 0.61, green: 0.15, blue: 0.69, alpha: 1)
+    })
+    private static let typeColor = Color(nsColor: NSColor(name: nil) { app in
+        app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.35, green: 0.78, blue: 0.75, alpha: 1) // Teal
+            : NSColor(srgbRed: 0.05, green: 0.48, blue: 0.52, alpha: 1)
+    })
+    private static let stringColor = Color(nsColor: NSColor(name: nil) { app in
+        app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.87, green: 0.62, blue: 0.45, alpha: 1) // Warm Coral/Amber
+            : NSColor(srgbRed: 0.76, green: 0.22, blue: 0.14, alpha: 1)
+    })
+    private static let commentColor = Color(nsColor: NSColor(name: nil) { app in
+        app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.48, green: 0.56, blue: 0.50, alpha: 1) // Muted Green-Gray
+            : NSColor(srgbRed: 0.42, green: 0.47, blue: 0.43, alpha: 1)
+    })
+    private static let numberColor = Color(nsColor: NSColor(name: nil) { app in
+        app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.71, green: 0.84, blue: 0.62, alpha: 1) // Soft Lime
+            : NSColor(srgbRed: 0.11, green: 0.43, blue: 0.69, alpha: 1)
+    })
+    private static let functionColor = Color(nsColor: NSColor(name: nil) { app in
+        app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.46, green: 0.70, blue: 0.98, alpha: 1) // Sky Blue
+            : NSColor(srgbRed: 0.16, green: 0.36, blue: 0.76, alpha: 1)
+    })
+
+    private static let commonKeywords: Set<String> = [
+        "type", "interface", "class", "struct", "enum", "protocol", "extension", "actor",
+        "function", "func", "def", "fn", "let", "const", "var", "mut", "static", "final",
+        "public", "private", "internal", "fileprivate", "open", "protected", "export", "import", "from", "as",
+        "return", "if", "else", "elif", "switch", "case", "default", "for", "while", "do", "in", "of",
+        "break", "continue", "guard", "defer", "try", "catch", "throw", "throws", "finally",
+        "async", "await", "yield", "new", "nil", "null", "undefined", "true", "false", "self", "Self", "this", "super",
+        "select", "where", "insert", "update", "delete", "create", "table", "index", "into", "values", "set",
+        "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "CREATE", "TABLE", "AND", "OR", "NOT", "LIMIT", "ORDER", "BY",
+    ]
+
+    private static let builtinTypes: Set<String> = [
+        "string", "number", "boolean", "void", "any", "unknown", "never", "object", "Record", "Promise", "Array",
+        "String", "Int", "Int64", "Double", "Float", "Bool", "Data", "URL", "Date", "UUID", "Set", "Dictionary",
+        "View", "Color", "NSImage", "CGFloat", "Error", "Result", "Task", "MainActor", "Sendable", "Codable",
+    ]
+
+    public static func highlight(code: String, language: String) -> AttributedString {
+        var attributed = AttributedString(code)
+        guard !code.isEmpty, code.count <= 40_000 else { return attributed }
+
+        let lang = language.lowercased()
+        let isHashComment = ["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "rb", "ruby"].contains(lang)
+
+        // Apply in priority order (lowest -> highest so strings & comments win over keywords inside them)
+        applyRegex(#"\b[A-Z][A-Za-z0-9_]*\b"#, color: typeColor, in: code, to: &attributed)
+        applyRegex(#"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?=\()"#, color: functionColor, group: 1, in: code, to: &attributed)
+        applyWordSet(builtinTypes, color: typeColor, in: code, to: &attributed)
+        applyWordSet(commonKeywords, color: keywordColor, in: code, to: &attributed)
+        applyRegex(#"\b\d+(?:\.\d+)?\b"#, color: numberColor, in: code, to: &attributed)
+
+        // Strings (double, single, backtick template)
+        applyRegex(#""(?:\\.|[^"\\])*""#, color: stringColor, in: code, to: &attributed)
+        applyRegex(#"'(?:\\.|[^'\\])*'"#, color: stringColor, in: code, to: &attributed)
+        applyRegex(#"`(?:\\.|[^`\\])*`"#, color: stringColor, in: code, to: &attributed)
+
+        // Comments (highest priority)
+        applyRegex(#"//[^\n]*"#, color: commentColor, in: code, to: &attributed)
+        applyRegex(#"/\*[\s\S]*?\*/"#, color: commentColor, in: code, to: &attributed)
+        if isHashComment {
+            applyRegex(#"#[^\n]*"#, color: commentColor, in: code, to: &attributed)
+        }
+
+        return attributed
+    }
+
+    private static func applyRegex(
+        _ pattern: String,
+        color: Color,
+        group: Int = 0,
+        in source: String,
+        to attributed: inout AttributedString
+    ) {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
+        let ns = source as NSString
+        for match in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
+            guard group < match.numberOfRanges else { continue }
+            let nsRange = match.range(at: group)
+            guard nsRange.location != NSNotFound,
+                  let swiftRange = Range(nsRange, in: source),
+                  let attrStart = AttributedString.Index(swiftRange.lowerBound, within: attributed),
+                  let attrEnd = AttributedString.Index(swiftRange.upperBound, within: attributed)
+            else { continue }
+            attributed[attrStart..<attrEnd].foregroundColor = color
+        }
+    }
+
+    private static func applyWordSet(_ words: Set<String>, color: Color, in source: String, to attributed: inout AttributedString) {
+        guard let regex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#) else { return }
+        let ns = source as NSString
+        for match in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
+            let word = ns.substring(with: match.range)
+            guard words.contains(word),
+                  let swiftRange = Range(match.range, in: source),
+                  let attrStart = AttributedString.Index(swiftRange.lowerBound, within: attributed),
+                  let attrEnd = AttributedString.Index(swiftRange.upperBound, within: attributed)
+            else { continue }
+            attributed[attrStart..<attrEnd].foregroundColor = color
+        }
     }
 }

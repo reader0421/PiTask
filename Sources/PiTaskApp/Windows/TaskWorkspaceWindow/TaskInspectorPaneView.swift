@@ -132,6 +132,10 @@ struct TaskInspectorPaneView: View {
             }
             .onAppear {
                 syncFileTreeIfNeeded(taskDir: brief.taskDir)
+                consumeRequestedInspectorFile(taskDir: brief.taskDir)
+            }
+            .onChange(of: appState.requestedInspectorFileURL) { _, _ in
+                consumeRequestedInspectorFile(taskDir: brief.taskDir)
             }
             .onChange(of: brief.taskDir) { _, newDir in
                 selectedFileURL = nil
@@ -153,6 +157,14 @@ struct TaskInspectorPaneView: View {
                 accent: PiTaskModuleAccent.task.color
             )
         }
+    }
+
+    private func consumeRequestedInspectorFile(taskDir: String) {
+        guard let target = appState.requestedInspectorFileURL else { return }
+        tab = .files
+        rescanFileTree(taskDir: taskDir)
+        selectedFileURL = target
+        appState.requestedInspectorFileURL = nil
     }
 
     private func syncFileTreeIfNeeded(taskDir: String) {

@@ -81,6 +81,8 @@ public final class PiTaskAppState {
     public var repoScanItems: [RepoScanItem] = []
     public var isScanningRepos = false
     public var requestedCodeRepositoryID: String?
+    public var requestedCodeFileJump: (repoID: String, relativePath: String, line: Int?)?
+    public var requestedInspectorFileURL: URL?
 
     // Feedback
     public var errorBanner: String?
@@ -1085,10 +1087,10 @@ public final class PiTaskAppState {
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
             let segIdx = activeBrief?.activeSegmentIndex ?? 1
             timelineByTask[taskId, default: []].append(
-                .toolActivity(id: "tool-\(callId)", segmentIndex: segIdx, toolName: toolName, summary: "Running…", isPiTaskTool: isPiTaskTool, isError: false)
+                .toolActivity(id: "tool-\(callId)", segmentIndex: segIdx, toolName: toolName, summary: "Running…", isPiTaskTool: isPiTaskTool, isError: false, images: [])
             )
 
-        case let .toolCompleted(taskId, callId, toolName, isPiTaskTool, isError, resultText):
+        case let .toolCompleted(taskId, callId, toolName, isPiTaskTool, isError, resultText, images):
             let entryId = "tool-\(callId)"
             let segIdx = activeBrief?.activeSegmentIndex ?? 1
             let entry = StreamTimelineEntry.toolActivity(
@@ -1097,7 +1099,8 @@ public final class PiTaskAppState {
                 toolName: toolName,
                 summary: String(resultText.prefix(4000)),
                 isPiTaskTool: isPiTaskTool,
-                isError: isError
+                isError: isError,
+                images: images
             )
             if let idx = timelineByTask[taskId]?.firstIndex(where: { $0.id == entryId }) {
                 timelineByTask[taskId]?[idx] = entry

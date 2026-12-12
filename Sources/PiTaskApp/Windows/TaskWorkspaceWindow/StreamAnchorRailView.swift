@@ -69,7 +69,7 @@ struct StreamAnchorItem: Identifiable, Equatable {
                     tint: StreamAnchorKind.relay.color
                 )
 
-            case let .toolActivity(id, _, toolName, summary, isPiTaskTool, isError):
+            case let .toolActivity(id, _, toolName, summary, isPiTaskTool, isError, _):
                 guard isPiTaskTool else { return nil }
                 switch toolName {
                 case "pitask_milestone":

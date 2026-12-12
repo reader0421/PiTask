@@ -211,6 +211,13 @@ struct TaskWorkspaceWindowView: View {
         }
         .background(PiTaskTheme.canvasBackground)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: appState.requestedInspectorFileURL) { _, newURL in
+            if newURL != nil, !showInspector {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    showInspector = true
+                }
+            }
+        }
         .onOpenURL { url in
             guard let route = PiTaskURLRoute.parse(url) else { return }
             switch route {

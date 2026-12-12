@@ -157,10 +157,27 @@ struct TaskFileTreeListView: View {
                 }
                 initialized = true
             }
-            if selectedURL == nil {
+            if let selectedURL {
+                expandAncestors(of: selectedURL)
+            } else {
                 selectedURL = nodes.first(where: { !$0.isDirectory && $0.name.lowercased() == "readme.md" })?.url
                     ?? nodes.first(where: { !$0.isDirectory })?.url
             }
+        }
+        .onChange(of: selectedURL) { _, newURL in
+            if let newURL {
+                expandAncestors(of: newURL)
+            }
+        }
+    }
+
+    private func expandAncestors(of url: URL) {
+        var dir = url.deletingLastPathComponent().standardizedFileURL
+        for _ in 0..<8 {
+            expandedDirs.insert(dir.path)
+            let parent = dir.deletingLastPathComponent().standardizedFileURL
+            if parent.path == dir.path { break }
+            dir = parent
         }
     }
 
@@ -317,13 +334,13 @@ struct TaskFileContentPreviewView: View {
 
                 if standalone {
                     ScrollView {
-                        previewBody(ext: ext, content: content)
+                        previewBody(fileURL: fileURL, ext: ext, content: content)
                             .padding(18)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    previewBody(ext: ext, content: content)
+                    previewBody(fileURL: fileURL, ext: ext, content: content)
                         .padding(12)
                 }
             }
@@ -347,18 +364,44 @@ struct TaskFileContentPreviewView: View {
     }
 
     @ViewBuilder
-    private func previewBody(ext: String, content: String) -> some View {
-        if content.isEmpty {
+    private func previewBody(fileURL: URL, ext: String, content: String) -> some View {
+        if PiTaskAppState.isImageFile(path: fileURL.path), let nsImage = NSImage(contentsOfFile: fileURL.path) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    let sizeLabel = PiTaskMediaHelper.pixelSizeLabel(for: nsImage)
+                    if !sizeLabel.isEmpty {
+                        PiTaskStatusBadge(sizeLabel, tone: .neutral)
+                    }
+                    Spacer()
+                    Button {
+                        PiTaskMediaHelper.copyImageToPasteboard(nsImage)
+                    } label: {
+                        Label(L10n.t("复制图片", "Copy Image"), systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                }
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: standalone ? 620 : 340, alignment: .center)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+            }
+        } else if content.isEmpty {
             Text(L10n.t("（空文件或二进制文件，可点击右上角外部打开）", "(Empty or binary file — open externally)"))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 8)
         } else if ext == "md" || ext == "markdown" {
-            StreamingMarkdownView(String(content.prefix(48_000)))
+            StreamingMarkdownView(
+                String(content.prefix(48_000)),
+                baseDirectory: fileURL.deletingLastPathComponent().path
+            )
         } else {
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(String(content.prefix(48_000)))
+                Text(NativeSyntaxHighlighter.highlight(code: String(content.prefix(48_000)), language: ext))
                     .font(.system(size: 12, design: .monospaced))
+                    .lineSpacing(3.5)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

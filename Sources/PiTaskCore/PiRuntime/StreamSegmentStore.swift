@@ -202,16 +202,27 @@ public final class StreamSegmentStore: Sendable {
             }
 
             var resultParts: [String] = []
+            var toolImages: [PiImageContent] = []
             if case let .string(plain) = msg["content"] {
                 resultParts.append(plain)
             } else if case let .array(blocks) = msg["content"] {
-                for block in blocks {
+                for (bIdx, block) in blocks.enumerated() {
                     guard case let .object(b) = block,
-                          case let .string(bType) = b["type"],
-                          bType == "text",
-                          case let .string(t) = b["text"]
+                          case let .string(bType) = b["type"]
                     else { continue }
-                    resultParts.append(t)
+                    if bType == "text", case let .string(t) = b["text"] {
+                        resultParts.append(t)
+                    } else if bType == "image",
+                              case let .string(imgData) = b["data"],
+                              case let .string(mime) = b["mimeType"],
+                              !imgData.isEmpty
+                    {
+                        toolImages.append(PiImageContent(
+                            id: "seg\(segmentIndex)-tool-\(callId)-img\(bIdx)",
+                            data: imgData,
+                            mimeType: mime
+                        ))
+                    }
                 }
             }
             let resultText = resultParts.joined(separator: "\n")
@@ -221,7 +232,8 @@ public final class StreamSegmentStore: Sendable {
                 toolName: toolName,
                 summary: String(resultText.prefix(4000)),
                 isPiTaskTool: toolName.hasPrefix("pitask_"),
-                isError: isError
+                isError: isError,
+                images: toolImages
             )
         }
 

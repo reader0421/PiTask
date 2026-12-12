@@ -709,13 +709,15 @@ public actor PiTaskStreamSession {
             let isError: Bool
             if case let .bool(err) = obj["isError"] { isError = err } else { isError = false }
             let resultText = extractPartialText(obj["result"]) ?? ""
+            let resultImages = extractResultImages(obj["result"], idPrefix: "tool-\(callId)")
             await eventHandler(.toolCompleted(
                 taskId: taskId,
                 toolCallId: callId,
                 toolName: toolName,
                 isPiTaskTool: toolName.hasPrefix("pitask_"),
                 isError: isError,
-                resultText: resultText
+                resultText: resultText,
+                images: resultImages
             ))
 
         case "extension_ui_request":
@@ -818,6 +820,24 @@ public actor PiTaskStreamSession {
         default:
             return nil
         }
+    }
+
+    private func extractResultImages(_ value: JSONValue?, idPrefix: String) -> [PiImageContent] {
+        guard case let .object(obj) = value,
+              case let .array(content) = obj["content"]
+        else { return [] }
+        var images: [PiImageContent] = []
+        for (idx, item) in content.enumerated() {
+            guard case let .object(b) = item,
+                  case let .string(type) = b["type"],
+                  type == "image",
+                  case let .string(data) = b["data"],
+                  case let .string(mime) = b["mimeType"],
+                  !data.isEmpty
+            else { continue }
+            images.append(PiImageContent(id: "\(idPrefix)-img-\(idx)", data: data, mimeType: mime))
+        }
+        return images
     }
 
     private func stringField(_ obj: [String: JSONValue], _ key: String) -> String? {

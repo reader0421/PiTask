@@ -97,13 +97,13 @@ public struct PiImageContent: Codable, Sendable, Equatable, Identifiable {
 
 public enum StreamTimelineEntry: Sendable, Equatable, Identifiable {
     case message(id: String, segmentIndex: Int, role: String, text: String, thinking: String, images: [PiImageContent], timestamp: String)
-    case toolActivity(id: String, segmentIndex: Int, toolName: String, summary: String, isPiTaskTool: Bool, isError: Bool)
+    case toolActivity(id: String, segmentIndex: Int, toolName: String, summary: String, isPiTaskTool: Bool, isError: Bool, images: [PiImageContent])
     case relayDivider(id: String, segmentIndex: Int, relayReason: String, handoffNote: String, sealedAt: String)
 
     public var id: String {
         switch self {
         case let .message(id, _, _, _, _, _, _): return id
-        case let .toolActivity(id, _, _, _, _, _): return id
+        case let .toolActivity(id, _, _, _, _, _, _): return id
         case let .relayDivider(id, _, _, _, _): return id
         }
     }
@@ -189,7 +189,7 @@ public enum PiRuntimeEvent: Sendable, Equatable {
     case deltaBatch(taskId: String, batch: CoalescedDeltaBatch)
     case messageCompleted(taskId: String, role: String, text: String, thinking: String, usage: PiUsageSnapshot?)
     case toolStarted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool)
-    case toolCompleted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool, isError: Bool, resultText: String)
+    case toolCompleted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool, isError: Bool, resultText: String, images: [PiImageContent])
     case turnEnded(taskId: String, projectId: String)
     case uiRequest(taskId: String, request: ExtensionUIRequest)
     case uiRequestResolved(taskId: String, requestId: String)

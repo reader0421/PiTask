@@ -6,11 +6,13 @@ import UniformTypeIdentifiers
 
 struct TaskStreamCenterView: View {
     @Bindable var appState: PiTaskAppState
+    @Environment(\.openWindow) private var openWindow
     @State private var composerText = ""
     @State private var composerHeight: CGFloat = 38
     @State private var isComposerIMEComposing = false
     @State private var attachedPaths: [String] = []
     @State private var previewImageItem: MediaPreviewItem?
+    @State private var previewFileItem: LocalFilePreviewItem?
     @State private var isComposerDropTargeted = false
     @State private var showModelPopover = false
     @State private var showThinkingPopover = false
@@ -48,7 +50,7 @@ struct TaskStreamCenterView: View {
                             }
 
                             ForEach(timeline) { entry in
-                                timelineEntryView(entry)
+                                timelineEntryView(entry, taskDir: brief.taskDir)
                                     .id(entry.id)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -65,7 +67,16 @@ struct TaskStreamCenterView: View {
                                         ThinkingBlockView(thinking: liveThinking)
                                     }
                                     if !liveText.isEmpty {
-                                        StreamingMarkdownView(liveText)
+                                        StreamingMarkdownView(
+                                            liveText,
+                                            baseDirectory: brief.taskDir,
+                                            onPreviewImage: { title, img, path in
+                                                previewImageItem = MediaPreviewItem(title: title, image: img, filePath: path)
+                                            },
+                                            onOpenLocalPath: { path, line in
+                                                openLocalPathInApp(path: path, line: line, taskDir: brief.taskDir)
+                                            }
+                                        )
                                     }
                                     if status == .running {
                                         HStack(spacing: 6) {
@@ -282,7 +293,7 @@ struct TaskStreamCenterView: View {
     // MARK: - Big Three Style Message Turns
 
     @ViewBuilder
-    private func timelineEntryView(_ entry: StreamTimelineEntry) -> some View {
+    private func timelineEntryView(_ entry: StreamTimelineEntry, taskDir: String) -> some View {
         switch entry {
         case let .message(_, _, role, text, thinking, images, _):
             if role == "user" {
@@ -290,16 +301,33 @@ struct TaskStreamCenterView: View {
                     previewImageItem = item
                 }
             } else {
-                AssistantMessageView(text: text, thinking: thinking, images: images) { item in
-                    previewImageItem = item
-                }
+                AssistantMessageView(
+                    text: text,
+                    thinking: thinking,
+                    images: images,
+                    baseDirectory: taskDir,
+                    onPreviewImage: { item in
+                        previewImageItem = item
+                    },
+                    onOpenLocalPath: { path, line in
+                        openLocalPathInApp(path: path, line: line, taskDir: taskDir)
+                    }
+                )
             }
 
-        case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError):
-            if isPiTaskTool {
-                PiTaskToolCapsuleView(toolName: toolName, summary: summary, isError: isError)
-            } else {
-                StandardToolActivityRow(toolName: toolName, summary: summary, isError: isError)
+        case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError, images):
+            VStack(alignment: .leading, spacing: 8) {
+                if isPiTaskTool {
+                    PiTaskToolCapsuleView(toolName: toolName, summary: summary, isError: isError)
+                } else {
+                    StandardToolActivityRow(toolName: toolName, summary: summary, isError: isError)
+                }
+                if !images.isEmpty {
+                    MessageImagesGridView(images: images) { item in
+                        previewImageItem = item
+                    }
+                    .padding(.leading, 4)
+                }
             }
 
         case let .relayDivider(_, segIdx, _, handoffNote, _):
@@ -583,6 +611,50 @@ struct TaskStreamCenterView: View {
         .sheet(item: $previewImageItem) { item in
             ImageLightboxSheet(item: item)
         }
+        .sheet(item: $previewFileItem) { item in
+            LocalFilePreviewSheet(item: item)
+        }
+    }
+
+    private func openLocalPathInApp(path: String, line: Int?, taskDir: String) {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard FileManager.default.fileExists(atPath: standardized) else { return }
+
+        // 1. Image -> open immediately in in-window Lightbox (zero external Preview jump)
+        if PiTaskAppState.isImageFile(path: standardized), let img = NSImage(contentsOfFile: standardized) {
+            previewImageItem = MediaPreviewItem(
+                title: URL(fileURLWithPath: standardized).lastPathComponent,
+                image: img,
+                filePath: standardized
+            )
+            return
+        }
+
+        // 2. File inside a bound repository -> open directly in Code window Monaco browser at file & line
+        for project in appState.projects {
+            for repo in project.repositories {
+                let repoRoot = URL(fileURLWithPath: repo.path).standardizedFileURL.path
+                let prefix = repoRoot.hasSuffix("/") ? repoRoot : repoRoot + "/"
+                if standardized.hasPrefix(prefix) {
+                    let relPath = String(standardized.dropFirst(prefix.count))
+                    appState.requestedCodeRepositoryID = repo.id
+                    appState.requestedCodeFileJump = (repoID: repo.id, relativePath: relPath, line: line)
+                    openWindow(id: "code-workspace")
+                    return
+                }
+            }
+        }
+
+        // 3. File inside current task directory -> open right inside this window's Task Detail -> Files tab
+        let taskRoot = URL(fileURLWithPath: taskDir).standardizedFileURL.path
+        let taskPrefix = taskRoot.hasSuffix("/") ? taskRoot : taskRoot + "/"
+        if standardized.hasPrefix(taskPrefix) {
+            appState.requestedInspectorFileURL = URL(fileURLWithPath: standardized)
+            return
+        }
+
+        // 4. Any other local file -> open in-window syntax-highlighted preview sheet
+        previewFileItem = LocalFilePreviewItem(path: standardized, line: line)
     }
 
     private func buildComposedMessage() -> (text: String, images: [PiImageContent]) {
@@ -747,7 +819,9 @@ private struct AssistantMessageView: View {
     let text: String
     let thinking: String
     let images: [PiImageContent]
+    let baseDirectory: String
     let onPreviewImage: (MediaPreviewItem) -> Void
+    let onOpenLocalPath: (String, Int?) -> Void
     @State private var isHovered = false
     @State private var copied = false
 
@@ -760,7 +834,14 @@ private struct AssistantMessageView: View {
                 MessageImagesGridView(images: images, onPreviewImage: onPreviewImage)
             }
             if !text.isEmpty {
-                StreamingMarkdownView(text)
+                StreamingMarkdownView(
+                    text,
+                    baseDirectory: baseDirectory,
+                    onPreviewImage: { title, img, path in
+                        onPreviewImage(MediaPreviewItem(title: title, image: img, filePath: path))
+                    },
+                    onOpenLocalPath: onOpenLocalPath
+                )
             }
 
             HStack(spacing: 10) {

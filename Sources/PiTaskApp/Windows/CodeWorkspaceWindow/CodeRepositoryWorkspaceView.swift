@@ -104,7 +104,11 @@ struct CodeRepositoryWorkspaceView: View {
             localError = nil
             stagedDiffMode = false
             appState.recordRepoWindowUsage(repo: repository, project: project)
+            consumeRequestedCodeFileJumpIfNeeded()
             await refreshAll()
+        }
+        .onChange(of: appState.requestedCodeFileJump?.relativePath) { _, _ in
+            consumeRequestedCodeFileJumpIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             triggerAutoRefreshIfEligible(targetWindow: NSApp.keyWindow)
@@ -122,6 +126,13 @@ struct CodeRepositoryWorkspaceView: View {
             CodeOpenerSettingsSheet()
                 .environment(appState)
         }
+    }
+
+    private func consumeRequestedCodeFileJumpIfNeeded() {
+        guard let jump = appState.requestedCodeFileJump, jump.repoID == repository.id else { return }
+        selectedTab = .code
+        codeTarget = CodeFileTarget(path: jump.relativePath, revision: nil, line: jump.line)
+        appState.requestedCodeFileJump = nil
     }
 
     // MARK: - Repo Header Bar
