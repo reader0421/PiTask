@@ -3,14 +3,28 @@ import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
 
+enum TaskTreeDisplayMode: String, CaseIterable, Identifiable {
+    case compact
+    case detailed
+
+    static let storageKey = "pitask.sidebar.displayMode"
+
+    var id: String { rawValue }
+}
+
 struct TaskTreeSidebarView: View {
     @Bindable var appState: PiTaskAppState
 
+    @AppStorage(TaskTreeDisplayMode.storageKey) private var displayModeRaw: String = TaskTreeDisplayMode.compact.rawValue
     @State private var searchText = ""
     @State private var selectedStatuses: Set<TaskStatus> = [.active, .todo]
     @State private var expandedTaskIDs: Set<String> = []
     @State private var showNewTaskSheet = false
     @State private var newTaskParentId: String?
+
+    private var displayMode: TaskTreeDisplayMode {
+        TaskTreeDisplayMode(rawValue: displayModeRaw) ?? .compact
+    }
 
     private var isAllStatusesSelected: Bool {
         selectedStatuses.count == TaskStatus.allCases.count
@@ -40,9 +54,24 @@ struct TaskTreeSidebarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Search + New Task (+ ⌘N)
-            HStack(spacing: 8) {
+            // Search + Display Mode Toggle + New Task (+ ⌘N)
+            HStack(spacing: 6) {
                 PiTaskSearchField(L10n.t("搜索 ID / 标题 / 检查点...", "Search ID / Title / Checkpoint..."), text: $searchText)
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        displayModeRaw = (displayMode == .compact ? TaskTreeDisplayMode.detailed : .compact).rawValue
+                    }
+                } label: {
+                    Image(systemName: displayMode == .compact ? "list.bullet" : "list.bullet.below.rectangle")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(displayMode == .detailed ? PiTaskTheme.accent : .secondary)
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(
+                    displayMode == .compact
+                        ? L10n.t("当前：精简模式（点击切换为详细模式）", "Compact mode (click for Detailed)")
+                        : L10n.t("当前：详细模式（点击切换为精简模式）", "Detailed mode (click for Compact)")
+                )
                 Button {
                     newTaskParentId = nil
                     showNewTaskSheet = true
@@ -139,13 +168,14 @@ struct TaskTreeSidebarView: View {
                 )
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
+                    LazyVStack(alignment: .leading, spacing: displayMode == .compact ? 2 : 3) {
                         let rootSiblingIds = filteredTree.map(\.task.id)
                         ForEach(filteredTree) { node in
                             WorkbenchStyleTaskTreeRow(
                                 node: node,
                                 depth: 0,
                                 siblingIds: rootSiblingIds,
+                                displayMode: displayMode,
                                 appState: appState,
                                 expandedTaskIDs: $expandedTaskIDs,
                                 onSelectTask: { taskId in
@@ -274,6 +304,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     let node: TaskTreeNode
     let depth: Int
     let siblingIds: [String]
+    let displayMode: TaskTreeDisplayMode
     @Bindable var appState: PiTaskAppState
     @Environment(\.openWindow) private var openWindow
     @Binding var expandedTaskIDs: Set<String>
@@ -291,7 +322,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: displayMode == .compact ? 2 : 3) {
             HStack(spacing: 0) {
                 if depth > 0 {
                     Color.clear
@@ -360,86 +391,120 @@ private struct WorkbenchStyleTaskTreeRow: View {
                                 .background(PiTaskTheme.errorColor.opacity(0.18), in: Capsule())
                                 .foregroundStyle(PiTaskTheme.errorColor)
                         }
+
+                        if displayMode == .compact {
+                            if node.unreadInboxCount > 0 {
+                                Text(L10n.t("回执 \(node.unreadInboxCount)", "Inbox \(node.unreadInboxCount)"))
+                                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(PiTaskTheme.warnColor.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(PiTaskTheme.warnColor)
+                            }
+
+                            if node.openTodosCount > 0 {
+                                Text(L10n.t("待办 \(node.openTodosCount)", "Todo \(node.openTodosCount)"))
+                                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(PiTaskTheme.warnColor.opacity(0.10), in: Capsule())
+                                    .foregroundStyle(PiTaskTheme.warnColor)
+                            }
+
+                            if node.task.status == .done || node.task.status == .archived {
+                                Text(node.task.status == .done ? L10n.t("已完成", "Done") : L10n.t("已归档", "Archived"))
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        (node.task.status == .done ? PiTaskModuleAccent.task.color : Color.secondary).opacity(0.14),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(node.task.status == .done ? PiTaskModuleAccent.task.color : .secondary)
+                            }
+                        }
                     }
 
-                    if let msTitle = node.activeMilestoneTitle, !msTitle.isEmpty {
-                        HStack(spacing: 4) {
-                            Image(systemName: "flag.fill")
-                                .font(.system(size: 9))
-                                .foregroundStyle(PiTaskModuleAccent.task.color.opacity(0.9))
-                            Text(msTitle)
-                                .font(.system(size: 11.5, weight: .medium))
+                    if displayMode == .detailed {
+                        if let msTitle = node.activeMilestoneTitle, !msTitle.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: "flag.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(PiTaskModuleAccent.task.color.opacity(0.9))
+                                Text(msTitle)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+
+                        if let ckpt = node.latestCheckpoint,
+                           !ckpt.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        {
+                            HStack(spacing: 4) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(checkpointLevelColor(ckpt.level))
+                                Text(ckpt.summary)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Color.primary.opacity(0.7))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            Text(node.task.id)
+                                .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+
+                            if node.task.status == .done || node.task.status == .archived {
+                                Text(node.task.status == .done ? L10n.t("已完成", "Done") : L10n.t("已归档", "Archived"))
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        (node.task.status == .done ? PiTaskModuleAccent.task.color : Color.secondary).opacity(0.14),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(node.task.status == .done ? PiTaskModuleAccent.task.color : .secondary)
+                            }
+
+                            if node.milestonesTotal > 0 {
+                                Text("\(node.milestonesDone)/\(node.milestonesTotal)")
+                                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        (node.milestonesBlocked > 0 ? PiTaskTheme.errorColor : (node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : Color.secondary)).opacity(0.15),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(node.milestonesBlocked > 0 ? PiTaskTheme.errorColor : (node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : .secondary))
+                            }
+
+                            if node.unreadInboxCount > 0 {
+                                Text(L10n.t("回执 \(node.unreadInboxCount)", "Inbox \(node.unreadInboxCount)"))
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(PiTaskTheme.warnColor.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(PiTaskTheme.warnColor)
+                            }
+
+                            if node.openTodosCount > 0 {
+                                Text(L10n.t("待办 \(node.openTodosCount)", "Todo \(node.openTodosCount)"))
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(PiTaskTheme.warnColor)
+                            }
+
+                            Spacer(minLength: 0)
                         }
-                    }
-
-                    if let ckpt = node.latestCheckpoint,
-                       !ckpt.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    {
-                        HStack(spacing: 4) {
-                            Image(systemName: "waveform.path.ecg")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(checkpointLevelColor(ckpt.level))
-                            Text(ckpt.summary)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Color.primary.opacity(0.7))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-
-                    HStack(spacing: 6) {
-                        Text(node.task.id)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-
-                        if node.task.status == .done || node.task.status == .archived {
-                            Text(node.task.status == .done ? L10n.t("已完成", "Done") : L10n.t("已归档", "Archived"))
-                                .font(.system(size: 9.5, weight: .medium))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    (node.task.status == .done ? PiTaskModuleAccent.task.color : Color.secondary).opacity(0.14),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(node.task.status == .done ? PiTaskModuleAccent.task.color : .secondary)
-                        }
-
-                        if node.milestonesTotal > 0 {
-                            Text("\(node.milestonesDone)/\(node.milestonesTotal)")
-                                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    (node.milestonesBlocked > 0 ? PiTaskTheme.errorColor : (node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : Color.secondary)).opacity(0.15),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(node.milestonesBlocked > 0 ? PiTaskTheme.errorColor : (node.milestonesDone == node.milestonesTotal ? PiTaskTheme.okColor : .secondary))
-                        }
-
-                        if node.unreadInboxCount > 0 {
-                            Text(L10n.t("回执 \(node.unreadInboxCount)", "Inbox \(node.unreadInboxCount)"))
-                                .font(.system(size: 9.5, weight: .bold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(PiTaskTheme.warnColor.opacity(0.18), in: Capsule())
-                                .foregroundStyle(PiTaskTheme.warnColor)
-                        }
-
-                        if node.openTodosCount > 0 {
-                            Text(L10n.t("待办 \(node.openTodosCount)", "Todo \(node.openTodosCount)"))
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(PiTaskTheme.warnColor)
-                        }
-
-                        Spacer(minLength: 0)
                     }
                 }
                 .padding(.leading, 2)
                 .padding(.trailing, 8)
-                .padding(.vertical, 7)
+                .padding(.vertical, displayMode == .compact ? 5.5 : 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -508,6 +573,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
                         node: child,
                         depth: depth + 1,
                         siblingIds: childSiblingIds,
+                        displayMode: displayMode,
                         appState: appState,
                         expandedTaskIDs: $expandedTaskIDs,
                         onSelectTask: onSelectTask,
@@ -519,7 +585,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     }
 
     private var leadingDotColor: Color {
-        if let level = node.latestCheckpoint?.level {
+        if displayMode == .detailed, let level = node.latestCheckpoint?.level {
             return checkpointLevelColor(level)
         }
         switch node.task.status {

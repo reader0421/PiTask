@@ -39,6 +39,7 @@ struct SettingsWindowView: View {
     @State private var selectedSection: SettingsSection = .general
     @State private var appearance: PiTaskAppearanceMode = PiTaskAppearance.current
     @State private var language: PiTaskLanguage = L10n.preferredLanguage
+    @AppStorage(TaskTreeDisplayMode.storageKey) private var sidebarDisplayModeRaw: String = TaskTreeDisplayMode.compact.rawValue
     @State private var piBinaryPath: String = "pi"
     @State private var subtaskDispatchMode: SubtaskDispatchMode = .confirm
     @State private var defaultWakePolicy: WakePolicy = .onAttention
@@ -176,6 +177,35 @@ struct SettingsWindowView: View {
                     }()
                     flashFeedback(label)
                 }
+            }
+
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+            PiTaskFormField(
+                L10n.t("任务树显示模式", "Task Tree Density"),
+                hint: L10n.t(
+                    "精简模式仅保留状态/运行动效、标题、未读回执与待办数；详细模式额外展示里程碑、最新检查点与任务 ID（立即生效）",
+                    "Compact shows status/running indicator, title, unread inbox and todos only; Detailed adds milestone, checkpoint preview and task ID (applies immediately)"
+                )
+            ) {
+                PiTaskSegmentedBar(
+                    selection: Binding(
+                        get: { TaskTreeDisplayMode(rawValue: sidebarDisplayModeRaw) ?? .compact },
+                        set: { newValue in
+                            sidebarDisplayModeRaw = newValue.rawValue
+                            flashFeedback(
+                                newValue == .compact
+                                    ? L10n.t("已切换为任务树精简模式", "Switched to Compact task tree")
+                                    : L10n.t("已切换为任务树详细模式", "Switched to Detailed task tree")
+                            )
+                        }
+                    ),
+                    items: [
+                        PiTaskSegmentedItem(TaskTreeDisplayMode.compact, title: L10n.t("精简模式", "Compact")),
+                        PiTaskSegmentedItem(TaskTreeDisplayMode.detailed, title: L10n.t("详细模式", "Detailed")),
+                    ],
+                    compact: true
+                )
             }
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
