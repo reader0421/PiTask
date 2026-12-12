@@ -62,7 +62,7 @@ struct MenuBarContentView: View {
             LazyVGrid(columns: statColumns, spacing: 6) {
                 statTile(
                     key: "stat-running",
-                    title: L10n.t("运行中流", "Running"),
+                    title: L10n.t("执行中会话", "Active Runs"),
                     value: "\(appState.runningTaskCount)",
                     icon: "play.circle.fill",
                     accent: appState.runningTaskCount > 0 ? PiTaskTheme.okColor : .secondary,
@@ -105,57 +105,7 @@ struct MenuBarContentView: View {
                 }
             }
 
-            // 3. Quick-Jump Active Tasks
-            if !activeTasks.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L10n.t("进行中任务", "Active Tasks"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 2)
-
-                    VStack(spacing: 3) {
-                        ForEach(activeTasks.prefix(3)) { task in
-                            let status = appState.streamStatusByTask[task.id] ?? .stopped
-                            let unread = appState.allInboxItems.filter { $0.toTaskId == task.id && $0.state == .unread }.count
-                            let isHovered = hoveredKey == "task-\(task.id)"
-                            Button {
-                                appState.selectedTaskId = task.id
-                                openAndActivate("task-workspace")
-                            } label: {
-                                HStack(spacing: 7) {
-                                    StreamStatusDot(status: status)
-                                    Text(task.title)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    if unread > 0 {
-                                        PiTaskStatusBadge("\(unread)", tone: .warn)
-                                    }
-                                    Text(task.id)
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(isHovered ? PiTaskTheme.surfaceElevated : PiTaskTheme.inputBackground.opacity(0.65))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .stroke(isHovered ? PiTaskTheme.strongBorder : PiTaskTheme.subtleBorder, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { hoveredKey = $0 ? "task-\(task.id)" : (hoveredKey == "task-\(task.id)" ? nil : hoveredKey) }
-                        }
-                    }
-                }
-            }
-
-            // 4. 2-Column Module Launcher Grid
+            // 3. 2-Column Module Launcher Grid
             VStack(alignment: .leading, spacing: 5) {
                 Text(L10n.t("工作台窗口", "Workspaces"))
                     .font(.system(size: 10.5, weight: .semibold))
