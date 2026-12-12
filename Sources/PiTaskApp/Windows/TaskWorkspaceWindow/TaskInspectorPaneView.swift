@@ -31,6 +31,11 @@ struct TaskInspectorPaneView: View {
     @Bindable var appState: PiTaskAppState
     var pinnedTaskId: String? = nil
     var isStandaloneWindow: Bool = false
+    var preferSplitFilesLayout: Bool = false
+
+    private var useSplitFilesLayout: Bool {
+        (isStandaloneWindow || preferSplitFilesLayout) && tab == .files
+    }
 
     @Environment(\.openWindow) private var openWindow
     @State private var tab: InspectorTab = .overview
@@ -75,7 +80,7 @@ struct TaskInspectorPaneView: View {
                             )
                         }
 
-                        if isStandaloneWindow && tab == .files {
+                        if useSplitFilesLayout {
                             Button {
                                 withAnimation(.easeInOut(duration: 0.16)) {
                                     showStandaloneFileTree.toggle()
@@ -92,10 +97,10 @@ struct TaskInspectorPaneView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, (isStandaloneWindow && tab == .files) ? 10 : 4)
+                .padding(.bottom, useSplitFilesLayout ? 10 : 4)
                 .background(PiTaskTheme.sidebarBackground)
 
-                if isStandaloneWindow && tab == .files {
+                if useSplitFilesLayout {
                     Rectangle()
                         .fill(PiTaskTheme.subtleBorder)
                         .frame(height: 1)

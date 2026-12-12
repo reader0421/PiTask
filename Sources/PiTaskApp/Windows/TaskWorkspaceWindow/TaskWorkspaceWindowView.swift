@@ -7,11 +7,11 @@ struct TaskWorkspaceWindowView: View {
     @Bindable var appState: PiTaskAppState
     @Environment(\.openWindow) private var openWindow
 
-    @State private var showInspector = true
-    @State private var sidebarWidth: CGFloat = 348
-    @State private var inspectorWidth: CGFloat = 380
-    @State private var sidebarDragStart: CGFloat?
-    @State private var inspectorDragStart: CGFloat?
+    @AppStorage("pitask.workspace.showInspector") private var showInspector = true
+    @AppStorage("pitask.workspace.sidebarWidth") private var sidebarWidth: Double = 348
+    @AppStorage("pitask.workspace.inspectorWidth") private var inspectorWidth: Double = 420
+    @State private var sidebarDragStart: Double?
+    @State private var inspectorDragStart: Double?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -149,44 +149,63 @@ struct TaskWorkspaceWindowView: View {
             }
 
             // Main 3-column workspace: Task Tree + Pi Stream + Task Detail Quick Sidebar
-            HStack(spacing: 0) {
-                TaskTreeSidebarView(appState: appState)
-                    .frame(width: sidebarWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(PiTaskTheme.sidebarBackground)
+            GeometryReader { geo in
+                let totalWidth = max(geo.size.width, 900)
+                let minCenterWidth: CGFloat = 460
+                let minSidebar: CGFloat = 230
+                let minInspector: CGFloat = 300
 
-                PiTaskSplitDivider(
-                    leadingBackground: PiTaskTheme.sidebarBackground,
-                    trailingBackground: PiTaskTheme.canvasBackground,
-                    onDragBegan: { sidebarDragStart = sidebarWidth },
-                    onDragChanged: { delta in
-                        let base = sidebarDragStart ?? sidebarWidth
-                        sidebarWidth = min(max(base + delta, 230), 440)
-                    },
-                    onDragEnded: { sidebarDragStart = nil }
-                )
+                let maxSidebar = max(minSidebar, min(totalWidth * 0.45, totalWidth - minCenterWidth - (showInspector ? minInspector : 0)))
+                let effectiveSidebar = min(max(CGFloat(sidebarWidth), minSidebar), maxSidebar)
 
-                TaskStreamCenterView(appState: appState)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(PiTaskTheme.canvasBackground)
+                let maxInspector = max(minInspector, totalWidth - minCenterWidth - effectiveSidebar)
+                let effectiveInspector = min(max(CGFloat(inspectorWidth), minInspector), maxInspector)
 
-                if showInspector {
-                    PiTaskSplitDivider(
-                        leadingBackground: PiTaskTheme.canvasBackground,
-                        trailingBackground: PiTaskTheme.sidebarBackground,
-                        onDragBegan: { inspectorDragStart = inspectorWidth },
-                        onDragChanged: { delta in
-                            let base = inspectorDragStart ?? inspectorWidth
-                            inspectorWidth = min(max(base - delta, 300), 560)
-                        },
-                        onDragEnded: { inspectorDragStart = nil }
-                    )
-
-                    TaskInspectorPaneView(appState: appState)
-                        .frame(width: inspectorWidth)
+                HStack(spacing: 0) {
+                    TaskTreeSidebarView(appState: appState)
+                        .frame(width: effectiveSidebar)
                         .frame(maxHeight: .infinity)
                         .background(PiTaskTheme.sidebarBackground)
+
+                    PiTaskSplitDivider(
+                        leadingBackground: PiTaskTheme.sidebarBackground,
+                        trailingBackground: PiTaskTheme.canvasBackground,
+                        onDragBegan: { sidebarDragStart = Double(effectiveSidebar) },
+                        onDragChanged: { delta in
+                            let base = sidebarDragStart ?? Double(effectiveSidebar)
+                            let dynamicMax = max(minSidebar, min(totalWidth * 0.45, totalWidth - minCenterWidth - (showInspector ? effectiveInspector : 0)))
+                            sidebarWidth = Double(min(max(CGFloat(base) + delta, minSidebar), dynamicMax))
+                        },
+                        onDragEnded: { sidebarDragStart = nil }
+                    )
+
+                    TaskStreamCenterView(appState: appState)
+                        .frame(minWidth: minCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
+                        .background(PiTaskTheme.canvasBackground)
+
+                    if showInspector {
+                        PiTaskSplitDivider(
+                            leadingBackground: PiTaskTheme.canvasBackground,
+                            trailingBackground: PiTaskTheme.sidebarBackground,
+                            onDragBegan: { inspectorDragStart = Double(effectiveInspector) },
+                            onDragChanged: { delta in
+                                let base = inspectorDragStart ?? Double(effectiveInspector)
+                                let dynamicMax = max(minInspector, totalWidth - minCenterWidth - effectiveSidebar)
+                                inspectorWidth = Double(min(max(CGFloat(base) - delta, minInspector), dynamicMax))
+                            },
+                            onDragEnded: { inspectorDragStart = nil }
+                        )
+
+                        TaskInspectorPaneView(
+                            appState: appState,
+                            preferSplitFilesLayout: effectiveInspector >= 660
+                        )
+                        .frame(width: effectiveInspector)
+                        .frame(maxHeight: .infinity)
+                        .background(PiTaskTheme.sidebarBackground)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
