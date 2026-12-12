@@ -1069,12 +1069,19 @@ public final class PiTaskAppState {
             if !text.isEmpty || !thinking.isEmpty {
                 let existing = timelineByTask[taskId] ?? []
                 // Deduplicate echoed `role == "user"` message that was already optimistically appended in `sendPrompt`
+                // (Pi RPC may append `[Image: original WxH, displayed at ...]` notes to image-bearing user messages)
                 let isDuplicateUserEcho: Bool = {
                     guard role == "user",
-                          case let .message(_, _, lastRole, lastText, _, _, _) = existing.last,
+                          case let .message(_, _, lastRole, lastText, _, lastImages, _) = existing.last,
                           lastRole == "user"
                     else { return false }
-                    return lastText.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanedIncoming = Self.stripPiImageDimensionNotes(text)
+                    let cleanedLast = Self.stripPiImageDimensionNotes(lastText)
+                    if cleanedIncoming == cleanedLast { return true }
+                    if !lastImages.isEmpty, cleanedIncoming.isEmpty || cleanedIncoming.hasPrefix(cleanedLast) {
+                        return true
+                    }
+                    return false
                 }()
                 if !isDuplicateUserEcho {
                     let segIdx = activeBrief?.activeSegmentIndex ?? 1
@@ -1160,6 +1167,14 @@ public final class PiTaskAppState {
         case .wakeDispatched, .wakeCircuitBreakerTripped, .processExited, .stderrLine:
             break
         }
+    }
+
+    private static func stripPiImageDimensionNotes(_ raw: String) -> String {
+        let lines = raw.components(separatedBy: .newlines).filter { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return !(t.hasPrefix("[Image: original ") && t.hasSuffix("]"))
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func handleAutoStartSubtaskIfApproved(resultText: String) {

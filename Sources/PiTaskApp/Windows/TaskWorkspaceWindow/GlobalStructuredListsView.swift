@@ -2,22 +2,39 @@ import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
 
+private enum ListFilterMode: String, CaseIterable, Hashable {
+    case active
+    case archived
+    case all
+}
+
 /// Global Structured Lists Browser View (ported from Workbench ListsTabView + StructuredListDetailView).
 struct GlobalStructuredListsView: View {
     @Bindable var appState: PiTaskAppState
     let onJumpToTask: (String) -> Void
 
     @State private var selectedListID: Int64?
-    @State private var showArchived = false
+    @State private var filterMode: ListFilterMode = .active
     @State private var searchText = ""
     @State private var groupByField = ""
 
-    private var displayedLists: [GlobalListSummary] {
-        appState.allLists.filter { showArchived || $0.list.state == .active }
+    private var activeCount: Int {
+        appState.allLists.filter { $0.list.state == .active }.count
     }
 
     private var archivedCount: Int {
         appState.allLists.filter { $0.list.state == .archived }.count
+    }
+
+    private var displayedLists: [GlobalListSummary] {
+        switch filterMode {
+        case .active:
+            return appState.allLists.filter { $0.list.state == .active }
+        case .archived:
+            return appState.allLists.filter { $0.list.state == .archived }
+        case .all:
+            return appState.allLists
+        }
     }
 
     private var selectedSummary: GlobalListSummary? {
@@ -30,13 +47,27 @@ struct GlobalStructuredListsView: View {
     var body: some View {
         PiTaskSplitLayout(sidebarWidth: 280, minSidebarWidth: 220, maxSidebarWidth: 380) {
             VStack(spacing: 0) {
+                PiTaskSegmentedBar(
+                    selection: $filterMode,
+                    items: [
+                        PiTaskSegmentedItem(ListFilterMode.active, title: L10n.t("活跃", "Active"), badge: activeCount > 0 ? "\(activeCount)" : nil),
+                        PiTaskSegmentedItem(ListFilterMode.archived, title: L10n.t("已归档", "Archived"), badge: archivedCount > 0 ? "\(archivedCount)" : nil),
+                        PiTaskSegmentedItem(ListFilterMode.all, title: L10n.t("全部", "All"), badge: "\(appState.allLists.count)"),
+                    ],
+                    compact: true
+                )
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+
+                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
                 if displayedLists.isEmpty {
                     PiTaskEmptyState(
                         icon: "tablecells",
-                        title: L10n.t("暂无活跃结构化清单", "No Active Structured Lists"),
-                        subtitle: archivedCount > 0
-                            ? L10n.t("可勾选下方「显示已归档」查看 \(archivedCount) 个历史清单", "Enable Show Archived below to view \(archivedCount) archived lists")
-                            : L10n.t("可通过 `pitask list create` 创建强类型宽表清单。", "Create typed wide-table lists via `pitask list create`."),
+                        title: filterMode == .archived
+                            ? L10n.t("暂无已归档清单", "No Archived Lists")
+                            : L10n.t("暂无活跃结构化清单", "No Active Structured Lists"),
+                        subtitle: L10n.t("可通过对话中的 `pitask_list` 或 `pitask list create` 创建强类型宽表清单。", "Create typed wide-table lists via `pitask_list` or `pitask list create`."),
                         accent: PiTaskModuleAccent.task.color
                     )
                 } else {
@@ -73,19 +104,6 @@ struct GlobalStructuredListsView: View {
                         }
                         .padding(8)
                     }
-                }
-
-                if archivedCount > 0 {
-                    Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
-                    HStack {
-                        Toggle(L10n.t("显示已归档 (\(archivedCount))", "Show Archived (\(archivedCount))"), isOn: $showArchived)
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
                 }
             }
         } detail: {
@@ -200,11 +218,18 @@ struct GlobalStructuredListsView: View {
                                 .frame(width: 48, alignment: .leading)
                                 .padding(.horizontal, 8)
                             ForEach(fieldKeys, id: \.self) { key in
-                                Text(key)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 160, alignment: .leading)
-                                    .padding(.horizontal, 8)
+                                HStack(spacing: 4) {
+                                    Text(key)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    if let def = list.fields[key] {
+                                        Text(def.type.rawValue)
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .frame(width: 168, alignment: .leading)
+                                .padding(.horizontal, 8)
                             }
                         }
                         .padding(.vertical, 8)
@@ -220,16 +245,12 @@ struct GlobalStructuredListsView: View {
                                     .frame(width: 48, alignment: .leading)
                                     .padding(.horizontal, 8)
                                 ForEach(fieldKeys, id: \.self) { key in
-                                    Text(rec.data[key]?.displayString ?? "")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
-                                        .textSelection(.enabled)
-                                        .frame(width: 160, alignment: .leading)
+                                    typedCellView(value: rec.data[key], definition: list.fields[key])
+                                        .frame(width: 168, alignment: .leading)
                                         .padding(.horizontal, 8)
                                 }
                             }
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 8)
 
                             Rectangle().fill(PiTaskTheme.subtleBorder.opacity(0.6)).frame(height: 1)
                         }
@@ -237,11 +258,85 @@ struct GlobalStructuredListsView: View {
                     .background(PiTaskTheme.cardBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
+                .defaultScrollAnchor(.topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(PiTaskTheme.canvasBackground)
+    }
+
+    @ViewBuilder
+    private func typedCellView(value: JSONValue?, definition: ListFieldDefinition?) -> some View {
+        let display = value?.displayString ?? ""
+        if display.isEmpty {
+            Text("—")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+        } else {
+            switch definition?.type {
+            case .select:
+                PiTaskStatusBadge(display, tone: selectTone(for: display), showDot: true)
+            case .bool:
+                let isTrue: Bool = {
+                    if case let .bool(b) = value { return b }
+                    return display.lowercased() == "true" || display == "1" || display == "是"
+                }()
+                HStack(spacing: 4) {
+                    Image(systemName: isTrue ? "checkmark.circle.fill" : "minus.circle")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isTrue ? PiTaskTheme.okColor : .secondary)
+                    Text(isTrue ? L10n.t("是", "Yes") : L10n.t("否", "No"))
+                        .font(.system(size: 12, weight: isTrue ? .semibold : .regular))
+                        .foregroundStyle(isTrue ? PiTaskTheme.okColor : .secondary)
+                }
+            case .number:
+                Text(display)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            case .date:
+                Text(display)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            case .link:
+                if let url = URL(string: display), url.scheme?.hasPrefix("http") == true {
+                    Link(display, destination: url)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Text(display)
+                        .font(.system(size: 12))
+                        .foregroundStyle(PiTaskTheme.accent)
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                }
+            default:
+                Text(display)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func selectTone(for raw: String) -> PiTaskBadgeTone {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["done", "ok", "pass", "passed", "verified", "approved", "通过", "已通过", "完成", "已完成", "正常"].contains(where: { lower.contains($0) }) {
+            return .ok
+        }
+        if ["fail", "failed", "error", "blocked", "rejected", "失败", "报错", "阻塞", "驳回"].contains(where: { lower.contains($0) }) {
+            return .error
+        }
+        if ["pending", "todo", "doing", "wip", "warn", "待验证", "待处理", "进行中", "警告"].contains(where: { lower.contains($0) }) {
+            return .warn
+        }
+        return .tinted(PiTaskTheme.accent)
     }
 }

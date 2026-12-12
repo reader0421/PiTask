@@ -275,7 +275,15 @@ public final class StreamSegmentStore: Sendable {
             }
         }
 
-        let text = textParts.joined()
+        let rawText = textParts.joined()
+        let text: String = {
+            guard role == "user", !images.isEmpty else { return rawText }
+            let filtered = rawText.components(separatedBy: .newlines).filter { line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                return !(t.hasPrefix("[Image: original ") && t.hasSuffix("]"))
+            }
+            return filtered.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
         let thinking = thinkingParts.joined()
         guard !text.isEmpty || !thinking.isEmpty || !images.isEmpty else { return nil }
 

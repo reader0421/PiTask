@@ -27,6 +27,14 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
     }
 }
 
+private enum InspectorInboxFilter: String, CaseIterable, Identifiable {
+    case unread
+    case acked
+    case all
+
+    var id: String { rawValue }
+}
+
 private enum InspectorTodoFilter: String, CaseIterable, Identifiable {
     case all
     case open
@@ -64,6 +72,8 @@ struct TaskInspectorPaneView: View {
     @State private var newCheckpointLevel: CheckpointLevel = .ok
     @State private var newTodoTitle = ""
     @State private var todoFilter: InspectorTodoFilter = .all
+    @State private var inboxFilter: InspectorInboxFilter = .all
+    @State private var showArchivedLists = false
 
     private var resolvedBrief: TaskBrief? {
         if let pinnedTaskId {
@@ -980,6 +990,22 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func inboxTab(_ brief: TaskBrief) -> some View {
+        let taskInbox = appState.allInboxItems
+            .filter { $0.toTaskId == brief.task.id }
+            .sorted { a, b in
+                if a.state != b.state { return a.state == .unread }
+                return a.id > b.id
+            }
+        let unreadCount = taskInbox.filter { $0.state == .unread }.count
+        let ackedCount = taskInbox.filter { $0.state == .acked }.count
+        let displayedInbox: [InboxMessage] = {
+            switch inboxFilter {
+            case .unread: return taskInbox.filter { $0.state == .unread }
+            case .acked: return taskInbox.filter { $0.state == .acked }
+            case .all: return taskInbox
+            }
+        }()
+
         HStack(spacing: 10) {
             PiTaskSectionLabel(L10n.t("自动唤醒策略", "Auto-Wake Policy"))
             Spacer(minLength: 8)
@@ -1016,37 +1042,59 @@ struct TaskInspectorPaneView: View {
             }
         }
 
-        if brief.unreadInbox.isEmpty {
+        if !taskInbox.isEmpty {
+            PiTaskSegmentedBar(
+                selection: $inboxFilter,
+                items: [
+                    PiTaskSegmentedItem(InspectorInboxFilter.all, title: L10n.t("全部", "All"), badge: "\(taskInbox.count)"),
+                    PiTaskSegmentedItem(InspectorInboxFilter.unread, title: L10n.t("未读", "Unread"), badge: unreadCount > 0 ? "\(unreadCount)" : nil),
+                    PiTaskSegmentedItem(InspectorInboxFilter.acked, title: L10n.t("已读", "Acked"), badge: ackedCount > 0 ? "\(ackedCount)" : nil),
+                ],
+                compact: true
+            )
+        }
+
+        if displayedInbox.isEmpty {
             PiTaskEmptyState(
                 icon: "tray",
-                title: L10n.t("暂无未读收件箱消息", "No Unread Inbox Messages"),
+                title: inboxFilter == .unread
+                    ? L10n.t("暂无未读收件箱消息", "No Unread Inbox Messages")
+                    : L10n.t("暂无收件箱消息", "No Inbox Messages"),
                 accent: PiTaskModuleAccent.task.color
             )
-            .frame(minHeight: 200)
+            .frame(minHeight: 180)
         } else {
-            ForEach(brief.unreadInbox) { item in
+            ForEach(displayedInbox) { item in
+                let isAcked = item.state == .acked
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         PiTaskStatusBadge(item.kind.rawValue, tone: .neutral)
-                        PiTaskStatusBadge(item.level.rawValue.uppercased(), tone: levelTone(item.level), showDot: true)
+                        PiTaskStatusBadge(item.level.rawValue.uppercased(), tone: levelTone(item.level), showDot: !isAcked)
+                        if isAcked {
+                            PiTaskStatusBadge(L10n.t("已读", "Acked"), tone: .neutral)
+                        }
                         Text(item.fromTaskId)
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button(L10n.t("已读", "Ack")) {
-                            appState.ackInboxMessage(id: item.id)
+                        if !isAcked {
+                            Button(L10n.t("已读", "Ack")) {
+                                appState.ackInboxMessage(id: item.id)
+                            }
+                            .buttonStyle(PiTaskGhostButtonStyle())
                         }
-                        .buttonStyle(PiTaskGhostButtonStyle())
                     }
                     Text(item.summary)
                         .font(.system(size: 12.5))
+                        .foregroundStyle(isAcked ? .secondary : .primary)
                         .textSelection(.enabled)
                     Text(ISO8601Clock.formatLocalShort(item.createdAt))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .pitaskCard(padding: 12, highlighted: true, accent: PiTaskTheme.warnColor)
+                .pitaskCard(padding: 12, highlighted: !isAcked, accent: PiTaskTheme.warnColor)
+                .opacity(isAcked ? 0.8 : 1.0)
             }
         }
     }
@@ -1186,27 +1234,44 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func listsAndSecretsTab(_ brief: TaskBrief) -> some View {
+        let taskLists = appState.allLists.filter { $0.list.taskId == brief.task.id }
+        let archivedListsCount = taskLists.filter { $0.list.state == .archived }.count
+        let visibleLists = showArchivedLists ? taskLists : taskLists.filter { $0.list.state == .active }
+
         // Structured Lists (Workbench switcher chips)
         VStack(alignment: .leading, spacing: 10) {
-            PiTaskSectionLabel(L10n.t("结构化宽表清单 (\(brief.activeLists.count))", "Structured Lists (\(brief.activeLists.count))"))
-            if brief.activeLists.isEmpty {
-                Text(L10n.t("暂无关联清单，可通过 `pitask list create` 创建。", "No structured lists yet."))
+            HStack {
+                PiTaskSectionLabel(L10n.t("结构化宽表清单 (\(visibleLists.count))", "Structured Lists (\(visibleLists.count))"))
+                Spacer()
+                if archivedListsCount > 0 {
+                    Button {
+                        showArchivedLists.toggle()
+                    } label: {
+                        Text(showArchivedLists ? L10n.t("隐藏已归档", "Hide Archived") : L10n.t("含已归档 (\(archivedListsCount))", "Archived (\(archivedListsCount))"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(showArchivedLists ? PiTaskTheme.accent : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if visibleLists.isEmpty {
+                Text(L10n.t("暂无关联清单，可通过 `pitask_list` 或 `pitask list create` 创建。", "No structured lists yet."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             } else {
-                let activeList = brief.activeLists.first(where: { $0.id == selectedListID }) ?? brief.activeLists.first
-                if brief.activeLists.count > 1 {
+                let activeSummary = visibleLists.first(where: { $0.id == selectedListID }) ?? visibleLists.first
+                if visibleLists.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(brief.activeLists, id: \.id) { list in
-                                let isSelected = activeList?.id == list.id
+                            ForEach(visibleLists, id: \.id) { summary in
+                                let isSelected = activeSummary?.id == summary.id
                                 Button {
-                                    selectedListID = list.id
+                                    selectedListID = summary.id
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text(list.title)
+                                        Text(summary.list.title)
                                             .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                                        Text("\(list.activeRecordCount)")
+                                        Text("\(summary.activeRecords)")
                                             .font(.system(size: 10, weight: .semibold).monospacedDigit())
                                             .padding(.horizontal, 4.5)
                                             .padding(.vertical, 0.5)
@@ -1230,14 +1295,17 @@ struct TaskInspectorPaneView: View {
                     }
                 }
 
-                if let list = activeList {
-                    let records = appState.activeListsRecords[list.id] ?? []
+                if let summary = activeSummary {
+                    let records = appState.activeListsRecords[summary.id] ?? appState.loadListItems(listId: summary.id)
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(list.title)
+                        HStack(spacing: 6) {
+                            Text(summary.list.title)
                                 .font(.system(size: 12.5, weight: .semibold))
+                            if summary.list.state == .archived {
+                                PiTaskStatusBadge(L10n.t("已归档", "Archived"), tone: .neutral)
+                            }
                             Spacer()
-                            PiTaskStatusBadge("\(list.activeRecordCount) 条", tone: .neutral)
+                            PiTaskStatusBadge("\(summary.activeRecords) 条", tone: .neutral)
                         }
                         if records.isEmpty {
                             Text(L10n.t("（暂无记录）", "(No records)"))

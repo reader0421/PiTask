@@ -41,9 +41,14 @@ struct ProjectManagerWindowView: View {
                                         selectedProjectId = proj.id
                                     } label: {
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(proj.name)
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(.primary)
+                                            HStack(spacing: 6) {
+                                                Text(proj.name)
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(proj.archived ? .secondary : .primary)
+                                                if proj.archived {
+                                                    PiTaskStatusBadge(L10n.t("已归档", "Archived"), tone: .neutral)
+                                                }
+                                            }
                                             Text(L10n.t("\(proj.slug) · \(proj.repositories.count) 个代码库", "\(proj.slug) · \(proj.repositories.count) repos"))
                                                 .font(.system(size: 10.5, design: .monospaced))
                                                 .foregroundStyle(.secondary)
