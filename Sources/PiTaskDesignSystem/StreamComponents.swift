@@ -521,6 +521,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_inbox_send", "pitask_inbox_ack": return "tray.full"
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
         case "pitask_list": return "tablecells"
+        case "pitask_job_list", "pitask_job_create", "pitask_job_manage": return "clock.arrow.2.circlepath"
         case "pitask_secret_request", "pitask_secret_exec": return "key.fill"
         default: return "sparkles"
         }
@@ -535,6 +536,9 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_inbox_ack": return L10n.t("已读收件箱", "Ack Inbox")
         case "pitask_subtask_spawn": return L10n.t("派发子任务", "Spawn Subtask")
         case "pitask_list": return L10n.t("结构化清单", "Structured List")
+        case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")
+        case "pitask_job_create": return L10n.t("创建定时任务", "Create Job")
+        case "pitask_job_manage": return L10n.t("管理定时任务", "Manage Job")
         case "pitask_secret_request": return L10n.t("申请临时凭据", "Request Secret")
         case "pitask_secret_exec": return L10n.t("注入执行", "Secret Exec")
         default:

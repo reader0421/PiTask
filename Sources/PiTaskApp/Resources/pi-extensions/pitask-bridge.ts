@@ -52,6 +52,7 @@ function formatBriefPrompt(brief: any): string {
     "1. Keep scratch files, investigation scripts, and temporary outputs inside the current Task Dir (cwd); NEVER pollute bound business repositories with task drafts.",
     "2. Persist key progress using pitask_milestone, pitask_checkpoint, and pitask_list.",
     "3. For parallel or deep side-investigations, spawn a real subtask via pitask_subtask_spawn.",
+    "4. For recurring or one-shot background checks, create and manage 0-Token shell scheduled jobs via pitask_job_create, pitask_job_list, and pitask_job_manage.",
   ].join("\n");
 }
 
@@ -263,6 +264,103 @@ export default function piTaskBridge(pi: any) {
         }
       }
       return textResult(summary);
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_job_list",
+    label: "PiTask Job List",
+    description: "List scheduled 0-Token shell jobs (defaults to the current task; pass all_tasks=true to list all jobs).",
+    parameters: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["active", "paused", "completed"] },
+        all_tasks: { type: "boolean" },
+      },
+    },
+    async execute(_id: string, params: any) {
+      const args = ["job", "list"];
+      if (!params?.all_tasks) args.push("--task", PITASK_TASK_ID);
+      if (params?.status) args.push("--status", params.status);
+      return textResult(await runPiTask(args));
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_job_create",
+    label: "PiTask Job Create",
+    description: "Create a 0-Token deterministic shell scheduled job (interval or one-shot) that delivers results to a task's Inbox.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Human-readable job title" },
+        cmd: { type: "string", description: "Shell command executed by the scheduler" },
+        kind: { type: "string", enum: ["interval", "once"], description: "Schedule kind: interval (repeating) or once (one-shot)" },
+        interval_seconds: { type: "number", description: "Interval or delay in seconds (default: 300)" },
+        inbox_trigger: {
+          type: "string",
+          enum: ["never", "on_failure", "on_non_empty_output", "always"],
+          description: "When to deliver execution summary into the target task's Inbox (default: on_failure)",
+        },
+        wake: {
+          type: "string",
+          enum: ["inherit", "manual", "always"],
+          description: "Inbox wake override policy (default: inherit)",
+        },
+        cwd: { type: "string", description: "Optional working directory (defaults to current task dir)" },
+        max_runs: { type: "number", description: "Optional max run count (0 = unlimited)" },
+        task_id: { type: "string", description: "Target task ID (defaults to current task)" },
+        id: { type: "string", description: "Optional custom job ID" },
+      },
+      required: ["title", "cmd"],
+    },
+    async execute(_id: string, params: any) {
+      const args = [
+        "job",
+        "add",
+        "--title",
+        params.title,
+        "--cmd",
+        params.cmd,
+        "--task",
+        params.task_id || PITASK_TASK_ID,
+      ];
+      if (PITASK_PROJECT_ID) args.push("--project", PITASK_PROJECT_ID);
+      if (params.id) args.push("--id", params.id);
+      if (params.kind) args.push("--kind", params.kind);
+      if (typeof params.interval_seconds === "number") {
+        args.push("--interval", String(Math.max(1, Math.round(params.interval_seconds))));
+      }
+      if (params.inbox_trigger) args.push("--inbox-trigger", params.inbox_trigger);
+      if (params.wake) args.push("--wake", params.wake);
+      if (params.cwd) args.push("--cwd", params.cwd);
+      if (typeof params.max_runs === "number") {
+        args.push("--max-runs", String(Math.max(0, Math.round(params.max_runs))));
+      }
+      return textResult(await runPiTask(args));
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_job_manage",
+    label: "PiTask Job Manage",
+    description: "Run a scheduled job immediately, pause/resume it, or inspect its recent run history.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["run_now", "pause", "resume", "runs"] },
+        job_id: { type: "string" },
+        limit: { type: "number", description: "Max runs to return when action=runs (default: 20)" },
+      },
+      required: ["action", "job_id"],
+    },
+    async execute(_id: string, params: any) {
+      const cliSub = params.action === "run_now" ? "run-now" : params.action;
+      const args = ["job", cliSub, params.job_id];
+      if (params.action === "runs" && typeof params.limit === "number") {
+        args.push("--limit", String(Math.max(1, Math.round(params.limit))));
+      }
+      return textResult(await runPiTask(args));
     },
   });
 

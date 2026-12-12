@@ -27,8 +27,13 @@ struct PiTaskCLI {
     }
 
     private static func dispatch(_ parsed: ParsedArgs) async throws {
-        guard let command = parsed.positionals.first, !parsed.hasFlag("help") else {
+        guard let command = parsed.positionals.first else {
             printUsage()
+            return
+        }
+        if parsed.hasFlag("help") {
+            let sub = parsed.positionals.count > 1 ? parsed.positionals[1] : nil
+            printSubcommandHelp(command: command, subcommand: sub)
             return
         }
 
@@ -718,9 +723,116 @@ struct PiTaskCLI {
         try SecretCommands.handle(parsed, env: env)
     }
 
+    private static func printSubcommandHelp(command: String, subcommand: String?) {
+        switch (command, subcommand) {
+        case ("job", "add"):
+            print("""
+            pitask job add — Create a 0-Token deterministic shell scheduled job
+
+            Usage:
+              pitask job add [--title <title> | <title>] --cmd "<shell-command>" [options] [--json]
+
+            Options:
+              --title <text>              Job title (or pass as positional argument)
+              --cmd <shell>               Required. Shell command executed by the scheduler
+              --task <task-id>            Target task ID for Inbox delivery
+              --project <project-id>      Optional project ID
+              --kind <interval|once>      Schedule kind (default: interval)
+              --interval <seconds>        Repeat interval or one-shot delay in seconds (default: 300)
+              --inbox-trigger <mode>      never | on_failure | on_non_empty_output | always (default: on_failure)
+              --wake <mode>               inherit | manual | always (default: inherit)
+              --cwd <path>                Working directory for the shell command
+              --max-runs <n>              Maximum executions (0 = unlimited, default: 0)
+              --id <custom-id>            Optional custom job ID
+              --json                      Output structured JSON
+            """)
+        case ("job", "list"):
+            print("""
+            pitask job list — List scheduled jobs
+
+            Usage:
+              pitask job list [--task <task-id>] [--status active|paused|completed] [--json]
+            """)
+        case ("job", "run-now"), ("job", "pause"), ("job", "resume"):
+            print("""
+            pitask job \(subcommand ?? "") — Manage a scheduled job
+
+            Usage:
+              pitask job \(subcommand ?? "") <job-id> [--json]
+            """)
+        case ("job", "runs"):
+            print("""
+            pitask job runs — Inspect recent executions of a scheduled job
+
+            Usage:
+              pitask job runs <job-id> [--limit <n>] [--json]
+            """)
+        case ("job", _):
+            print("""
+            pitask job — Manage 0-Token deterministic shell scheduled jobs
+
+            Subcommands:
+              pitask job list [--task <task-id>] [--status active|paused|completed] [--json]
+              pitask job add [--title <title> | <title>] --cmd "<shell>" [--task <task-id>]
+                             [--kind interval|once] [--interval <seconds>]
+                             [--inbox-trigger never|on_failure|on_non_empty_output|always]
+                             [--wake inherit|manual|always] [--cwd <path>] [--max-runs <n>] [--json]
+              pitask job run-now <job-id> [--json]
+              pitask job pause <job-id> [--json]
+              pitask job resume <job-id> [--json]
+              pitask job runs <job-id> [--limit <n>] [--json]
+
+            Run `pitask job <subcommand> --help` for detailed flags.
+            """)
+        case ("task", _):
+            print("""
+            pitask task — Manage tasks and subtasks
+
+            Subcommands:
+              pitask task list [--status active|todo|done|archived] [--project <slug>] [--json]
+              pitask task tree [--project <slug>] [--json]
+              pitask task show <task-id> [--json]
+              pitask task brief <task-id> [--json]
+              pitask task create <title> [--project <slug>] [--parent <task-id>] [--status active|todo] [--goal "..."] [--json]
+              pitask task update <task-id> [--title "..."] [--status active|todo|done|archived] [--project <slug>] [--json]
+              pitask task archive <task-id> [--json]
+            """)
+        case ("inbox", _):
+            print("""
+            pitask inbox — Task Inbox messaging
+
+            Subcommands:
+              pitask inbox list <task-id> [--state unread|acked] [--json]
+              pitask inbox send --to <task-id> --summary "..." [--from <task-id>] [--kind milestone|checkpoint|report|alert] [--level ok|warn|error] [--ref <key>] [--json]
+              pitask inbox ack <inbox-id> [--json]
+            """)
+        case ("milestone", _):
+            print("""
+            pitask milestone — Task milestones & DAG dependencies
+
+            Subcommands:
+              pitask milestone list <task-id> [--json]
+              pitask milestone add <task-id> --title "..." [--id M-1] [--note "..."] [--depends-on M-0] [--json]
+              pitask milestone update <milestone-id> --task <task-id> [--title "..."] [--status pending|active|blocked|done] [--note "..."] [--json]
+              pitask milestone dep-add <milestone-id> --task <task-id> --on <dep-id> [--json]
+              pitask milestone dep-remove <milestone-id> --task <task-id> --on <dep-id> [--json]
+            """)
+        case ("checkpoint", _):
+            print("""
+            pitask checkpoint — Task progress heartbeats
+
+            Subcommands:
+              pitask checkpoint list <task-id> [--limit <n>] [--json]
+              pitask checkpoint add <task-id> --summary "..." [--level ok|warn|error] [--pct 0..100] [--json]
+            """)
+        default:
+            printUsage()
+        }
+    }
+
     private static func printUsage() {
         print("""
-        pitask — Native macOS Task-First Agent Harness CLI (Stage M0)
+        pitask — Native macOS Task-First Agent Harness CLI
 
         Usage:
           pitask init [--data-dir <path>] [--json]
@@ -740,6 +852,8 @@ struct PiTaskCLI {
           pitask job list|add|run-now|pause|resume|runs [--json]
           pitask open task|project|code|secret|scheduler [target]
           pitask mcp
+
+        Run `pitask <command> --help` or `pitask <command> <subcommand> --help` for detailed usage.
         """)
     }
 }
