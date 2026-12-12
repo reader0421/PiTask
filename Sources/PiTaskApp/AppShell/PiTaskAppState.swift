@@ -595,17 +595,18 @@ public final class PiTaskAppState {
     }
 
     public func savePastedImageToTaskArtifacts(taskId: String, image: NSImage) -> String? {
-        guard let task = try? env.tasks.requireTask(taskId) else { return nil }
         guard let tiff = image.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiff),
               let pngData = bitmap.representation(using: .png, properties: [:])
         else { return nil }
-        let artifactsDir = env.paths.resolveRelativeDataPath(task.path).appendingPathComponent("artifacts", isDirectory: true)
-        try? FileManager.default.createDirectory(at: artifactsDir, withIntermediateDirectories: true)
+        let cacheDir = env.paths.cacheDir
+            .appendingPathComponent("pasted-images", isDirectory: true)
+            .appendingPathComponent(taskId, isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        let name = "image-\(formatter.string(from: Date())).png"
-        let dest = uniqueArtifactURL(in: artifactsDir, preferredName: name)
+        let name = "screenshot-\(formatter.string(from: Date())).png"
+        let dest = uniqueArtifactURL(in: cacheDir, preferredName: name)
         do {
             try pngData.write(to: dest, options: .atomic)
             return dest.path

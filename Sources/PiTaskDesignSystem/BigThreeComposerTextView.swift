@@ -160,26 +160,57 @@ final class ComposerNSTextView: NSTextView {
     var onPasteImage: ((NSImage) -> Void)?
     var onPasteFileURLs: (([URL]) -> Void)?
 
+    private func pasteboardFileURLs(_ pb: NSPasteboard) -> [URL] {
+        (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    private func pasteboardImage(_ pb: NSPasteboard) -> NSImage? {
+        if let data = pb.data(forType: .png), let img = NSImage(data: data) {
+            return img
+        }
+        if let data = pb.data(forType: .tiff), let img = NSImage(data: data) {
+            return img
+        }
+        if let imgs = pb.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
+           let first = imgs.first
+        {
+            return first
+        }
+        return NSImage(pasteboard: pb)
+    }
+
+    private func hasPasteableMedia(in pb: NSPasteboard) -> Bool {
+        if onPasteFileURLs != nil, !pasteboardFileURLs(pb).isEmpty {
+            return true
+        }
+        if onPasteImage != nil {
+            if pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil {
+                return true
+            }
+            if pb.canReadObject(forClasses: [NSImage.self], options: nil) {
+                return true
+            }
+        }
+        return false
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), hasPasteableMedia(in: .general) {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func paste(_ sender: Any?) {
         let pb = NSPasteboard.general
-        if let onPasteFileURLs,
-           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty
-        {
-            onPasteFileURLs(urls)
-            return
+        if let onPasteFileURLs {
+            let urls = pasteboardFileURLs(pb)
+            if !urls.isEmpty {
+                onPasteFileURLs(urls)
+                return
+            }
         }
-        let imageTypes: [NSPasteboard.PasteboardType] = [
-            .png,
-            .tiff,
-            NSPasteboard.PasteboardType("public.jpeg"),
-            NSPasteboard.PasteboardType("public.heic"),
-            NSPasteboard.PasteboardType("public.webp"),
-        ]
-        if let onPasteImage,
-           pb.availableType(from: imageTypes) != nil,
-           let image = NSImage(pasteboard: pb)
-        {
+        if let onPasteImage, let image = pasteboardImage(pb) {
             onPasteImage(image)
             return
         }
