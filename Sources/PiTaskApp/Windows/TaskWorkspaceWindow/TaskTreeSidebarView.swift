@@ -168,7 +168,7 @@ struct TaskTreeSidebarView: View {
                 )
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: displayMode == .compact ? 2 : 3) {
+                    LazyVStack(alignment: .leading, spacing: displayMode == .compact ? 4 : 3) {
                         let rootSiblingIds = filteredTree.map(\.task.id)
                         ForEach(filteredTree) { node in
                             WorkbenchStyleTaskTreeRow(
@@ -322,7 +322,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: displayMode == .compact ? 2 : 3) {
+        VStack(alignment: .leading, spacing: displayMode == .compact ? 4 : 3) {
             HStack(spacing: 0) {
                 if depth > 0 {
                     Color.clear
@@ -374,6 +374,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
                             Circle()
                                 .fill(leadingDotColor)
                                 .frame(width: 6.5, height: 6.5)
+                                .frame(width: 13, height: 13)
                         }
 
                         Text(node.task.title)
@@ -504,7 +505,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
                 }
                 .padding(.leading, 2)
                 .padding(.trailing, 8)
-                .padding(.vertical, displayMode == .compact ? 5.5 : 7)
+                .padding(.vertical, displayMode == .compact ? 8 : 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture {
