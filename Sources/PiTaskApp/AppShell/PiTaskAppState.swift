@@ -1087,7 +1087,16 @@ public final class PiTaskAppState {
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
             let segIdx = activeBrief?.activeSegmentIndex ?? 1
             timelineByTask[taskId, default: []].append(
-                .toolActivity(id: "tool-\(callId)", segmentIndex: segIdx, toolName: toolName, summary: "Running…", isPiTaskTool: isPiTaskTool, isError: false, images: [])
+                .toolActivity(
+                    id: "tool-\(callId)",
+                    segmentIndex: segIdx,
+                    toolName: toolName,
+                    summary: "Running…",
+                    isPiTaskTool: isPiTaskTool,
+                    isError: false,
+                    images: [],
+                    timestamp: ISO8601Clock.nowString()
+                )
             )
 
         case let .toolCompleted(taskId, callId, toolName, isPiTaskTool, isError, resultText, images):
@@ -1100,7 +1109,8 @@ public final class PiTaskAppState {
                 summary: String(resultText.prefix(24_000)),
                 isPiTaskTool: isPiTaskTool,
                 isError: isError,
-                images: images
+                images: images,
+                timestamp: ISO8601Clock.nowString()
             )
             if let idx = timelineByTask[taskId]?.firstIndex(where: { $0.id == entryId }) {
                 timelineByTask[taskId]?[idx] = entry

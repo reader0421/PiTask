@@ -2,6 +2,32 @@ import AppKit
 import PiTaskCore
 import SwiftUI
 
+// MARK: - Stream Timestamp Formatter
+
+public enum PiTaskTimeFormat {
+    public static func shortTimestamp(_ iso: String) -> String {
+        let trimmed = iso.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard let date = parseISO8601(trimmed) else {
+            return String(trimmed.prefix(16))
+        }
+        let cal = Calendar.current
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = cal.isDateInToday(date) ? "HH:mm" : "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private static func parseISO8601(_ str: String) -> Date? {
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: str) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: str)
+    }
+}
+
 // MARK: - Stream Status Breathing Indicator
 
 public struct StreamStatusDot: View {
@@ -612,6 +638,20 @@ public struct PiTaskToolCapsuleView: View {
                 let approved = (json["auto_start_approved"] as? Bool) ?? false
                 let tag = approved ? L10n.t("已自动启动", "auto-started") : L10n.t("已创建", "created")
                 return [tid, title, tag].filter { !$0.isEmpty }.joined(separator: " · ")
+            }
+            if toolName == "pitask_secret_exec", let exitCode = json["exit_code"] as? Int {
+                let stdoutLine = ((json["stdout"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .components(separatedBy: .newlines).first ?? ""
+                let stderrLine = ((json["stderr"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .components(separatedBy: .newlines).first ?? ""
+                let snippet = !stdoutLine.isEmpty ? stdoutLine : stderrLine
+                let redacted = (json["redacted_count"] as? Int) ?? 0
+                let redactTag = redacted > 0 ? L10n.t(" · 已脱敏 \(redacted) 处", " · redacted \(redacted)") : ""
+                return snippet.isEmpty
+                    ? "exit=\(exitCode)\(redactTag)"
+                    : "exit=\(exitCode) · \(snippet)\(redactTag)"
             }
             if let s = json["summary"] as? String, !s.isEmpty { return s }
             if let m = json["message"] as? String, !m.isEmpty { return m }

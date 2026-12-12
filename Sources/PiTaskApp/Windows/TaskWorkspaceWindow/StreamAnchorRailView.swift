@@ -55,21 +55,23 @@ struct StreamAnchorItem: Identifiable, Equatable {
     let title: String
     let subtitle: String
     let tint: Color
+    let timestamp: String
 
     static func extract(from timeline: [StreamTimelineEntry]) -> [StreamAnchorItem] {
         timeline.compactMap { entry in
             switch entry {
-            case let .relayDivider(id, segIdx, _, handoffNote, _):
+            case let .relayDivider(id, segIdx, _, handoffNote, sealedAt):
                 return StreamAnchorItem(
                     id: id,
                     kind: .relay,
                     iconName: StreamAnchorKind.relay.icon,
                     title: L10n.t("结构化接力 · 第 \(segIdx) 段", "Structured Relay · Seg #\(segIdx)"),
                     subtitle: handoffNote.isEmpty ? L10n.t("开启新上下文分段", "Fresh context segment") : handoffNote,
-                    tint: StreamAnchorKind.relay.color
+                    tint: StreamAnchorKind.relay.color,
+                    timestamp: sealedAt
                 )
 
-            case let .toolActivity(id, _, toolName, summary, isPiTaskTool, isError, _):
+            case let .toolActivity(id, _, toolName, summary, isPiTaskTool, isError, _, timestamp):
                 guard isPiTaskTool else { return nil }
                 switch toolName {
                 case "pitask_milestone":
@@ -79,7 +81,8 @@ struct StreamAnchorItem: Identifiable, Equatable {
                         iconName: StreamAnchorKind.milestone.icon,
                         title: L10n.t("里程碑", "Milestone"),
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
-                        tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.milestone.color
+                        tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.milestone.color,
+                        timestamp: timestamp
                     )
                 case "pitask_checkpoint":
                     let levelColor = checkpointTint(from: summary, isError: isError)
@@ -89,7 +92,8 @@ struct StreamAnchorItem: Identifiable, Equatable {
                         iconName: StreamAnchorKind.checkpoint.icon,
                         title: L10n.t("检查点", "Checkpoint"),
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
-                        tint: levelColor
+                        tint: levelColor,
+                        timestamp: timestamp
                     )
                 case "pitask_inbox_send", "pitask_inbox_ack", "pitask_subtask_spawn":
                     let title: String
@@ -111,13 +115,14 @@ struct StreamAnchorItem: Identifiable, Equatable {
                         iconName: icon,
                         title: title,
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
-                        tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color
+                        tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color,
+                        timestamp: timestamp
                     )
                 default:
                     return nil
                 }
 
-            case let .message(id, _, role, text, _, images, _):
+            case let .message(id, _, role, text, _, images, timestamp):
                 guard role == "user" else { return nil }
                 let firstLine = text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -137,7 +142,8 @@ struct StreamAnchorItem: Identifiable, Equatable {
                     iconName: StreamAnchorKind.userMessage.icon,
                     title: L10n.t("我", "You"),
                     subtitle: displaySubtitle,
-                    tint: StreamAnchorKind.userMessage.color
+                    tint: StreamAnchorKind.userMessage.color,
+                    timestamp: timestamp
                 )
             }
         }
@@ -204,6 +210,7 @@ private struct RailAnchorNode: Identifiable, Equatable {
     let title: String
     let subtitle: String
     let tint: Color
+    let timestamp: String
     let mergedCount: Int
 }
 
@@ -241,6 +248,7 @@ struct StreamAnchorRailView: View {
                     title: count > 1 ? L10n.t("检查点 ×\(count)", "Checkpoints ×\(count)") : latest.title,
                     subtitle: latest.subtitle,
                     tint: resolvedTint,
+                    timestamp: latest.timestamp,
                     mergedCount: count
                 ))
                 i = j
@@ -252,6 +260,7 @@ struct StreamAnchorRailView: View {
                     title: item.title,
                     subtitle: item.subtitle,
                     tint: item.tint,
+                    timestamp: item.timestamp,
                     mergedCount: 1
                 ))
                 i += 1
@@ -377,6 +386,7 @@ struct StreamAnchorRailView: View {
 
     @ViewBuilder
     private func hoverPreviewCard(for node: RailAnchorNode) -> some View {
+        let timeLabel = PiTaskTimeFormat.shortTimestamp(node.timestamp)
         let isCompact = node.subtitle.isEmpty || (node.title.count + node.subtitle.count) <= 18
         Group {
             if isCompact {
@@ -392,6 +402,11 @@ struct StreamAnchorRailView: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
+                    if !timeLabel.isEmpty {
+                        Text(timeLabel)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 .fixedSize(horizontal: true, vertical: true)
             } else {
@@ -403,6 +418,12 @@ struct StreamAnchorRailView: View {
                         Text(node.title)
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.primary)
+                        Spacer(minLength: 6)
+                        if !timeLabel.isEmpty {
+                            Text(timeLabel)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                     Text(node.subtitle)
                         .font(.system(size: 10.5))
@@ -489,6 +510,7 @@ private struct StreamAnchorIndexPopover: View {
                     LazyVStack(alignment: .leading, spacing: 3) {
                         ForEach(filtered) { item in
                             let isHovered = hoveredId == item.id
+                            let timeLabel = PiTaskTimeFormat.shortTimestamp(item.timestamp)
                             Button {
                                 onSelect(item.id)
                             } label: {
@@ -499,9 +521,17 @@ private struct StreamAnchorIndexPopover: View {
                                         .frame(width: 14)
                                         .padding(.top, 2)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title)
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundStyle(.primary)
+                                        HStack(spacing: 6) {
+                                            Text(item.title)
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                            Spacer(minLength: 4)
+                                            if !timeLabel.isEmpty {
+                                                Text(timeLabel)
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                        }
                                         if !item.subtitle.isEmpty {
                                             Text(item.subtitle)
                                                 .font(.system(size: 11.5))
@@ -509,7 +539,7 @@ private struct StreamAnchorIndexPopover: View {
                                                 .lineLimit(2)
                                         }
                                     }
-                                    Spacer(minLength: 4)
+                                    Spacer(minLength: 2)
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 6)
@@ -530,6 +560,7 @@ private struct StreamAnchorIndexPopover: View {
                     .padding(.horizontal, 6)
                     .padding(.bottom, 8)
                 }
+                .defaultScrollAnchor(.bottom)
             }
         }
         .frame(width: 340, height: 400)

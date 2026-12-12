@@ -226,6 +226,12 @@ public final class StreamSegmentStore: Sendable {
                 }
             }
             let resultText = resultParts.joined(separator: "\n")
+            let ts: String
+            if case let .string(t) = obj["timestamp"] {
+                ts = t
+            } else {
+                ts = ""
+            }
             return .toolActivity(
                 id: "seg\(segmentIndex)-tool-\(callId)",
                 segmentIndex: segmentIndex,
@@ -233,7 +239,8 @@ public final class StreamSegmentStore: Sendable {
                 summary: String(resultText.prefix(24_000)),
                 isPiTaskTool: toolName.hasPrefix("pitask_"),
                 isError: isError,
-                images: toolImages
+                images: toolImages,
+                timestamp: ts
             )
         }
 

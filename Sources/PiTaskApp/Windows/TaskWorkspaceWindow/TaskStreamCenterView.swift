@@ -295,9 +295,9 @@ struct TaskStreamCenterView: View {
     @ViewBuilder
     private func timelineEntryView(_ entry: StreamTimelineEntry, taskDir: String) -> some View {
         switch entry {
-        case let .message(_, _, role, text, thinking, images, _):
+        case let .message(_, _, role, text, thinking, images, timestamp):
             if role == "user" {
-                UserMessageBubble(text: text, images: images) { item in
+                UserMessageBubble(text: text, images: images, timestamp: timestamp) { item in
                     previewImageItem = item
                 }
             } else {
@@ -305,6 +305,7 @@ struct TaskStreamCenterView: View {
                     text: text,
                     thinking: thinking,
                     images: images,
+                    timestamp: timestamp,
                     baseDirectory: taskDir,
                     onPreviewImage: { item in
                         previewImageItem = item
@@ -315,7 +316,7 @@ struct TaskStreamCenterView: View {
                 )
             }
 
-        case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError, images):
+        case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError, images, _):
             VStack(alignment: .leading, spacing: 8) {
                 if isPiTaskTool {
                     PiTaskToolCapsuleView(toolName: toolName, summary: summary, isError: isError)
@@ -760,11 +761,13 @@ struct TaskStreamCenterView: View {
 private struct UserMessageBubble: View {
     let text: String
     let images: [PiImageContent]
+    let timestamp: String
     let onPreviewImage: (MediaPreviewItem) -> Void
     @State private var isHovered = false
     @State private var copied = false
 
     var body: some View {
+        let timeLabel = PiTaskTimeFormat.shortTimestamp(timestamp)
         HStack {
             Spacer(minLength: 90)
             VStack(alignment: .trailing, spacing: 6) {
@@ -789,8 +792,8 @@ private struct UserMessageBubble: View {
                         )
                 }
 
-                if !text.isEmpty {
-                    HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    if !text.isEmpty {
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(text, forType: .string)
@@ -802,9 +805,14 @@ private struct UserMessageBubble: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .opacity(isHovered || copied ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.12), value: isHovered)
                     }
-                    .opacity(isHovered || copied ? 1 : 0)
-                    .animation(.easeInOut(duration: 0.12), value: isHovered)
+                    if !timeLabel.isEmpty {
+                        Text(timeLabel)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             }
             .frame(maxWidth: 580, alignment: .trailing)
@@ -819,6 +827,7 @@ private struct AssistantMessageView: View {
     let text: String
     let thinking: String
     let images: [PiImageContent]
+    let timestamp: String
     let baseDirectory: String
     let onPreviewImage: (MediaPreviewItem) -> Void
     let onOpenLocalPath: (String, Int?) -> Void
@@ -826,6 +835,7 @@ private struct AssistantMessageView: View {
     @State private var copied = false
 
     var body: some View {
+        let timeLabel = PiTaskTimeFormat.shortTimestamp(timestamp)
         VStack(alignment: .leading, spacing: 8) {
             if !thinking.isEmpty {
                 ThinkingBlockView(thinking: thinking)
@@ -845,6 +855,11 @@ private struct AssistantMessageView: View {
             }
 
             HStack(spacing: 10) {
+                if !timeLabel.isEmpty {
+                    Text(timeLabel)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
@@ -856,11 +871,11 @@ private struct AssistantMessageView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .opacity(isHovered || copied ? 1 : 0)
+                .animation(.easeInOut(duration: 0.12), value: isHovered)
                 Spacer()
             }
             .padding(.top, 2)
-            .opacity(isHovered || copied ? 1 : 0)
-            .animation(.easeInOut(duration: 0.12), value: isHovered)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onHover { isHovered = $0 }

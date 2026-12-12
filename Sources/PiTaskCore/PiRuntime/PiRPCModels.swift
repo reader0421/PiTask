@@ -97,13 +97,13 @@ public struct PiImageContent: Codable, Sendable, Equatable, Identifiable {
 
 public enum StreamTimelineEntry: Sendable, Equatable, Identifiable {
     case message(id: String, segmentIndex: Int, role: String, text: String, thinking: String, images: [PiImageContent], timestamp: String)
-    case toolActivity(id: String, segmentIndex: Int, toolName: String, summary: String, isPiTaskTool: Bool, isError: Bool, images: [PiImageContent])
+    case toolActivity(id: String, segmentIndex: Int, toolName: String, summary: String, isPiTaskTool: Bool, isError: Bool, images: [PiImageContent], timestamp: String)
     case relayDivider(id: String, segmentIndex: Int, relayReason: String, handoffNote: String, sealedAt: String)
 
     public var id: String {
         switch self {
         case let .message(id, _, _, _, _, _, _): return id
-        case let .toolActivity(id, _, _, _, _, _, _): return id
+        case let .toolActivity(id, _, _, _, _, _, _, _): return id
         case let .relayDivider(id, _, _, _, _): return id
         }
     }
