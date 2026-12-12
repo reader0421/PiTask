@@ -193,7 +193,11 @@ export default function piTaskBridge(pi: any) {
       for (const m of params.milestones || []) {
         await runPiTask(["milestone", "add", task.id, "--title", m]);
       }
-      return textResult({ task, auto_start_approved: shouldStart });
+      return textResult({
+        task,
+        auto_start_approved: shouldStart,
+        initial_prompt: params.prompt || params.goal || "",
+      });
     },
   });
 

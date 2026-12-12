@@ -198,6 +198,11 @@ public struct InboxMessage: Codable, Sendable, Equatable, Identifiable {
 public struct InboxSendResult: Codable, Sendable, Equatable {
     public var message: InboxMessage
     public var deduplicated: Bool
+
+    public init(message: InboxMessage, deduplicated: Bool) {
+        self.message = message
+        self.deduplicated = deduplicated
+    }
 }
 
 // MARK: - Todo

@@ -901,6 +901,12 @@ public final class PiTaskAppState {
                 }
                 if frame.event == "inbox_received", let tid = frame.taskId {
                     self.hooks.dispatch(event: "inbox.received", taskId: tid)
+                    if let latest = (try? self.env.tasks.listInbox(taskId: tid, state: .unread))?.first {
+                        let sendResult = InboxSendResult(message: latest, deduplicated: false)
+                        Task {
+                            _ = try? await self.wakeCoordinator.handleInboxArrival(sendResult)
+                        }
+                    }
                 }
                 self.reloadAll()
             }
@@ -985,6 +991,9 @@ public final class PiTaskAppState {
             }
             if isPiTaskTool {
                 reloadAll()
+                if toolName == "pitask_subtask_spawn", !isError {
+                    handleAutoStartSubtaskIfApproved(resultText: resultText)
+                }
             }
 
         case let .uiRequest(taskId, req):
@@ -1023,5 +1032,28 @@ public final class PiTaskAppState {
         case .wakeDispatched, .wakeCircuitBreakerTripped, .processExited, .stderrLine:
             break
         }
+    }
+
+    private func handleAutoStartSubtaskIfApproved(resultText: String) {
+        let trimmed = resultText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let approved = json["auto_start_approved"] as? Bool,
+              approved,
+              let taskObj = json["task"] as? [String: Any],
+              let subtaskId = taskObj["id"] as? String,
+              !subtaskId.isEmpty
+        else {
+            return
+        }
+
+        let rawPrompt = (json["initial_prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let kickoffPrompt: String
+        if !rawPrompt.isEmpty {
+            kickoffPrompt = rawPrompt
+        } else {
+            kickoffPrompt = "请先调用 pitask_brief 读取本子任务目标与里程碑，开始执行任务并在完成后通过 pitask_inbox_send 向父任务汇报结果。"
+        }
+        sendPrompt(taskId: subtaskId, message: kickoffPrompt)
     }
 }

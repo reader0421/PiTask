@@ -8,7 +8,7 @@ struct TaskWorkspaceWindowView: View {
     @Environment(\.openWindow) private var openWindow
 
     @State private var showInspector = true
-    @State private var sidebarWidth: CGFloat = 296
+    @State private var sidebarWidth: CGFloat = 348
     @State private var inspectorWidth: CGFloat = 380
     @State private var sidebarDragStart: CGFloat?
     @State private var inspectorDragStart: CGFloat?
