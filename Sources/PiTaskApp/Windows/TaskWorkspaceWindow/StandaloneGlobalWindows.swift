@@ -139,6 +139,7 @@ struct TaskDetailWindowView: View {
     @Bindable var appState: PiTaskAppState
     let taskId: String
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
 
     private var taskTitle: String {
         appState.allTasks.first(where: { $0.id == taskId })?.title ?? taskId
@@ -156,8 +157,9 @@ struct TaskDetailWindowView: View {
                         appState.selectedTaskId = taskId
                         openWindow(id: "task-workspace")
                         NSApp.activate(ignoringOtherApps: true)
+                        dismiss()
                     } label: {
-                        Label(L10n.t("切回会话", "Open Stream"), systemImage: "bubble.left.and.bubble.right")
+                        Label(L10n.t("切回会话", "Return to Stream"), systemImage: "bubble.left.and.bubble.right")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
 

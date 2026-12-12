@@ -105,6 +105,15 @@ public struct StreamingMarkdownView: View {
 
                 case let .code(language, code):
                     CodeFenceBlockView(language: language, code: code)
+
+                case let .table(headers, alignments, rows):
+                    MarkdownTableView(
+                        headers: headers,
+                        alignments: alignments,
+                        rows: rows,
+                        baseDirectory: baseDirectory,
+                        onOpenLocalPath: onOpenLocalPath
+                    )
                 }
             }
         }
@@ -128,6 +137,7 @@ public struct StreamingMarkdownView: View {
         case image(alt: String, source: String)
         case prose(String)
         case code(language: String, code: String)
+        case table(headers: [String], alignments: [HorizontalAlignment], rows: [[String]])
     }
 
     private static func parseBlocks(_ source: String) -> [MarkdownBlock] {
@@ -146,7 +156,9 @@ public struct StreamingMarkdownView: View {
             proseLines.removeAll(keepingCapacity: true)
         }
 
-        for line in lines {
+        var idx = 0
+        while idx < lines.count {
+            let line = lines[idx]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
                 if !inCode {
@@ -160,17 +172,43 @@ public struct StreamingMarkdownView: View {
                     codeLang = ""
                     codeLines.removeAll(keepingCapacity: true)
                 }
+                idx += 1
                 continue
             }
 
             if inCode {
                 codeLines.append(line)
+                idx += 1
                 continue
             }
 
             if trimmed.isEmpty {
                 flushProse()
+                idx += 1
                 continue
+            }
+
+            // GFM Markdown Table detection: header row + separator row (`|---|---|`)
+            if trimmed.contains("|"),
+               idx + 1 < lines.count,
+               let alignments = parseTableSeparator(lines[idx + 1])
+            {
+                let headers = parseTableCells(trimmed)
+                if !headers.isEmpty {
+                    flushProse()
+                    var rows: [[String]] = []
+                    idx += 2
+                    while idx < lines.count {
+                        let rowTrimmed = lines[idx].trimmingCharacters(in: .whitespaces)
+                        if rowTrimmed.isEmpty || !rowTrimmed.contains("|") {
+                            break
+                        }
+                        rows.append(parseTableCells(rowTrimmed))
+                        idx += 1
+                    }
+                    blocks.append(.table(headers: headers, alignments: alignments, rows: rows))
+                    continue
+                }
             }
 
             if let parsedImage = parseStandaloneImageLine(trimmed) {
@@ -207,6 +245,7 @@ public struct StreamingMarkdownView: View {
             } else {
                 proseLines.append(line)
             }
+            idx += 1
         }
 
         if inCode {
@@ -215,6 +254,55 @@ public struct StreamingMarkdownView: View {
             flushProse()
         }
         return blocks
+    }
+
+    private static func parseTableCells(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") { s.removeLast() }
+        // Split on unescaped `|`
+        var cells: [String] = []
+        var current = ""
+        var escaped = false
+        for ch in s {
+            if escaped {
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+
+    private static func parseTableSeparator(_ line: String) -> [HorizontalAlignment]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|"), trimmed.contains("-") else { return nil }
+        let rawCells = parseTableCells(trimmed)
+        guard !rawCells.isEmpty else { return nil }
+        var alignments: [HorizontalAlignment] = []
+        for cell in rawCells {
+            let c = cell.trimmingCharacters(in: .whitespaces)
+            guard c.count >= 2 else { return nil }
+            let startsColon = c.hasPrefix(":")
+            let endsColon = c.hasSuffix(":")
+            let inner = c.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            guard !inner.isEmpty, inner.allSatisfy({ $0 == "-" }) else { return nil }
+            if startsColon && endsColon {
+                alignments.append(.center)
+            } else if endsColon {
+                alignments.append(.trailing)
+            } else {
+                alignments.append(.leading)
+            }
+        }
+        return alignments
     }
 
     private static func parseStandaloneImageLine(_ trimmed: String) -> (alt: String, source: String)? {
@@ -491,6 +579,91 @@ private struct InlineMarkdownText: View {
             }
         }
         return result
+    }
+}
+
+// MARK: - Native GFM Markdown Table View
+
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let alignments: [HorizontalAlignment]
+    let rows: [[String]]
+    let baseDirectory: String?
+    let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
+
+    private var columnCount: Int {
+        max(headers.count, rows.map(\.count).max() ?? 0)
+    }
+
+    private func alignment(at col: Int) -> Alignment {
+        guard col < alignments.count else { return .leading }
+        switch alignments[col] {
+        case .center: return .center
+        case .trailing: return .trailing
+        default: return .leading
+        }
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                // Header Row
+                GridRow {
+                    ForEach(0..<columnCount, id: \.self) { col in
+                        let text = col < headers.count ? headers[col] : ""
+                        InlineMarkdownText(
+                            text: text,
+                            font: .system(size: 12.5, weight: .semibold),
+                            baseDirectory: baseDirectory,
+                            onOpenLocalPath: onOpenLocalPath
+                        )
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: alignment(at: col))
+                    }
+                }
+                .background(PiTaskTheme.surfaceElevated.opacity(0.65))
+
+                Rectangle()
+                    .fill(PiTaskTheme.strongBorder)
+                    .frame(height: 1)
+                    .gridCellUnsizedAxes(.horizontal)
+
+                // Body Rows
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    GridRow {
+                        ForEach(0..<columnCount, id: \.self) { col in
+                            let text = col < row.count ? row[col] : ""
+                            InlineMarkdownText(
+                                text: text,
+                                font: .system(size: 12.5),
+                                baseDirectory: baseDirectory,
+                                onOpenLocalPath: onOpenLocalPath
+                            )
+                            .foregroundStyle(.primary.opacity(0.92))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7.5)
+                            .frame(maxWidth: .infinity, alignment: alignment(at: col))
+                        }
+                    }
+                    .background(rowIdx % 2 == 1 ? PiTaskTheme.surfaceElevated.opacity(0.22) : Color.clear)
+
+                    if rowIdx < rows.count - 1 {
+                        Rectangle()
+                            .fill(PiTaskTheme.subtleBorder)
+                            .frame(height: 1)
+                            .gridCellUnsizedAxes(.horizontal)
+                    }
+                }
+            }
+        }
+        .background(PiTaskTheme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+        )
     }
 }
 

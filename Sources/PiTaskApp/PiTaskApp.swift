@@ -58,7 +58,7 @@ struct PiTaskApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("PiTask", id: "task-workspace") {
+        Window("PiTask", id: "task-workspace") {
             TaskWorkspaceWindowView(appState: appState)
                 .pitaskWindowChrome()
         }
