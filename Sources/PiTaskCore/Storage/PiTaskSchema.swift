@@ -2,15 +2,23 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 1
+    public static let currentVersion: Int32 = 2
 
     public static func initialize(_ db: SQLiteDatabase) throws {
-        let current = try db.userVersion()
+        var current = try db.userVersion()
         if current < 1 {
             try db.inTransaction {
                 try db.executeScript(schemaV1)
                 try db.execute("PRAGMA user_version = 1;")
             }
+            current = 1
+        }
+        if current < 2 {
+            try db.inTransaction {
+                try db.executeScript(schemaV2)
+                try db.execute("PRAGMA user_version = 2;")
+            }
+            current = 2
         }
     }
 
@@ -204,7 +212,9 @@ public enum PiTaskSchema {
         last_opened_at TEXT NOT NULL,
         open_count_24h INTEGER NOT NULL DEFAULT 1
     );
+    """
 
+    public static let schemaV2 = """
     CREATE TABLE IF NOT EXISTS log_streams (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

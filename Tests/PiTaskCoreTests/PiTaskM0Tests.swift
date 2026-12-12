@@ -389,4 +389,35 @@ struct PiTaskM0Tests {
         #expect(try env.logs.get(id: stream.id) == nil)
         #expect(!FileManager.default.fileExists(atPath: stream.filePath))
     }
+
+    @Test("Schema migration from v1 database to v2 adds log_streams idempotently")
+    func schemaV1ToV2Migration() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-v1-migrate-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = PiTaskPaths(
+            dataDir: root.appendingPathComponent("data", isDirectory: true),
+            appSupportDir: root.appendingPathComponent("support", isDirectory: true)
+        )
+        try paths.ensureDirectories()
+
+        // Simulate a legacy v1 SQLite database without `log_streams`
+        do {
+            let legacyDB = try SQLiteDatabase(url: paths.sqliteFile, writable: true)
+            try legacyDB.inTransaction {
+                try legacyDB.executeScript(PiTaskSchema.schemaV1)
+                try legacyDB.execute("PRAGMA user_version = 1;")
+            }
+            #expect(try legacyDB.userVersion() == 1)
+        }
+
+        // Opening via PiTaskEnvironment must automatically migrate v1 -> v2
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        #expect(try env.db.userVersion() == PiTaskSchema.currentVersion)
+
+        let task = try env.tasks.createTask(id: "T-LEGACY", title: "Upgraded Task")
+        let stream = try env.logs.create(taskId: task.id, title: "Post-Upgrade Log")
+        #expect(try env.logs.list(taskId: task.id).count == 1)
+        #expect(stream.taskId == task.id)
+    }
 }
