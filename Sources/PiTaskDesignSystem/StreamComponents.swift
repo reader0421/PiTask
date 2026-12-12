@@ -202,6 +202,21 @@ public struct PiTaskToolCapsuleView: View {
                     return parts.joined(separator: " · ")
                 }
             }
+            if let msgObj = json["message"] as? [String: Any],
+               let msgSummary = msgObj["summary"] as? String, !msgSummary.isEmpty
+            {
+                if let toId = msgObj["to_task_id"] as? String, !toId.isEmpty {
+                    return "→ \(toId) · \(msgSummary)"
+                }
+                return msgSummary
+            }
+            if toolName == "pitask_subtask_spawn", let taskObj = json["task"] as? [String: Any] {
+                let tid = (taskObj["id"] as? String) ?? ""
+                let title = (taskObj["title"] as? String) ?? ""
+                let approved = (json["auto_start_approved"] as? Bool) ?? false
+                let tag = approved ? L10n.t("已自动启动", "auto-started") : L10n.t("已创建", "created")
+                return [tid, title, tag].filter { !$0.isEmpty }.joined(separator: " · ")
+            }
             if let s = json["summary"] as? String, !s.isEmpty { return s }
             if let m = json["message"] as? String, !m.isEmpty { return m }
             if let t = json["title"] as? String, !t.isEmpty {
