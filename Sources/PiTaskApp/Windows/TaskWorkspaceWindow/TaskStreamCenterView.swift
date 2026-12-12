@@ -14,6 +14,7 @@ struct TaskStreamCenterView: View {
     @State private var showCommandsPopover = false
     @State private var showSessionActionsPopover = false
     @State private var showUsagePopover = false
+    @State private var highlightedEntryId: String?
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -45,6 +46,13 @@ struct TaskStreamCenterView: View {
 
                             ForEach(timeline) { entry in
                                 timelineEntryView(entry)
+                                    .id(entry.id)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(highlightedEntryId == entry.id ? PiTaskTheme.accent.opacity(0.65) : Color.clear, lineWidth: 2)
+                                            .padding(-4)
+                                    )
+                                    .animation(.easeOut(duration: 0.25), value: highlightedEntryId)
                             }
 
                             // Live streaming assistant turn (frameless editorial prose)
@@ -116,6 +124,24 @@ struct TaskStreamCenterView: View {
                     }
                     .onChange(of: liveText.count) { _, _ in
                         proxy.scrollTo("stream-bottom", anchor: .bottom)
+                    }
+                    .overlay(alignment: .leading) {
+                        let anchors = StreamAnchorItem.extract(from: timeline)
+                        if anchors.count >= 2 {
+                            StreamAnchorRailView(anchors: anchors) { targetId in
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    proxy.scrollTo(targetId, anchor: .top)
+                                }
+                                highlightedEntryId = targetId
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                                    if highlightedEntryId == targetId {
+                                        highlightedEntryId = nil
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 12)
+                        }
                     }
                 }
 
