@@ -627,15 +627,65 @@ struct PiTaskCLI {
             }
 
         case "ack":
-            let idStr = try parsed.requirePositional(2, label: "inbox-id")
-            guard let id = Int64(idStr) else {
-                throw PiTaskError.invalidInput("Invalid inbox ID '\(idStr)'.")
+            if parsed.hasFlag("all") {
+                let taskId = parsed.option("task") ?? parsed.option("to") ?? ProcessInfo.processInfo.environment["PITASK_TASK_ID"] ?? ""
+                guard !taskId.isEmpty else {
+                    throw PiTaskError.invalidInput("Missing required option --task <task-id> when using --all.")
+                }
+                let result = try env.tasks.ackAllUnreadInbox(taskId: taskId)
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(result)
+                } else {
+                    print("Acked \(result.ackedCount) unread inbox message(s) for \(taskId)")
+                }
+                break
             }
-            let msg = try env.tasks.ackInbox(id: id)
-            if parsed.jsonOutput {
-                try CLIOutput.printJSON(msg)
+
+            let rawIdTokens: [String] = {
+                var tokens: [String] = []
+                for opt in parsed.optionList("ids") {
+                    tokens.append(contentsOf: opt.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                }
+                if parsed.positionals.count > 2 {
+                    for pos in parsed.positionals.dropFirst(2) {
+                        tokens.append(contentsOf: pos.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                    }
+                }
+                return tokens
+            }()
+
+            guard !rawIdTokens.isEmpty else {
+                throw PiTaskError.invalidInput("Missing required inbox ID(s). Use `<id...>`, `--ids <id1,id2,...>`, or `--all --task <task-id>`.")
+            }
+
+            let parsedIds: [Int64] = try rawIdTokens.map { token in
+                guard let id = Int64(token) else {
+                    throw PiTaskError.invalidInput("Invalid inbox ID '\(token)'.")
+                }
+                return id
+            }
+
+            if parsedIds.count == 1 && parsed.optionList("ids").isEmpty {
+                let msg = try env.tasks.ackInbox(id: parsedIds[0])
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: msg.toTaskId)
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(msg)
+                } else {
+                    print("Acked inbox #\(msg.id)")
+                }
             } else {
-                print("Acked inbox #\(msg.id)")
+                let result = try env.tasks.ackInboxBatch(ids: parsedIds)
+                let taskIds = Set(result.messages.map(\.toTaskId))
+                for tid in taskIds {
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: tid)
+                }
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(result)
+                } else {
+                    let idList = result.ackedIds.map { "#\($0)" }.joined(separator: ", ")
+                    print("Acked \(result.ackedCount) inbox message(s): \(idList)")
+                }
             }
 
         default:
@@ -807,7 +857,9 @@ struct PiTaskCLI {
             Subcommands:
               pitask inbox list <task-id> [--state unread|acked] [--json]
               pitask inbox send --to <task-id> --summary "..." [--from <task-id>] [--kind milestone|checkpoint|report|alert] [--level ok|warn|error] [--ref <key>] [--json]
-              pitask inbox ack <inbox-id> [--json]
+              pitask inbox ack <inbox-id...> [--json]
+              pitask inbox ack --ids <id1,id2,...> [--json]
+              pitask inbox ack --all --task <task-id> [--json]
             """)
         case ("milestone", _):
             print("""

@@ -348,10 +348,7 @@ public final class PiTaskAppState {
 
     public func ackAllInbox(taskId: String) {
         do {
-            let unread = try env.tasks.listInbox(taskId: taskId, state: .unread)
-            for item in unread {
-                _ = try env.tasks.ackInbox(id: item.id)
-            }
+            _ = try env.tasks.ackAllUnreadInbox(taskId: taskId)
             reloadAll()
         } catch {
             errorBanner = error.localizedDescription
@@ -775,7 +772,10 @@ public final class PiTaskAppState {
     public func feedUnreadInboxToStream(taskId: String) {
         guard let unread = activeBrief?.unreadInbox, !unread.isEmpty else { return }
         let lines = unread.map { "- #\($0.id) [\($0.level.rawValue)/\($0.kind.rawValue)] \($0.summary)" }.joined(separator: "\n")
-        sendPrompt(taskId: taskId, message: "Please process these unread inbox items and call pitask_inbox_ack when handled:\n\(lines)")
+        let ackHint = unread.count > 1
+            ? "Please process these \(unread.count) unread inbox items and acknowledge them in a single batch call via pitask_inbox_ack(ids: [...]) or pitask_inbox_ack(all: true) when handled:"
+            : "Please process this unread inbox item and call pitask_inbox_ack when handled:"
+        sendPrompt(taskId: taskId, message: "\(ackHint)\n\(lines)")
     }
 
     // MARK: - Ephemeral Secrets

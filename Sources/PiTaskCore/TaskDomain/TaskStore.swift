@@ -751,6 +751,63 @@ public final class TaskStore: Sendable {
         return try decodeInbox(first)
     }
 
+    @discardableResult
+    public func ackInboxBatch(ids: [Int64], now: Date = Date()) throws -> InboxBatchAckResult {
+        var uniqueIds: [Int64] = []
+        var seen = Set<Int64>()
+        for id in ids where !seen.contains(id) {
+            seen.insert(id)
+            uniqueIds.append(id)
+        }
+        guard !uniqueIds.isEmpty else {
+            throw PiTaskError.invalidInput("At least one inbox ID is required.")
+        }
+
+        let nowStr = ISO8601Clock.nowString(date: now)
+        let placeholders = Array(repeating: "?", count: uniqueIds.count).joined(separator: ", ")
+        let idBindings = uniqueIds.map(SQLiteValue.integer)
+
+        let updatedCount: Int32 = try db.inTransaction {
+            var bindings: [SQLiteValue] = [.text(nowStr)]
+            bindings.append(contentsOf: idBindings)
+            try db.execute(
+                "UPDATE inbox SET state = 'acked', acked_at = ? WHERE id IN (\(placeholders));",
+                bindings: bindings
+            )
+            return try db.changes()
+        }
+        guard updatedCount > 0 else {
+            let idList = uniqueIds.map { "#\($0)" }.joined(separator: ", ")
+            throw PiTaskError.notFound("No matching inbox messages found for \(idList).")
+        }
+
+        try snapshots.exportInbox(from: db)
+        let rows = try db.query(
+            "SELECT * FROM inbox WHERE id IN (\(placeholders)) ORDER BY id ASC;",
+            bindings: idBindings
+        )
+        let messages = try rows.map(decodeInbox)
+        return InboxBatchAckResult(
+            ackedCount: messages.count,
+            ackedIds: messages.map(\.id),
+            messages: messages
+        )
+    }
+
+    @discardableResult
+    public func ackAllUnreadInbox(taskId: String, now: Date = Date()) throws -> InboxBatchAckResult {
+        _ = try requireTask(taskId)
+        let rows = try db.query(
+            "SELECT id FROM inbox WHERE to_task_id = ? AND state = 'unread' ORDER BY id ASC;",
+            bindings: [.text(taskId)]
+        )
+        let unreadIds = try rows.map { try $0.int64("id") }
+        guard !unreadIds.isEmpty else {
+            return InboxBatchAckResult(ackedCount: 0, ackedIds: [], messages: [])
+        }
+        return try ackInboxBatch(ids: unreadIds, now: now)
+    }
+
     // MARK: - Private Helpers
 
     private func resolveOrGenerateTaskId(customId: String?, parentId: String?, now: Date) throws -> String {

@@ -56,9 +56,36 @@ struct StreamAnchorItem: Identifiable, Equatable {
     let subtitle: String
     let tint: Color
     let timestamp: String
+    let toolName: String?
+    let mergedCount: Int
+    let detailLines: [String]
+
+    init(
+        id: String,
+        kind: StreamAnchorKind,
+        iconName: String,
+        title: String,
+        subtitle: String,
+        tint: Color,
+        timestamp: String,
+        toolName: String? = nil,
+        mergedCount: Int = 1,
+        detailLines: [String] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.iconName = iconName
+        self.title = title
+        self.subtitle = subtitle
+        self.tint = tint
+        self.timestamp = timestamp
+        self.toolName = toolName
+        self.mergedCount = mergedCount
+        self.detailLines = detailLines
+    }
 
     static func extract(from timeline: [StreamTimelineEntry]) -> [StreamAnchorItem] {
-        timeline.compactMap { entry in
+        let rawItems: [StreamAnchorItem] = timeline.compactMap { entry in
             switch entry {
             case let .relayDivider(id, segIdx, _, handoffNote, sealedAt):
                 return StreamAnchorItem(
@@ -82,7 +109,8 @@ struct StreamAnchorItem: Identifiable, Equatable {
                         title: L10n.t("里程碑", "Milestone"),
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
                         tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.milestone.color,
-                        timestamp: timestamp
+                        timestamp: timestamp,
+                        toolName: toolName
                     )
                 case "pitask_checkpoint":
                     let levelColor = checkpointTint(from: summary, isError: isError)
@@ -93,19 +121,40 @@ struct StreamAnchorItem: Identifiable, Equatable {
                         title: L10n.t("检查点", "Checkpoint"),
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
                         tint: levelColor,
-                        timestamp: timestamp
+                        timestamp: timestamp,
+                        toolName: toolName
                     )
-                case "pitask_inbox_send", "pitask_inbox_ack", "pitask_subtask_spawn":
+                case "pitask_inbox_ack":
+                    let parsed = parseInboxAckDetails(from: summary)
+                    let count = parsed.count
+                    let title = count > 1
+                        ? L10n.t("批量处理 \(count) 条未读", "Batch Acked \(count) Unread")
+                        : L10n.t("已读收件箱", "Ack Inbox")
+                    let subtitle: String
+                    if count > 1 {
+                        subtitle = parsed.lines.first ?? L10n.t("已批量确认 \(count) 条未读通知", "Acknowledged \(count) unread items")
+                    } else {
+                        subtitle = parsed.lines.first ?? compactToolSummary(toolName: toolName, raw: summary)
+                    }
+                    return StreamAnchorItem(
+                        id: id,
+                        kind: .inboxOrSubtask,
+                        iconName: "tray.full.fill",
+                        title: title,
+                        subtitle: subtitle,
+                        tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color,
+                        timestamp: timestamp,
+                        toolName: toolName,
+                        mergedCount: max(1, count),
+                        detailLines: parsed.lines
+                    )
+                case "pitask_inbox_send", "pitask_subtask_spawn":
                     let title: String
                     let icon: String
-                    switch toolName {
-                    case "pitask_inbox_send":
+                    if toolName == "pitask_inbox_send" {
                         title = L10n.t("投递收件箱", "Send Inbox")
                         icon = "paperplane.fill"
-                    case "pitask_inbox_ack":
-                        title = L10n.t("已读收件箱", "Ack Inbox")
-                        icon = "tray.full.fill"
-                    default:
+                    } else {
                         title = L10n.t("派发子任务", "Spawn Subtask")
                         icon = "arrow.triangle.branch"
                     }
@@ -116,7 +165,8 @@ struct StreamAnchorItem: Identifiable, Equatable {
                         title: title,
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
                         tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color,
-                        timestamp: timestamp
+                        timestamp: timestamp,
+                        toolName: toolName
                     )
                 default:
                     return nil
@@ -147,6 +197,84 @@ struct StreamAnchorItem: Identifiable, Equatable {
                 )
             }
         }
+
+        return mergeConsecutiveInboxAcks(rawItems)
+    }
+
+    /// Merge consecutive `pitask_inbox_ack` entries into a single batch anchor
+    /// so both the left rail and the progress index stay compact and readable.
+    private static func mergeConsecutiveInboxAcks(_ items: [StreamAnchorItem]) -> [StreamAnchorItem] {
+        var result: [StreamAnchorItem] = []
+        var i = 0
+        while i < items.count {
+            let item = items[i]
+            if item.toolName == "pitask_inbox_ack" {
+                var j = i + 1
+                while j < items.count && items[j].toolName == "pitask_inbox_ack" {
+                    j += 1
+                }
+                if j - i == 1 {
+                    result.append(item)
+                } else {
+                    let run = items[i..<j]
+                    let totalCount = run.reduce(0) { $0 + max(1, $1.mergedCount) }
+                    let allDetails: [String] = run.flatMap { entry -> [String] in
+                        if !entry.detailLines.isEmpty { return entry.detailLines }
+                        return entry.subtitle.isEmpty ? [] : [entry.subtitle]
+                    }
+                    let hasError = run.contains(where: { $0.tint == PiTaskTheme.errorColor })
+                    let first = run.first!
+                    let last = run.last!
+                    result.append(StreamAnchorItem(
+                        id: first.id,
+                        kind: .inboxOrSubtask,
+                        iconName: "tray.full.fill",
+                        title: L10n.t("批量处理 \(totalCount) 条未读", "Batch Acked \(totalCount) Unread"),
+                        subtitle: allDetails.first ?? L10n.t("已批量确认 \(totalCount) 条未读通知", "Acknowledged \(totalCount) unread items"),
+                        tint: hasError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color,
+                        timestamp: last.timestamp.isEmpty ? first.timestamp : last.timestamp,
+                        toolName: "pitask_inbox_ack",
+                        mergedCount: totalCount,
+                        detailLines: allDetails
+                    ))
+                }
+                i = j
+            } else {
+                result.append(item)
+                i += 1
+            }
+        }
+        return result
+    }
+
+    private static func parseInboxAckDetails(from raw: String) -> (count: Int, lines: [String]) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            let line = String(trimmed.prefix(80))
+            return (1, line.isEmpty ? [] : [line])
+        }
+
+        if let batchMessages = json["messages"] as? [[String: Any]] {
+            let count = (json["acked_count"] as? Int) ?? batchMessages.count
+            let lines: [String] = batchMessages.compactMap { item in
+                let summary = (item["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if let mid = item["id"] as? Int {
+                    return summary.isEmpty ? "#\(mid)" : "#\(mid) \(summary)"
+                }
+                return summary.isEmpty ? nil : summary
+            }
+            return (count, lines)
+        }
+
+        let summary = (json["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let mid = json["id"] as? Int {
+            let line = summary.isEmpty ? "#\(mid)" : "#\(mid) \(summary)"
+            return (1, [line])
+        }
+        return (1, summary.isEmpty ? [] : [summary])
     }
 
     private static func checkpointTint(from raw: String, isError: Bool) -> Color {
@@ -212,6 +340,7 @@ private struct RailAnchorNode: Identifiable, Equatable {
     let tint: Color
     let timestamp: String
     let mergedCount: Int
+    let detailLines: [String]
 }
 
 struct StreamAnchorRailView: View {
@@ -249,7 +378,8 @@ struct StreamAnchorRailView: View {
                     subtitle: latest.subtitle,
                     tint: resolvedTint,
                     timestamp: latest.timestamp,
-                    mergedCount: count
+                    mergedCount: count,
+                    detailLines: []
                 ))
                 i = j
             } else {
@@ -261,7 +391,8 @@ struct StreamAnchorRailView: View {
                     subtitle: item.subtitle,
                     tint: item.tint,
                     timestamp: item.timestamp,
-                    mergedCount: 1
+                    mergedCount: item.mergedCount,
+                    detailLines: item.detailLines
                 ))
                 i += 1
             }
@@ -387,7 +518,8 @@ struct StreamAnchorRailView: View {
     @ViewBuilder
     private func hoverPreviewCard(for node: RailAnchorNode) -> some View {
         let timeLabel = PiTaskTimeFormat.shortTimestamp(node.timestamp)
-        let isCompact = node.subtitle.isEmpty || (node.title.count + node.subtitle.count) <= 18
+        let isBatchDetails = node.mergedCount > 1 && !node.detailLines.isEmpty
+        let isCompact = !isBatchDetails && (node.subtitle.isEmpty || (node.title.count + node.subtitle.count) <= 18)
         Group {
             if isCompact {
                 HStack(spacing: 5) {
@@ -409,6 +541,42 @@ struct StreamAnchorRailView: View {
                     }
                 }
                 .fixedSize(horizontal: true, vertical: true)
+            } else if isBatchDetails {
+                let previewLimit = 5
+                let shown = Array(node.detailLines.prefix(previewLimit))
+                let remaining = max(0, node.detailLines.count - shown.count)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Image(systemName: node.iconName)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(node.tint)
+                        Text(node.title)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 6)
+                        if !timeLabel.isEmpty {
+                            Text(timeLabel)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
+                            Text("· \(line)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        if remaining > 0 {
+                            Text(L10n.t("… 另有 \(remaining) 条未读已处理", "… and \(remaining) more handled"))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .frame(width: 284, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -455,13 +623,17 @@ private struct StreamAnchorIndexPopover: View {
     @State private var filterKind: StreamAnchorKind? = nil
     @State private var searchText = ""
     @State private var hoveredId: String?
+    @State private var expandedBatchIds: Set<String> = []
 
     private var filtered: [StreamAnchorItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return anchors.filter { item in
             if let filterKind, item.kind != filterKind { return false }
             guard !q.isEmpty else { return true }
-            return item.title.lowercased().contains(q) || item.subtitle.lowercased().contains(q)
+            if item.title.lowercased().contains(q) || item.subtitle.lowercased().contains(q) {
+                return true
+            }
+            return item.detailLines.contains { $0.lowercased().contains(q) }
         }
     }
 
@@ -511,49 +683,89 @@ private struct StreamAnchorIndexPopover: View {
                         ForEach(filtered) { item in
                             let isHovered = hoveredId == item.id
                             let timeLabel = PiTaskTimeFormat.shortTimestamp(item.timestamp)
-                            Button {
-                                onSelect(item.id)
-                            } label: {
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: item.iconName)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(item.tint)
-                                        .frame(width: 14)
-                                        .padding(.top, 2)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(item.title)
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .foregroundStyle(.primary)
-                                            Spacer(minLength: 4)
-                                            if !timeLabel.isEmpty {
-                                                Text(timeLabel)
-                                                    .font(.system(size: 10, design: .monospaced))
-                                                    .foregroundStyle(.tertiary)
+                            let hasBatchDetails = item.mergedCount > 1 && !item.detailLines.isEmpty
+                            let isBatchExpanded = expandedBatchIds.contains(item.id)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Button {
+                                    onSelect(item.id)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: item.iconName)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(item.tint)
+                                            .frame(width: 14)
+                                            .padding(.top, 2)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(item.title)
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .foregroundStyle(.primary)
+                                                Spacer(minLength: 4)
+                                                if hasBatchDetails {
+                                                    Button {
+                                                        if isBatchExpanded {
+                                                            expandedBatchIds.remove(item.id)
+                                                        } else {
+                                                            expandedBatchIds.insert(item.id)
+                                                        }
+                                                    } label: {
+                                                        HStack(spacing: 2) {
+                                                            Text(isBatchExpanded ? L10n.t("收起", "Hide") : L10n.t("明细", "Details"))
+                                                                .font(.system(size: 9.5, weight: .medium))
+                                                            Image(systemName: isBatchExpanded ? "chevron.up" : "chevron.down")
+                                                                .font(.system(size: 8.5, weight: .semibold))
+                                                        }
+                                                        .foregroundStyle(item.tint)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1.5)
+                                                        .background(item.tint.opacity(0.12), in: Capsule())
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                                if !timeLabel.isEmpty {
+                                                    Text(timeLabel)
+                                                        .font(.system(size: 10, design: .monospaced))
+                                                        .foregroundStyle(.tertiary)
+                                                }
+                                            }
+                                            if !item.subtitle.isEmpty {
+                                                Text(item.subtitle)
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(2)
                                             }
                                         }
-                                        if !item.subtitle.isEmpty {
-                                            Text(item.subtitle)
-                                                .font(.system(size: 11.5))
+                                        Spacer(minLength: 2)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(isHovered ? PiTaskTheme.surfaceElevated : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { hovering in
+                                    if hovering { hoveredId = item.id }
+                                    else if hoveredId == item.id { hoveredId = nil }
+                                }
+
+                                if hasBatchDetails && isBatchExpanded {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        ForEach(Array(item.detailLines.enumerated()), id: \.offset) { _, line in
+                                            Text("· \(line)")
+                                                .font(.system(size: 10.5))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(2)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                     }
-                                    Spacer(minLength: 2)
+                                    .padding(.leading, 30)
+                                    .padding(.trailing, 8)
+                                    .padding(.bottom, 6)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(isHovered ? PiTaskTheme.surfaceElevated : Color.clear)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { hovering in
-                                if hovering { hoveredId = item.id }
-                                else if hoveredId == item.id { hoveredId = nil }
                             }
                         }
                     }

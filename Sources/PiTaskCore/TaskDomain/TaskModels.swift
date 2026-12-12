@@ -205,6 +205,24 @@ public struct InboxSendResult: Codable, Sendable, Equatable {
     }
 }
 
+public struct InboxBatchAckResult: Codable, Sendable, Equatable {
+    public var ackedCount: Int
+    public var ackedIds: [Int64]
+    public var messages: [InboxMessage]
+
+    public init(ackedCount: Int, ackedIds: [Int64], messages: [InboxMessage]) {
+        self.ackedCount = ackedCount
+        self.ackedIds = ackedIds
+        self.messages = messages
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ackedCount = "acked_count"
+        case ackedIds = "acked_ids"
+        case messages
+    }
+}
+
 // MARK: - Todo
 
 public enum TodoStatus: String, Codable, Sendable, CaseIterable {

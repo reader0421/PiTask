@@ -112,6 +112,39 @@ struct PiTaskM0Tests {
         #expect(third.message.id != first.message.id)
     }
 
+    @Test("Inbox batch ack and ack-all unread")
+    func inboxBatchAckAndAckAll() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-BATCH", title: "Batch Inbox Test")
+        let m1 = try env.tasks.sendInbox(toTaskId: task.id, kind: .report, summary: "Report 1").message
+        let m2 = try env.tasks.sendInbox(toTaskId: task.id, kind: .report, summary: "Report 2").message
+        let m3 = try env.tasks.sendInbox(toTaskId: task.id, kind: .alert, summary: "Alert 3", level: .warn).message
+        let m4 = try env.tasks.sendInbox(toTaskId: task.id, kind: .milestone, summary: "Milestone 4").message
+
+        // Batch ack m1 and m2 (with duplicate ID to verify deduplication)
+        let batchRes = try env.tasks.ackInboxBatch(ids: [m1.id, m2.id, m1.id])
+        #expect(batchRes.ackedCount == 2)
+        #expect(batchRes.ackedIds == [m1.id, m2.id])
+        #expect(batchRes.messages.allSatisfy { $0.state == .acked })
+
+        // m3 and m4 remain unread
+        let remainingUnread = try env.tasks.listInbox(taskId: task.id, state: .unread)
+        #expect(remainingUnread.count == 2)
+
+        // Ack all remaining unread in one call
+        let allRes = try env.tasks.ackAllUnreadInbox(taskId: task.id)
+        #expect(allRes.ackedCount == 2)
+        #expect(Set(allRes.ackedIds) == Set([m3.id, m4.id]))
+        #expect(try env.tasks.listInbox(taskId: task.id, state: .unread).isEmpty)
+
+        // Idempotent when called again with no unread items
+        let emptyRes = try env.tasks.ackAllUnreadInbox(taskId: task.id)
+        #expect(emptyRes.ackedCount == 0)
+        #expect(emptyRes.ackedIds.isEmpty)
+    }
+
     @Test("Structured list field type validation and group-by stats")
     func structuredListValidationAndStats() throws {
         let (env, root) = try makeTempEnv()

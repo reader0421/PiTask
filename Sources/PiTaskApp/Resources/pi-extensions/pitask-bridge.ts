@@ -157,6 +157,30 @@ export default function piTaskBridge(pi: any) {
   });
 
   pi.registerTool({
+    name: "pitask_inbox_list",
+    label: "PiTask Inbox List",
+    description: "List inbox messages for the current task (defaults to unread only). Much lighter than pitask_brief when you only need to inspect inbox notifications.",
+    parameters: {
+      type: "object",
+      properties: {
+        state: {
+          type: "string",
+          enum: ["unread", "acked", "all"],
+          description: "Filter by inbox state (default: unread)",
+        },
+      },
+    },
+    async execute(_id: string, params: any) {
+      const args = ["inbox", "list", "--task", PITASK_TASK_ID];
+      const state = params?.state || "unread";
+      if (state === "unread" || state === "acked") {
+        args.push("--state", state);
+      }
+      return textResult(await runPiTask(args));
+    },
+  });
+
+  pi.registerTool({
     name: "pitask_inbox_send",
     label: "PiTask Inbox Send",
     description: "Send a structured report, milestone notice, or alert to another task (e.g., parent task).",
@@ -183,10 +207,36 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_inbox_ack",
     label: "PiTask Inbox Ack",
-    description: "Acknowledge a handled inbox message by ID.",
-    parameters: { type: "object", properties: { id: { type: "number" } }, required: ["id"] },
+    description: "Acknowledge one or more handled inbox messages in a single call. Prefer `ids: [141, 142, ...]` or `all: true` when acknowledging multiple unread items to save tool calls and tokens.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "Single inbox message ID to acknowledge" },
+        ids: {
+          type: "array",
+          items: { type: "number" },
+          description: "Batch list of inbox message IDs to acknowledge in one call",
+        },
+        all: {
+          type: "boolean",
+          description: "Set true to acknowledge all unread inbox messages for the current task in one call",
+        },
+      },
+    },
     async execute(_id: string, params: any) {
-      return textResult(await runPiTask(["inbox", "ack", String(params.id)]));
+      if (params?.all) {
+        return textResult(await runPiTask(["inbox", "ack", "--all", "--task", PITASK_TASK_ID]));
+      }
+      const ids: number[] = Array.isArray(params?.ids)
+        ? params.ids.filter((v: any) => typeof v === "number" && Number.isFinite(v))
+        : [];
+      if (ids.length > 0) {
+        return textResult(await runPiTask(["inbox", "ack", "--ids", ids.join(",")]));
+      }
+      if (typeof params?.id === "number" && Number.isFinite(params.id)) {
+        return textResult(await runPiTask(["inbox", "ack", String(params.id)]));
+      }
+      throw new Error("pitask_inbox_ack requires `id`, `ids`, or `all: true`.");
     },
   });
 

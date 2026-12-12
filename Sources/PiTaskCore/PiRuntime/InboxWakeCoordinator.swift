@@ -151,9 +151,13 @@ public actor InboxWakeCoordinator {
     }
 
     private func formatWakeMessage(unread: [InboxMessage]) -> String {
-        var lines: [String] = [
-            "[PiTask Inbox Auto-Wake] You have \(unread.count) unread inbox message(s). Process them and call `pitask_inbox_ack` when handled:",
-        ]
+        let header: String
+        if unread.count > 1 {
+            header = "[PiTask Inbox Auto-Wake] You have \(unread.count) unread inbox messages. Process them and acknowledge them in ONE batch call via `pitask_inbox_ack` (pass `ids: [...]` or `all: true`) when handled:"
+        } else {
+            header = "[PiTask Inbox Auto-Wake] You have 1 unread inbox message. Process it and call `pitask_inbox_ack` when handled:"
+        }
+        var lines: [String] = [header]
         for msg in unread.reversed() {
             let fromTag = msg.fromTaskId.isEmpty ? msg.actor : msg.fromTaskId
             lines.append("- #\(msg.id) [\(msg.level.rawValue)/\(msg.kind.rawValue)] from \(fromTag): \(msg.summary)")

@@ -306,51 +306,114 @@ public struct PiTaskToolCapsuleView: View {
 
     @ViewBuilder
     private func inboxSemanticCard(_ json: [String: Any]) -> some View {
-        let msg = (json["message"] as? [String: Any]) ?? json
-        let fromId = (msg["from_task_id"] as? String) ?? ""
-        let toId = (msg["to_task_id"] as? String) ?? ""
-        let kind = (msg["kind"] as? String) ?? "report"
-        let level = (msg["level"] as? String) ?? "ok"
-        let state = (msg["state"] as? String) ?? ""
-        let msgSummary = (msg["summary"] as? String) ?? ""
-        let deduplicated = (json["deduplicated"] as? Bool) ?? false
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                if !fromId.isEmpty || !toId.isEmpty {
-                    HStack(spacing: 4) {
-                        Text(fromId.isEmpty ? "—" : fromId)
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+        if let batchMessages = json["messages"] as? [[String: Any]] {
+            let ackedCount = (json["acked_count"] as? Int) ?? batchMessages.count
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    PiTaskStatusBadge(
+                        L10n.t("批量已读 \(ackedCount) 条", "Batch Acked \(ackedCount)"),
+                        tone: ackedCount > 0 ? .ok : .neutral,
+                        showDot: ackedCount > 0
+                    )
+                    if let ids = json["acked_ids"] as? [Int], !ids.isEmpty {
+                        let idText = ids.count <= 6
+                            ? ids.map { "#\($0)" }.joined(separator: ", ")
+                            : "#\(ids.first!) … #\(ids.last!)"
+                        Text(idText)
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(PiTaskTheme.accent)
-                        Text(toId.isEmpty ? "—" : toId)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.primary)
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(PiTaskTheme.inputBackground, in: Capsule())
+                    Spacer()
                 }
 
-                PiTaskStatusBadge(kind, tone: .neutral)
-                PiTaskStatusBadge(level.uppercased(), tone: level == "error" ? .error : (level == "warn" ? .warn : .ok), showDot: true)
-                if !state.isEmpty {
-                    PiTaskStatusBadge(state == "unread" ? L10n.t("未读", "Unread") : L10n.t("已读", "Acked"), tone: state == "unread" ? .warn : .neutral)
+                if batchMessages.isEmpty {
+                    Text(L10n.t("当前没有需要确认的未读通知", "No unread inbox messages to acknowledge"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(batchMessages.enumerated()), id: \.offset) { _, item in
+                            let mid = item["id"] as? Int
+                            let kind = (item["kind"] as? String) ?? "report"
+                            let level = (item["level"] as? String) ?? "ok"
+                            let fromId = (item["from_task_id"] as? String) ?? ""
+                            let itemSummary = (item["summary"] as? String) ?? ""
+                            HStack(alignment: .top, spacing: 6) {
+                                if let mid {
+                                    Text("#\(mid)")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .frame(minWidth: 34, alignment: .leading)
+                                }
+                                PiTaskStatusBadge(
+                                    kind,
+                                    tone: level == "error" ? .error : (level == "warn" ? .warn : .neutral)
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    if !fromId.isEmpty {
+                                        Text(fromId)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Text(itemSummary)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.primary)
+                                        .textSelection(.enabled)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
                 }
-                if deduplicated {
-                    PiTaskStatusBadge(L10n.t("去重合并", "Deduplicated"), tone: .info)
-                }
-                Spacer()
             }
+        } else {
+            let msg = (json["message"] as? [String: Any]) ?? json
+            let fromId = (msg["from_task_id"] as? String) ?? ""
+            let toId = (msg["to_task_id"] as? String) ?? ""
+            let kind = (msg["kind"] as? String) ?? "report"
+            let level = (msg["level"] as? String) ?? "ok"
+            let state = (msg["state"] as? String) ?? ""
+            let msgSummary = (msg["summary"] as? String) ?? ""
+            let deduplicated = (json["deduplicated"] as? Bool) ?? false
 
-            if !msgSummary.isEmpty {
-                Text(msgSummary)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.primary)
-                    .lineSpacing(3.5)
-                    .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    if !fromId.isEmpty || !toId.isEmpty {
+                        HStack(spacing: 4) {
+                            Text(fromId.isEmpty ? "—" : fromId)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(PiTaskTheme.accent)
+                            Text(toId.isEmpty ? "—" : toId)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(PiTaskTheme.inputBackground, in: Capsule())
+                    }
+
+                    PiTaskStatusBadge(kind, tone: .neutral)
+                    PiTaskStatusBadge(level.uppercased(), tone: level == "error" ? .error : (level == "warn" ? .warn : .ok), showDot: true)
+                    if !state.isEmpty {
+                        PiTaskStatusBadge(state == "unread" ? L10n.t("未读", "Unread") : L10n.t("已读", "Acked"), tone: state == "unread" ? .warn : .neutral)
+                    }
+                    if deduplicated {
+                        PiTaskStatusBadge(L10n.t("去重合并", "Deduplicated"), tone: .info)
+                    }
+                    Spacer()
+                }
+
+                if !msgSummary.isEmpty {
+                    Text(msgSummary)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.primary)
+                        .lineSpacing(3.5)
+                        .textSelection(.enabled)
+                }
             }
         }
     }
@@ -544,7 +607,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_brief": return "doc.text.magnifyingglass"
         case "pitask_milestone": return "flag.checkered"
         case "pitask_checkpoint": return "checkmark.seal"
-        case "pitask_inbox_send", "pitask_inbox_ack": return "tray.full"
+        case "pitask_inbox_list", "pitask_inbox_send", "pitask_inbox_ack": return "tray.full"
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
         case "pitask_todo": return "checklist"
         case "pitask_list": return "tablecells"
@@ -559,6 +622,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_brief": return L10n.t("任务简报", "Task Brief")
         case "pitask_milestone": return L10n.t("里程碑", "Milestone")
         case "pitask_checkpoint": return L10n.t("检查点", "Checkpoint")
+        case "pitask_inbox_list": return L10n.t("查看收件箱", "List Inbox")
         case "pitask_inbox_send": return L10n.t("投递收件箱", "Send Inbox")
         case "pitask_inbox_ack": return L10n.t("已读收件箱", "Ack Inbox")
         case "pitask_subtask_spawn": return L10n.t("派发子任务", "Spawn Subtask")
@@ -585,6 +649,12 @@ public struct PiTaskToolCapsuleView: View {
         {
             if array.isEmpty {
                 return L10n.t("共 0 条记录", "0 items")
+            }
+            if toolName == "pitask_inbox_list" {
+                let firstSummary = (array.first?["summary"] as? String) ?? ""
+                return firstSummary.isEmpty
+                    ? L10n.t("共 \(array.count) 条收件箱消息", "\(array.count) inbox messages")
+                    : L10n.t("共 \(array.count) 条收件箱消息 · \(firstSummary)", "\(array.count) inbox messages · \(firstSummary)")
             }
             if toolName == "pitask_todo" {
                 let firstTitle = (array.first?["title"] as? String) ?? ""
@@ -631,6 +701,17 @@ public struct PiTaskToolCapsuleView: View {
                 if !parts.isEmpty {
                     return parts.joined(separator: " · ")
                 }
+            }
+            if toolName == "pitask_inbox_ack", let ackedCount = json["acked_count"] as? Int {
+                if ackedCount == 0 {
+                    return L10n.t("无未读通知需确认", "No unread notifications to ack")
+                }
+                let messages = (json["messages"] as? [[String: Any]]) ?? []
+                let firstSummary = (messages.first?["summary"] as? String) ?? ""
+                if !firstSummary.isEmpty {
+                    return L10n.t("批量处理 \(ackedCount) 条未读 · \(firstSummary)", "Batch acked \(ackedCount) unread · \(firstSummary)")
+                }
+                return L10n.t("批量处理 \(ackedCount) 条未读", "Batch acked \(ackedCount) unread")
             }
             if let msgObj = json["message"] as? [String: Any],
                let msgSummary = msgObj["summary"] as? String, !msgSummary.isEmpty
