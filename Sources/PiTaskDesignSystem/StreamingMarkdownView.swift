@@ -35,7 +35,8 @@ public struct StreamingMarkdownView: View {
                         baseDirectory: baseDirectory,
                         onOpenLocalPath: onOpenLocalPath
                     )
-                    .padding(.top, level <= 2 ? 6 : 3)
+                    .foregroundStyle(level >= 6 ? .secondary : .primary)
+                    .padding(.top, headingTopPadding(for: level))
 
                 case let .blockquote(text):
                     HStack(alignment: .top, spacing: 10) {
@@ -52,10 +53,10 @@ public struct StreamingMarkdownView: View {
                     }
                     .padding(.vertical, 2)
 
-                case let .bullet(text):
+                case let .bullet(indent, text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("•")
-                            .font(.system(size: 14, weight: .bold))
+                        Text(bulletGlyph(for: indent))
+                            .font(.system(size: indent == 0 ? 14 : 12.5, weight: .bold))
                             .foregroundStyle(.secondary)
                         InlineMarkdownText(
                             text: text,
@@ -64,9 +65,24 @@ public struct StreamingMarkdownView: View {
                             onOpenLocalPath: onOpenLocalPath
                         )
                     }
-                    .padding(.leading, 4)
+                    .padding(.leading, 4 + CGFloat(indent) * 16)
 
-                case let .numbered(prefix, text):
+                case let .checklist(indent, checked, text):
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(checked ? PiTaskTheme.okColor : Color.secondary)
+                        InlineMarkdownText(
+                            text: text,
+                            font: .system(size: 14),
+                            baseDirectory: baseDirectory,
+                            onOpenLocalPath: onOpenLocalPath
+                        )
+                        .foregroundStyle(checked ? .secondary : .primary)
+                    }
+                    .padding(.leading, 4 + CGFloat(indent) * 16)
+
+                case let .numbered(indent, prefix, text):
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(prefix)
                             .font(.system(size: 13.5, weight: .medium).monospacedDigit())
@@ -78,7 +94,7 @@ public struct StreamingMarkdownView: View {
                             onOpenLocalPath: onOpenLocalPath
                         )
                     }
-                    .padding(.leading, 4)
+                    .padding(.leading, 4 + CGFloat(indent) * 16)
 
                 case .divider:
                     Rectangle()
@@ -124,15 +140,36 @@ public struct StreamingMarkdownView: View {
         switch level {
         case 1: return .system(size: 18, weight: .bold)
         case 2: return .system(size: 16, weight: .semibold)
-        default: return .system(size: 14.5, weight: .semibold)
+        case 3: return .system(size: 15, weight: .semibold)
+        case 4: return .system(size: 14, weight: .semibold)
+        default: return .system(size: 13.5, weight: .semibold)
+        }
+    }
+
+    private func headingTopPadding(for level: Int) -> CGFloat {
+        switch level {
+        case 1: return 8
+        case 2: return 7
+        case 3: return 5
+        case 4: return 4
+        default: return 3
+        }
+    }
+
+    private func bulletGlyph(for indent: Int) -> String {
+        switch indent {
+        case 0: return "•"
+        case 1: return "◦"
+        default: return "▪"
         }
     }
 
     private enum MarkdownBlock {
         case heading(level: Int, text: String)
         case blockquote(String)
-        case bullet(String)
-        case numbered(prefix: String, text: String)
+        case bullet(indent: Int, text: String)
+        case checklist(indent: Int, checked: Bool, text: String)
+        case numbered(indent: Int, prefix: String, text: String)
         case divider
         case image(alt: String, source: String)
         case prose(String)
@@ -214,24 +251,41 @@ public struct StreamingMarkdownView: View {
             if let parsedImage = parseStandaloneImageLine(trimmed) {
                 flushProse()
                 blocks.append(.image(alt: parsedImage.alt, source: parsedImage.source))
-            } else if trimmed == "---" || trimmed == "***" {
+            } else if isHorizontalRule(trimmed) {
                 flushProse()
                 blocks.append(.divider)
-            } else if trimmed.hasPrefix("### ") {
+            } else if let heading = parseHeading(trimmed) {
                 flushProse()
-                blocks.append(.heading(level: 3, text: String(trimmed.dropFirst(4))))
-            } else if trimmed.hasPrefix("## ") {
+                blocks.append(.heading(level: heading.level, text: heading.text))
+            } else if trimmed == ">" || trimmed.hasPrefix("> ") {
                 flushProse()
-                blocks.append(.heading(level: 2, text: String(trimmed.dropFirst(3))))
-            } else if trimmed.hasPrefix("# ") {
+                var quoteLines: [String] = []
+                while idx < lines.count {
+                    let qt = lines[idx].trimmingCharacters(in: .whitespaces)
+                    if qt == ">" {
+                        quoteLines.append("")
+                        idx += 1
+                    } else if qt.hasPrefix("> ") {
+                        quoteLines.append(String(qt.dropFirst(2)))
+                        idx += 1
+                    } else {
+                        break
+                    }
+                }
+                blocks.append(.blockquote(quoteLines.joined(separator: "\n")))
+                continue
+            } else if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") {
                 flushProse()
-                blocks.append(.heading(level: 1, text: String(trimmed.dropFirst(2))))
-            } else if trimmed.hasPrefix("> ") {
+                let indent = leadingIndentLevel(of: line)
+                blocks.append(.checklist(indent: indent, checked: false, text: String(trimmed.dropFirst(6))))
+            } else if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ") {
                 flushProse()
-                blocks.append(.blockquote(String(trimmed.dropFirst(2))))
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                let indent = leadingIndentLevel(of: line)
+                blocks.append(.checklist(indent: indent, checked: true, text: String(trimmed.dropFirst(6))))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
                 flushProse()
-                blocks.append(.bullet(String(trimmed.dropFirst(2))))
+                let indent = leadingIndentLevel(of: line)
+                blocks.append(.bullet(indent: indent, text: String(trimmed.dropFirst(2))))
             } else if let dotIdx = trimmed.firstIndex(of: "."),
                       dotIdx != trimmed.startIndex,
                       trimmed[..<dotIdx].allSatisfy(\.isNumber),
@@ -239,9 +293,10 @@ public struct StreamingMarkdownView: View {
                       trimmed[trimmed.index(after: dotIdx)] == " "
             {
                 flushProse()
+                let indent = leadingIndentLevel(of: line)
                 let prefix = String(trimmed[...dotIdx])
                 let body = String(trimmed[trimmed.index(dotIdx, offsetBy: 2)...])
-                blocks.append(.numbered(prefix: prefix, text: body))
+                blocks.append(.numbered(indent: indent, prefix: prefix, text: body))
             } else {
                 proseLines.append(line)
             }
@@ -254,6 +309,49 @@ public struct StreamingMarkdownView: View {
             flushProse()
         }
         return blocks
+    }
+
+    private static func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {
+        var hashes = 0
+        var idx = trimmed.startIndex
+        while idx < trimmed.endIndex, trimmed[idx] == "#", hashes < 6 {
+            hashes += 1
+            idx = trimmed.index(after: idx)
+        }
+        guard hashes >= 1, hashes <= 6, idx < trimmed.endIndex, trimmed[idx] == " " else {
+            return nil
+        }
+        var title = String(trimmed[trimmed.index(after: idx)...]).trimmingCharacters(in: .whitespaces)
+        // Strip optional closing ATX hashes (e.g. `## Title ##`)
+        if title.hasSuffix("#") {
+            let withoutTrailingHashes = title.reversed().drop(while: { $0 == "#" })
+            if withoutTrailingHashes.first == " " {
+                title = String(withoutTrailingHashes.reversed()).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard !title.isEmpty else { return nil }
+        return (hashes, title)
+    }
+
+    private static func isHorizontalRule(_ trimmed: String) -> Bool {
+        let compact = trimmed.filter { $0 != " " && $0 != "\t" }
+        guard compact.count >= 3, let first = compact.first else { return false }
+        guard first == "-" || first == "*" || first == "_" else { return false }
+        return compact.allSatisfy { $0 == first }
+    }
+
+    private static func leadingIndentLevel(of line: String) -> Int {
+        var spaces = 0
+        for ch in line {
+            if ch == " " {
+                spaces += 1
+            } else if ch == "\t" {
+                spaces += 2
+            } else {
+                break
+            }
+        }
+        return min(4, spaces / 2)
     }
 
     private static func parseTableCells(_ line: String) -> [String] {
