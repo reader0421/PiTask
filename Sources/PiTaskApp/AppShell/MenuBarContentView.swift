@@ -24,7 +24,7 @@ struct MenuBarContentView: View {
                     HStack(spacing: 6) {
                         Text("PiTask")
                             .font(.system(size: 13.5, weight: .bold))
-                        Text("v0.1")
+                        Text("v0.2.0")
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundStyle(.tertiary)
                     }
