@@ -78,6 +78,7 @@ function formatBriefPrompt(brief: any): string {
     "2. Persist key progress using pitask_milestone, pitask_checkpoint, pitask_todo, and pitask_list.",
     "3. For parallel or deep side-investigations, spawn a real subtask via pitask_subtask_spawn.",
     "4. For recurring or one-shot background checks, create and manage 0-Token shell scheduled jobs via pitask_job_create, pitask_job_list, and pitask_job_manage.",
+    "5. For long-running scripts/migrations whose progress the user should watch live, allocate a managed stdout port via pitask_log(action='create') and redirect script output (`> \"<file_path>\" 2>&1`) to it.",
   ].join("\n");
 }
 
@@ -544,6 +545,75 @@ export default function piTaskBridge(pi: any) {
       if (params.file_var) args.push("--file-var", params.file_var);
       args.push("--", ...params.command);
       return textResult(await runPiTask(args));
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_log",
+    label: "PiTask Live Log",
+    description:
+      "Allocate and manage persistent live log streams (Docker-like stdout ports) for long-running scripts, migrations, or batch jobs. Call action='create' to receive a managed `file_path`; redirect your script's stdout/stderr (`cmd > \"<file_path>\" 2>&1 &`) so the user can live-tail, pause, filter, and copy IDs inside PiTask even across app restarts.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["create", "list", "tail", "update", "delete"],
+          description: "Operation to perform on managed live log streams",
+        },
+        title: { type: "string", description: "Human-readable stream title (required for action=create)" },
+        log_id: { type: "string", description: "Log stream ID (required for tail/update/delete; optional custom ID for create)" },
+        command: { type: "string", description: "Optional command string recorded for display when action=create" },
+        pid: { type: "number", description: "Optional background process PID so PiTask can show live running status" },
+        status: {
+          type: "string",
+          enum: ["active", "finished", "failed", "archived"],
+          description: "Stream status (for action=update or filter for action=list)",
+        },
+        note: { type: "string", description: "Optional summary/note for create or update" },
+        lines: { type: "number", description: "Number of tail lines to read when action=tail (default: 100)" },
+        all_tasks: { type: "boolean", description: "When action=list, list log streams across all tasks" },
+      },
+      required: ["action"],
+    },
+    async execute(_id: string, params: any) {
+      if (params.action === "create") {
+        const args = ["log", "create", "--task", PITASK_TASK_ID, "--title", params.title];
+        if (params.log_id) args.push("--id", params.log_id);
+        if (params.command) args.push("--command", params.command);
+        if (typeof params.pid === "number" && Number.isFinite(params.pid)) {
+          args.push("--pid", String(Math.round(params.pid)));
+        }
+        if (params.note) args.push("--note", params.note);
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "list") {
+        const args = ["log", "list"];
+        if (!params.all_tasks) args.push("--task", PITASK_TASK_ID);
+        if (params.status) args.push("--status", params.status);
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "tail") {
+        const args = ["log", "tail", params.log_id];
+        if (typeof params.lines === "number" && Number.isFinite(params.lines)) {
+          args.push("--lines", String(Math.max(1, Math.round(params.lines))));
+        }
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "update") {
+        const args = ["log", "update", params.log_id];
+        if (params.title) args.push("--title", params.title);
+        if (params.status) args.push("--status", params.status);
+        if (typeof params.pid === "number" && Number.isFinite(params.pid)) {
+          args.push("--pid", String(Math.round(params.pid)));
+        }
+        if (params.note) args.push("--note", params.note);
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "delete") {
+        return textResult(await runPiTask(["log", "delete", params.log_id]));
+      }
+      throw new Error(`Unsupported pitask_log action: ${params.action}`);
     },
   });
 }

@@ -204,5 +204,20 @@ public enum PiTaskSchema {
         last_opened_at TEXT NOT NULL,
         open_count_24h INTEGER NOT NULL DEFAULT 1
     );
+
+    CREATE TABLE IF NOT EXISTS log_streams (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        command TEXT NOT NULL DEFAULT '',
+        file_path TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'finished', 'failed', 'archived')),
+        pid INTEGER,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_log_streams_task ON log_streams(task_id, updated_at DESC);
     """
 }

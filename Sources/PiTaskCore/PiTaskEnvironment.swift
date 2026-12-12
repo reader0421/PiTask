@@ -11,6 +11,7 @@ public final class PiTaskEnvironment: Sendable {
     public let tasks: TaskStore
     public let todos: TodoStore
     public let lists: ListStore
+    public let logs: LogStreamStore
     public let briefBuilder: TaskBriefBuilder
 
     public init(paths: PiTaskPaths = PiTaskPaths(), initializeStorage: Bool = true) throws {
@@ -27,6 +28,7 @@ public final class PiTaskEnvironment: Sendable {
         self.tasks = TaskStore(db: db, paths: paths, snapshots: snapshots, secrets: secrets)
         self.todos = TodoStore(db: db, snapshots: snapshots)
         self.lists = ListStore(db: db, snapshots: snapshots)
+        self.logs = LogStreamStore(db: db, paths: paths)
         self.briefBuilder = TaskBriefBuilder(
             paths: paths,
             projectStore: projects,

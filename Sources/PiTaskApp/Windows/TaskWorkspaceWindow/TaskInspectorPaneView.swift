@@ -5,6 +5,7 @@ import SwiftUI
 
 private enum InspectorTab: String, CaseIterable, Identifiable {
     case overview
+    case logs
     case files
     case milestones
     case checkpoints
@@ -17,6 +18,7 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .overview: return L10n.t("概览", "Overview")
+        case .logs: return L10n.t("日志", "Logs")
         case .files: return L10n.t("文件", "Files")
         case .milestones: return L10n.t("里程碑", "Milestones")
         case .checkpoints: return L10n.t("检查点", "Checkpoints")
@@ -125,12 +127,20 @@ struct TaskInspectorPaneView: View {
                         .fill(PiTaskTheme.subtleBorder)
                         .frame(height: 1)
                     standaloneFilesSplitTab(brief)
+                } else if tab == .logs {
+                    Rectangle()
+                        .fill(PiTaskTheme.subtleBorder)
+                        .frame(height: 1)
+                    TaskLiveLogsTabView(appState: appState, taskId: brief.task.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             switch tab {
                             case .overview:
                                 overviewTab(brief)
+                            case .logs:
+                                EmptyView()
                             case .files:
                                 filesTab(brief)
                             case .milestones:
@@ -206,6 +216,9 @@ struct TaskInspectorPaneView: View {
         switch item {
         case .overview:
             return nil
+        case .logs:
+            let count = appState.logStreams(for: brief.task.id).count
+            return count > 0 ? "\(count)" : nil
         case .files:
             let count = fileTreeNodes.reduce(0) { $0 + $1.fileCount }
             return count > 0 ? "\(count)" : nil

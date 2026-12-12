@@ -38,6 +38,7 @@ public final class PiTaskAppState {
     public var allTaskTree: [TaskTreeNode] = []
     public var allTasks: [TaskRecord] = []
     public var allInboxItems: [InboxMessage] = []
+    public var allLogStreams: [LogStreamRecord] = []
     public var allTodos: [TodoRecord] = []
     public var allLists: [GlobalListSummary] = []
     public var lastRefreshedAt: String?
@@ -180,6 +181,16 @@ public final class PiTaskAppState {
         allTodos.filter { $0.status == .open }.count
     }
 
+    public var activeLogStreamsCount: Int {
+        allLogStreams.filter { $0.status == .active }.count
+    }
+
+    public func logStreams(for taskId: String, includeArchived: Bool = false) -> [LogStreamRecord] {
+        allLogStreams.filter { rec in
+            rec.taskId == taskId && (includeArchived || rec.status != .archived)
+        }
+    }
+
     public var urgentTodosCount: Int {
         allTodos.filter { $0.status == .open && ($0.dueBucket == .overdue || $0.dueBucket == .today) }.count
     }
@@ -205,6 +216,7 @@ public final class PiTaskAppState {
             allTaskTree = fullTree
             allTasks = try env.tasks.listTasks(projectId: projectIdFilter)
             allInboxItems = (try? env.tasks.listAllInbox(limit: 500)) ?? []
+            allLogStreams = (try? env.logs.list(includeArchived: true)) ?? []
             allTodos = (try? env.todos.list()) ?? []
             allLists = (try? env.lists.listAll(includeArchived: true)) ?? []
             let rawTree = includeArchived ? fullTree : try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: false)
@@ -370,6 +382,38 @@ public final class PiTaskAppState {
     public func ackAllInbox(taskId: String) {
         do {
             _ = try env.tasks.ackAllUnreadInbox(taskId: taskId)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    // MARK: - Live Log Streams
+
+    @discardableResult
+    public func createLogStream(taskId: String, title: String, command: String = "") -> LogStreamRecord? {
+        do {
+            let rec = try env.logs.create(taskId: taskId, title: title, command: command)
+            reloadAll()
+            return rec
+        } catch {
+            errorBanner = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func updateLogStreamStatus(id: String, status: LogStreamStatus) {
+        do {
+            _ = try env.logs.update(id: id, status: status)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func deleteLogStream(id: String) {
+        do {
+            try env.logs.delete(id: id, removeFile: true)
             reloadAll()
         } catch {
             errorBanner = error.localizedDescription

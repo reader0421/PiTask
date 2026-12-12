@@ -58,6 +58,8 @@ struct PiTaskCLI {
             try handleTodo(parsed)
         case "list":
             try handleList(parsed)
+        case "log":
+            try handleLog(parsed)
         case "secret":
             try handleSecret(parsed)
         case "job":
@@ -764,6 +766,117 @@ struct PiTaskCLI {
         }
     }
 
+    // MARK: - Live Log Streams
+
+    private static func handleLog(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+
+        switch sub {
+        case "create", "open":
+            let taskId = parsed.option("task") ?? ProcessInfo.processInfo.environment["PITASK_TASK_ID"] ?? ""
+            guard !taskId.isEmpty else {
+                throw PiTaskError.invalidInput("Missing required option --task <task-id>.")
+            }
+            let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
+            let pid: Int32? = try parsed.option("pid").map { raw in
+                guard let v = Int32(raw), v > 0 else {
+                    throw PiTaskError.invalidInput("Invalid --pid '\(raw)'.")
+                }
+                return v
+            }
+            let record = try env.logs.create(
+                taskId: taskId,
+                title: title,
+                command: parsed.option("command") ?? parsed.option("cmd") ?? "",
+                pid: pid,
+                customId: parsed.option("id"),
+                note: parsed.option("note") ?? ""
+            )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(record)
+            } else {
+                print("Created log stream \(record.id): \(record.filePath)")
+            }
+
+        case "list":
+            let taskId = parsed.option("task")
+            let status = try parsed.option("status").map { raw -> LogStreamStatus in
+                guard let s = LogStreamStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid log status '\(raw)'. Expected active|finished|failed|archived.")
+                }
+                return s
+            }
+            let records = try env.logs.list(
+                taskId: taskId,
+                status: status,
+                includeArchived: parsed.hasFlag("include-archived") || parsed.hasFlag("all")
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(records)
+            } else if records.isEmpty {
+                print("No log streams found.")
+            } else {
+                for rec in records {
+                    print("\(rec.id)\t[\(rec.status.rawValue)]\t\(rec.taskId)\t\(rec.title)\t\(rec.filePath)")
+                }
+            }
+
+        case "tail":
+            let id = try parsed.requirePositional(2, label: "log-id")
+            let lines = parsed.option("lines").flatMap(Int.init) ?? 100
+            let result = try env.logs.tail(id: id, lines: lines)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(result)
+            } else {
+                print(result.content)
+            }
+
+        case "update":
+            let id = try parsed.requirePositional(2, label: "log-id")
+            let status = try parsed.option("status").map { raw -> LogStreamStatus in
+                guard let s = LogStreamStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid log status '\(raw)'. Expected active|finished|failed|archived.")
+                }
+                return s
+            }
+            let pid: Int32? = try parsed.option("pid").map { raw in
+                guard let v = Int32(raw), v > 0 else {
+                    throw PiTaskError.invalidInput("Invalid --pid '\(raw)'.")
+                }
+                return v
+            }
+            let updated = try env.logs.update(
+                id: id,
+                title: parsed.option("title"),
+                status: status,
+                pid: pid,
+                note: parsed.option("note")
+            )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: updated.taskId)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(updated)
+            } else {
+                print("Updated log stream \(updated.id) [\(updated.status.rawValue)]")
+            }
+
+        case "delete":
+            let id = try parsed.requirePositional(2, label: "log-id")
+            let existing = try env.logs.require(id: id)
+            try env.logs.delete(id: id, removeFile: true)
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: existing.taskId)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(["deleted": id])
+            } else {
+                print("Deleted log stream \(id)")
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `log` subcommand '\(sub)'.")
+        }
+    }
+
     // MARK: - List & Secret Delegations
 
     private static func handleList(_ parsed: ParsedArgs) throws {
@@ -860,6 +973,17 @@ struct PiTaskCLI {
               pitask inbox ack <inbox-id...> [--json]
               pitask inbox ack --ids <id1,id2,...> [--json]
               pitask inbox ack --all --task <task-id> [--json]
+            """)
+        case ("log", _):
+            print("""
+            pitask log — Managed persistent live log streams (stdout ports)
+
+            Subcommands:
+              pitask log create --task <task-id> --title "..." [--id <id>] [--command "..."] [--pid <n>] [--note "..."] [--json]
+              pitask log list [--task <task-id>] [--status active|finished|failed|archived] [--all] [--json]
+              pitask log tail <log-id> [--lines <n>] [--json]
+              pitask log update <log-id> [--status active|finished|failed|archived] [--pid <n>] [--title "..."] [--note "..."] [--json]
+              pitask log delete <log-id> [--json]
             """)
         case ("milestone", _):
             print("""

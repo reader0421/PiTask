@@ -339,4 +339,54 @@ struct PiTaskM0Tests {
         _ = try env.tasks.updateTask(task.id, status: .done)
         #expect(try env.secrets.get(id: "task-burn") == nil)
     }
+
+    @Test("Managed live log stream creation, incremental tail, and cleanup")
+    func managedLiveLogStreams() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-MIG", title: "Data Migration")
+        let stream = try env.logs.create(
+            taskId: task.id,
+            title: "Batch Backfill",
+            command: "php artisan migrate:backfill"
+        )
+        #expect(stream.status == .active)
+        #expect(FileManager.default.fileExists(atPath: stream.filePath))
+        #expect(stream.filePath.hasPrefix(env.paths.logsDir.path))
+
+        // Simulate script appending lines over time
+        let url = URL(fileURLWithPath: stream.filePath)
+        try "line 1: id=1001 ok\nline 2: id=1002 ok\n".write(to: url, atomically: false, encoding: .utf8)
+
+        let firstRead = LogStreamStore.readIncremental(filePath: stream.filePath, fromOffset: nil)
+        #expect(firstRead.resetBuffer == true)
+        #expect(firstRead.appendedText.contains("id=1001"))
+        #expect(firstRead.newOffset > 0)
+
+        // Append more output and verify incremental delta only
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        handle.write(Data("line 3: id=1003 ok\n".utf8))
+        try handle.close()
+
+        let delta = LogStreamStore.readIncremental(filePath: stream.filePath, fromOffset: firstRead.newOffset)
+        #expect(delta.resetBuffer == false)
+        #expect(delta.appendedText == "line 3: id=1003 ok\n")
+
+        // Tail last 2 lines
+        let tail = try env.logs.tail(id: stream.id, lines: 2)
+        #expect(tail.lineCount == 2)
+        #expect(!tail.content.contains("id=1001"))
+        #expect(tail.content.contains("id=1003"))
+
+        // Update status and delete cleans up physical log file
+        let finished = try env.logs.update(id: stream.id, status: .finished)
+        #expect(finished.status == .finished)
+        #expect(finished.finishedAt != nil)
+
+        try env.logs.delete(id: stream.id, removeFile: true)
+        #expect(try env.logs.get(id: stream.id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: stream.filePath))
+    }
 }

@@ -185,3 +185,46 @@ struct TaskDetailWindowView: View {
         .frame(minWidth: 720, minHeight: 600)
     }
 }
+
+// MARK: - Standalone Global Live Logs Window
+
+struct GlobalLogsWindowView: View {
+    @Bindable var appState: PiTaskAppState
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PiTaskWindowHeader(
+                title: L10n.t("实时日志", "Live Logs"),
+                subtitle: L10n.t("跨任务托管日志输出端口 · 流式跟随与暂停抽查", "Managed stdout ports across tasks · Live tail & pause-to-copy"),
+                module: .task
+            ) {
+                HStack(spacing: 6) {
+                    if appState.activeLogStreamsCount > 0 {
+                        PiTaskStatusBadge(
+                            L10n.t("活跃 \(appState.activeLogStreamsCount)", "Active \(appState.activeLogStreamsCount)"),
+                            tone: .ok,
+                            showDot: true
+                        )
+                    }
+                    Button {
+                        appState.reloadAll()
+                    } label: {
+                        Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut("r", modifiers: .command)
+                }
+            }
+
+            GlobalLiveLogsView(appState: appState) { taskId in
+                appState.selectedTaskId = taskId
+                openWindow(id: "task-workspace")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(PiTaskTheme.canvasBackground)
+        .frame(minWidth: 900, minHeight: 580)
+    }
+}

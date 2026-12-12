@@ -69,6 +69,19 @@ struct TaskWorkspaceWindowView: View {
                     .buttonStyle(PiTaskGhostButtonStyle())
 
                     Button {
+                        openWindow(id: "global-logs")
+                    } label: {
+                        Label(
+                            appState.activeLogStreamsCount > 0
+                                ? L10n.t("日志 (\(appState.activeLogStreamsCount))", "Logs (\(appState.activeLogStreamsCount))")
+                                : L10n.t("日志", "Logs"),
+                            systemImage: "terminal"
+                        )
+                        .foregroundStyle(appState.activeLogStreamsCount > 0 ? PiTaskTheme.okColor : .primary)
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
+                    Button {
                         openWindow(id: "code-workspace")
                     } label: {
                         Label(L10n.t("代码", "Code"), systemImage: "chevron.left.forwardslash.chevron.right")

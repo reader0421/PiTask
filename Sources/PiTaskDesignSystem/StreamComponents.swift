@@ -674,6 +674,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
         case "pitask_todo": return "checklist"
         case "pitask_list": return "tablecells"
+        case "pitask_log": return "terminal.fill"
         case "pitask_job_list", "pitask_job_create", "pitask_job_manage": return "clock.arrow.2.circlepath"
         case "pitask_secret_request", "pitask_secret_exec": return "key.fill"
         default: return "sparkles"
@@ -691,6 +692,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_subtask_spawn": return L10n.t("派发子任务", "Spawn Subtask")
         case "pitask_todo": return L10n.t("待办事项", "Todo")
         case "pitask_list": return L10n.t("结构化清单", "Structured List")
+        case "pitask_log": return L10n.t("实时日志", "Live Log")
         case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")
         case "pitask_job_create": return L10n.t("创建定时任务", "Create Job")
         case "pitask_job_manage": return L10n.t("管理定时任务", "Manage Job")
@@ -718,6 +720,12 @@ public struct PiTaskToolCapsuleView: View {
                 return firstSummary.isEmpty
                     ? L10n.t("共 \(array.count) 条收件箱消息", "\(array.count) inbox messages")
                     : L10n.t("共 \(array.count) 条收件箱消息 · \(firstSummary)", "\(array.count) inbox messages · \(firstSummary)")
+            }
+            if toolName == "pitask_log" {
+                let firstTitle = (array.first?["title"] as? String) ?? ""
+                return firstTitle.isEmpty
+                    ? L10n.t("共 \(array.count) 个日志流", "\(array.count) log streams")
+                    : L10n.t("共 \(array.count) 个日志流 · \(firstTitle)", "\(array.count) log streams · \(firstTitle)")
             }
             if toolName == "pitask_todo" {
                 let firstTitle = (array.first?["title"] as? String) ?? ""
@@ -764,6 +772,14 @@ public struct PiTaskToolCapsuleView: View {
                 if !parts.isEmpty {
                     return parts.joined(separator: " · ")
                 }
+            }
+            if toolName == "pitask_log" {
+                let title = (json["title"] as? String) ?? (json["id"] as? String) ?? ""
+                let status = (json["status"] as? String) ?? ""
+                if let lineCount = json["line_count"] as? Int {
+                    return [title, L10n.t("尾部 \(lineCount) 行", "tail \(lineCount) lines")].filter { !$0.isEmpty }.joined(separator: " · ")
+                }
+                return [title, status].filter { !$0.isEmpty }.joined(separator: " · ")
             }
             if toolName == "pitask_inbox_ack", let ackedCount = json["acked_count"] as? Int {
                 if ackedCount == 0 {

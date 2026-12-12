@@ -122,6 +122,13 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 700)
 
+        Window(L10n.t("实时日志", "Live Logs"), id: "global-logs") {
+            GlobalLogsWindowView(appState: appState)
+                .pitaskWindowChrome()
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1060, height: 680)
+
         Window(L10n.t("代码", "Code"), id: "code-workspace") {
             CodeWorkspaceWindowView()
                 .environment(appState)
