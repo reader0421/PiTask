@@ -27,7 +27,7 @@ enum StreamAnchorKind: String, CaseIterable, Identifiable {
         switch self {
         case .relay: return "bolt.horizontal.circle.fill"
         case .milestone: return "flag.fill"
-        case .checkpoint: return "checkmark.seal.fill"
+        case .checkpoint: return "waveform.path.ecg"
         case .inboxOrSubtask: return "tray.full.fill"
         case .userMessage: return "bubble.left.fill"
         }
@@ -51,6 +51,7 @@ enum StreamAnchorKind: String, CaseIterable, Identifiable {
 struct StreamAnchorItem: Identifiable, Equatable {
     let id: String          // matches StreamTimelineEntry.id
     let kind: StreamAnchorKind
+    let iconName: String
     let title: String
     let subtitle: String
     let tint: Color
@@ -62,6 +63,7 @@ struct StreamAnchorItem: Identifiable, Equatable {
                 return StreamAnchorItem(
                     id: id,
                     kind: .relay,
+                    iconName: StreamAnchorKind.relay.icon,
                     title: L10n.t("结构化接力 · 第 \(segIdx) 段", "Structured Relay · Seg #\(segIdx)"),
                     subtitle: handoffNote.isEmpty ? L10n.t("开启新上下文分段", "Fresh context segment") : handoffNote,
                     tint: StreamAnchorKind.relay.color
@@ -74,6 +76,7 @@ struct StreamAnchorItem: Identifiable, Equatable {
                     return StreamAnchorItem(
                         id: id,
                         kind: .milestone,
+                        iconName: StreamAnchorKind.milestone.icon,
                         title: L10n.t("里程碑", "Milestone"),
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
                         tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.milestone.color
@@ -83,21 +86,29 @@ struct StreamAnchorItem: Identifiable, Equatable {
                     return StreamAnchorItem(
                         id: id,
                         kind: .checkpoint,
+                        iconName: StreamAnchorKind.checkpoint.icon,
                         title: L10n.t("检查点", "Checkpoint"),
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
                         tint: levelColor
                     )
                 case "pitask_inbox_send", "pitask_inbox_ack", "pitask_subtask_spawn":
-                    let title: String = {
-                        switch toolName {
-                        case "pitask_inbox_send": return L10n.t("投递收件箱", "Send Inbox")
-                        case "pitask_inbox_ack": return L10n.t("已读收件箱", "Ack Inbox")
-                        default: return L10n.t("派发子任务", "Spawn Subtask")
-                        }
-                    }()
+                    let title: String
+                    let icon: String
+                    switch toolName {
+                    case "pitask_inbox_send":
+                        title = L10n.t("投递收件箱", "Send Inbox")
+                        icon = "paperplane.fill"
+                    case "pitask_inbox_ack":
+                        title = L10n.t("已读收件箱", "Ack Inbox")
+                        icon = "tray.full.fill"
+                    default:
+                        title = L10n.t("派发子任务", "Spawn Subtask")
+                        icon = "arrow.triangle.branch"
+                    }
                     return StreamAnchorItem(
                         id: id,
                         kind: .inboxOrSubtask,
+                        iconName: icon,
                         title: title,
                         subtitle: compactToolSummary(toolName: toolName, raw: summary),
                         tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color
@@ -116,6 +127,7 @@ struct StreamAnchorItem: Identifiable, Equatable {
                 return StreamAnchorItem(
                     id: id,
                     kind: .userMessage,
+                    iconName: StreamAnchorKind.userMessage.icon,
                     title: L10n.t("我", "You"),
                     subtitle: String(firstLine.prefix(64)),
                     tint: StreamAnchorKind.userMessage.color
@@ -176,7 +188,17 @@ struct StreamAnchorItem: Identifiable, Equatable {
     }
 }
 
-// MARK: - Floating Left Anchor Rail (Codex-style dots upgraded with Structured Progress Landmarks)
+// MARK: - Floating Left Anchor Rail (Icon-Differentiated Structured Progress Landmarks)
+
+private struct RailAnchorNode: Identifiable, Equatable {
+    let id: String          // target entry id to jump to
+    let kind: StreamAnchorKind
+    let iconName: String
+    let title: String
+    let subtitle: String
+    let tint: Color
+    let mergedCount: Int
+}
 
 struct StreamAnchorRailView: View {
     let anchors: [StreamAnchorItem]
@@ -186,16 +208,58 @@ struct StreamAnchorRailView: View {
     @State private var showFullIndexPopover = false
     @State private var isRailHovered = false
 
-    private var visibleDots: [StreamAnchorItem] {
-        // If there are many entries, keep all structured landmarks + sample user messages so the rail stays crisp
-        if anchors.count <= 28 {
-            return anchors
+    private var railNodes: [RailAnchorNode] {
+        // 1. Merge consecutive checkpoints into a single subdued heartbeat node
+        var collapsed: [RailAnchorNode] = []
+        var i = 0
+        while i < anchors.count {
+            let item = anchors[i]
+            if item.kind == .checkpoint {
+                var j = i + 1
+                while j < anchors.count && anchors[j].kind == .checkpoint {
+                    j += 1
+                }
+                let run = anchors[i..<j]
+                let latest = run.last!
+                let resolvedTint: Color = {
+                    if run.contains(where: { $0.tint == PiTaskTheme.errorColor }) { return PiTaskTheme.errorColor }
+                    if run.contains(where: { $0.tint == PiTaskTheme.warnColor }) { return PiTaskTheme.warnColor }
+                    return latest.tint
+                }()
+                let count = run.count
+                collapsed.append(RailAnchorNode(
+                    id: latest.id,
+                    kind: .checkpoint,
+                    iconName: latest.iconName,
+                    title: count > 1 ? L10n.t("检查点 ×\(count)", "Checkpoints ×\(count)") : latest.title,
+                    subtitle: latest.subtitle,
+                    tint: resolvedTint,
+                    mergedCount: count
+                ))
+                i = j
+            } else {
+                collapsed.append(RailAnchorNode(
+                    id: item.id,
+                    kind: item.kind,
+                    iconName: item.iconName,
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    tint: item.tint,
+                    mergedCount: 1
+                ))
+                i += 1
+            }
         }
-        let structured = anchors.filter(\.kind.isStructured)
+
+        // 2. If there are many nodes, prioritize structured landmarks so the rail stays crisp
+        if collapsed.count <= 30 {
+            return collapsed
+        }
+        let structured = collapsed.filter(\.kind.isStructured)
         if !structured.isEmpty {
-            return Array(structured.suffix(28))
+            return Array(structured.suffix(30))
         }
-        return Array(anchors.suffix(28))
+        return Array(collapsed.suffix(30))
     }
 
     var body: some View {
@@ -207,7 +271,7 @@ struct StreamAnchorRailView: View {
                 Image(systemName: "list.bullet.indent")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(showFullIndexPopover || isRailHovered ? PiTaskTheme.accent : Color.secondary.opacity(0.6))
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
                     .background(
                         Circle()
                             .fill(showFullIndexPopover || isRailHovered ? PiTaskTheme.cardBackground : Color.clear)
@@ -226,29 +290,29 @@ struct StreamAnchorRailView: View {
                 }
             }
 
-            // Fixed 22pt Dot Rail — hover preview floats in an overlay so layout never shifts
-            VStack(alignment: .center, spacing: 5) {
-                ForEach(visibleDots) { item in
-                    let isHovered = hoveredAnchorId == item.id
+            // Fixed 24pt Icon Rail — hover preview floats in an overlay so layout never shifts
+            VStack(alignment: .center, spacing: 4) {
+                ForEach(railNodes) { node in
+                    let isHovered = hoveredAnchorId == node.id
                     Button {
-                        onJumpToEntry(item.id)
+                        onJumpToEntry(node.id)
                     } label: {
-                        markerView(for: item, isHovered: isHovered)
-                            .frame(width: 22, height: 14, alignment: .center)
+                        markerView(for: node, isHovered: isHovered)
+                            .frame(width: 24, height: rowHeight(for: node.kind), alignment: .center)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .overlay(alignment: .leading) {
                         if isHovered {
                             HStack(spacing: 5) {
-                                Image(systemName: item.kind.icon)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(item.tint)
-                                Text(item.title)
+                                Image(systemName: node.iconName)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(node.tint)
+                                Text(node.title)
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(.primary)
-                                if !item.subtitle.isEmpty {
-                                    Text(item.subtitle)
+                                if !node.subtitle.isEmpty {
+                                    Text(node.subtitle)
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -261,10 +325,10 @@ struct StreamAnchorRailView: View {
                             .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(item.tint.opacity(0.45), lineWidth: 1)
+                                    .stroke(node.tint.opacity(0.45), lineWidth: 1)
                             )
                             .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
-                            .offset(x: 26)
+                            .offset(x: 28)
                             .allowsHitTesting(false)
                             .transition(.opacity)
                         }
@@ -273,15 +337,15 @@ struct StreamAnchorRailView: View {
                     .onHover { hovering in
                         withAnimation(.easeOut(duration: 0.12)) {
                             if hovering {
-                                hoveredAnchorId = item.id
-                            } else if hoveredAnchorId == item.id {
+                                hoveredAnchorId = node.id
+                            } else if hoveredAnchorId == node.id {
                                 hoveredAnchorId = nil
                             }
                         }
                     }
                 }
             }
-            .frame(width: 22)
+            .frame(width: 24)
             .padding(.vertical, 6)
         }
         .padding(.leading, 6)
@@ -292,25 +356,38 @@ struct StreamAnchorRailView: View {
         }
     }
 
+    private func rowHeight(for kind: StreamAnchorKind) -> CGFloat {
+        switch kind {
+        case .relay, .milestone: return 18
+        case .inboxOrSubtask: return 16
+        case .checkpoint: return 14
+        case .userMessage: return 11
+        }
+    }
+
     @ViewBuilder
-    private func markerView(for item: StreamAnchorItem, isHovered: Bool) -> some View {
-        switch item.kind {
+    private func markerView(for node: RailAnchorNode, isHovered: Bool) -> some View {
+        switch node.kind {
         case .relay:
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(item.tint)
-                .frame(width: isHovered ? 15 : 12, height: isHovered ? 4 : 3)
-        case .milestone, .checkpoint, .inboxOrSubtask:
-            Circle()
-                .fill(item.tint)
-                .frame(width: isHovered ? 9.5 : 7, height: isHovered ? 9.5 : 7)
-                .overlay(
-                    Circle()
-                        .stroke(PiTaskTheme.canvasBackground, lineWidth: 1.5)
-                )
+            Image(systemName: node.iconName)
+                .font(.system(size: isHovered ? 13 : 11.5, weight: .semibold))
+                .foregroundStyle(node.tint)
+        case .milestone:
+            Image(systemName: node.iconName)
+                .font(.system(size: isHovered ? 13 : 11.5, weight: .semibold))
+                .foregroundStyle(node.tint)
+        case .inboxOrSubtask:
+            Image(systemName: node.iconName)
+                .font(.system(size: isHovered ? 11.5 : 9.5, weight: .semibold))
+                .foregroundStyle(node.tint.opacity(isHovered ? 1.0 : 0.88))
+        case .checkpoint:
+            Image(systemName: node.iconName)
+                .font(.system(size: isHovered ? 10.5 : 8.5, weight: .semibold))
+                .foregroundStyle(node.tint.opacity(isHovered ? 1.0 : 0.55))
         case .userMessage:
             Circle()
-                .fill(isHovered ? Color.primary : item.tint)
-                .frame(width: isHovered ? 7 : 4.5, height: isHovered ? 7 : 4.5)
+                .fill(isHovered ? Color.primary : node.tint.opacity(0.65))
+                .frame(width: isHovered ? 6 : 3.5, height: isHovered ? 6 : 3.5)
         }
     }
 }
@@ -383,7 +460,7 @@ private struct StreamAnchorIndexPopover: View {
                                 onSelect(item.id)
                             } label: {
                                 HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: item.kind.icon)
+                                    Image(systemName: item.iconName)
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(item.tint)
                                         .frame(width: 14)
