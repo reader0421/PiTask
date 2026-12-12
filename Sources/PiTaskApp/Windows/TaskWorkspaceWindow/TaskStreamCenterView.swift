@@ -99,6 +99,18 @@ struct TaskStreamCenterView: View {
                         .padding(.vertical, 20)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
+                    .defaultScrollAnchor(.bottom)
+                    .id("stream-scroll-\(taskId)")
+                    .onAppear {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("stream-bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: taskId) { _, _ in
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("stream-bottom", anchor: .bottom)
+                        }
+                    }
                     .onChange(of: timeline.count) { _, _ in
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("stream-bottom", anchor: .bottom) }
                     }
