@@ -77,11 +77,21 @@ public struct PiTaskToolCapsuleView: View {
     public let summary: String
     public let isError: Bool
     @State private var expanded = false
+    @State private var showRawJSON = false
 
     public init(toolName: String, summary: String, isError: Bool = false) {
         self.toolName = toolName
         self.summary = summary
         self.isError = isError
+    }
+
+    private var parsedJSON: [String: Any]? {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return obj
     }
 
     public var body: some View {
@@ -130,19 +140,377 @@ public struct PiTaskToolCapsuleView: View {
             .buttonStyle(.plain)
 
             if expanded && canExpand {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    Text(summary)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 10) {
+                    if !showRawJSON, let json = parsedJSON {
+                        semanticCard(for: json)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            Text(summary)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 240)
+                    }
+
+                    if parsedJSON != nil {
+                        HStack {
+                            Spacer()
+                            Button {
+                                withAnimation(.easeOut(duration: 0.12)) {
+                                    showRawJSON.toggle()
+                                }
+                            } label: {
+                                Text(showRawJSON ? L10n.t("返回语义卡片", "Semantic View") : L10n.t("原始 JSON", "Raw JSON"))
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .frame(maxHeight: 240)
-                .padding(10)
-                .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                .padding(12)
+                .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
             }
         }
+    }
+
+    // MARK: - Semantic Expanded Cards
+
+    @ViewBuilder
+    private func semanticCard(for json: [String: Any]) -> some View {
+        switch toolName {
+        case "pitask_brief":
+            briefSemanticCard(json)
+        case "pitask_inbox_send", "pitask_inbox_ack":
+            inboxSemanticCard(json)
+        case "pitask_checkpoint":
+            checkpointSemanticCard(json)
+        case "pitask_milestone":
+            milestoneSemanticCard(json)
+        case "pitask_subtask_spawn":
+            subtaskSemanticCard(json)
+        default:
+            genericSemanticCard(json)
+        }
+    }
+
+    @ViewBuilder
+    private func briefSemanticCard(_ json: [String: Any]) -> some View {
+        let task = json["task"] as? [String: Any]
+        let taskId = task?["id"] as? String ?? ""
+        let title = task?["title"] as? String ?? ""
+        let status = task?["status"] as? String ?? ""
+        let segIdx = json["active_segment_index"] as? Int ?? 1
+        let project = json["project"] as? [String: Any]
+        let projectName = project?["name"] as? String ?? ""
+        let repos = (project?["repositories"] as? [[String: Any]]) ?? []
+        let milestones = (json["milestones"] as? [Any]) ?? []
+        let unreadInbox = (json["unread_inbox"] as? [Any]) ?? []
+        let openTodos = (json["open_todos"] as? [Any]) ?? []
+        let activeLists = (json["active_lists"] as? [Any]) ?? []
+        let taskDir = json["task_dir"] as? String ?? ""
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                if !taskId.isEmpty {
+                    PiTaskStatusBadge(taskId, tone: .tinted(PiTaskModuleAccent.task.color))
+                }
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
+                Spacer()
+                if !status.isEmpty {
+                    PiTaskStatusBadge(status, tone: status == "active" ? .ok : .neutral, showDot: true)
+                }
+                if !projectName.isEmpty {
+                    PiTaskStatusBadge(projectName, tone: .info)
+                }
+                PiTaskStatusBadge(L10n.t("第 \(segIdx) 段", "Seg #\(segIdx)"), tone: .neutral)
+            }
+
+            HStack(spacing: 8) {
+                metricChip(L10n.t("里程碑", "Milestones"), "\(milestones.count)")
+                metricChip(L10n.t("未读回执", "Unread Inbox"), "\(unreadInbox.count)", highlight: unreadInbox.isEmpty ? nil : PiTaskTheme.warnColor)
+                metricChip(L10n.t("未完成待办", "Open Todos"), "\(openTodos.count)")
+                metricChip(L10n.t("活跃清单", "Lists"), "\(activeLists.count)")
+            }
+
+            if !repos.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.t("关联代码库", "Repositories"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(Array(repos.enumerated()), id: \.offset) { _, repo in
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                .font(.system(size: 10))
+                                .foregroundStyle(PiTaskModuleAccent.code.color)
+                            Text((repo["name"] as? String) ?? "")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text((repo["path"] as? String) ?? "")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+            }
+
+            if !taskDir.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    Text(taskDir)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func inboxSemanticCard(_ json: [String: Any]) -> some View {
+        let msg = (json["message"] as? [String: Any]) ?? json
+        let fromId = (msg["from_task_id"] as? String) ?? ""
+        let toId = (msg["to_task_id"] as? String) ?? ""
+        let kind = (msg["kind"] as? String) ?? "report"
+        let level = (msg["level"] as? String) ?? "ok"
+        let state = (msg["state"] as? String) ?? ""
+        let msgSummary = (msg["summary"] as? String) ?? ""
+        let deduplicated = (json["deduplicated"] as? Bool) ?? false
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if !fromId.isEmpty || !toId.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(fromId.isEmpty ? "—" : fromId)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(PiTaskTheme.accent)
+                        Text(toId.isEmpty ? "—" : toId)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(PiTaskTheme.inputBackground, in: Capsule())
+                }
+
+                PiTaskStatusBadge(kind, tone: .neutral)
+                PiTaskStatusBadge(level.uppercased(), tone: level == "error" ? .error : (level == "warn" ? .warn : .ok), showDot: true)
+                if !state.isEmpty {
+                    PiTaskStatusBadge(state == "unread" ? L10n.t("未读", "Unread") : L10n.t("已读", "Acked"), tone: state == "unread" ? .warn : .neutral)
+                }
+                if deduplicated {
+                    PiTaskStatusBadge(L10n.t("去重合并", "Deduplicated"), tone: .info)
+                }
+                Spacer()
+            }
+
+            if !msgSummary.isEmpty {
+                Text(msgSummary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary)
+                    .lineSpacing(3.5)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func checkpointSemanticCard(_ json: [String: Any]) -> some View {
+        let id = json["id"] as? Int
+        let level = (json["level"] as? String) ?? "ok"
+        let text = (json["summary"] as? String) ?? ""
+        let pct = json["pct"] as? Int
+        let actor = (json["actor"] as? String) ?? ""
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                PiTaskStatusBadge(level.uppercased(), tone: level == "error" ? .error : (level == "warn" ? .warn : .ok), showDot: true)
+                if let id {
+                    Text("#\(id)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                if !actor.isEmpty {
+                    Text(actor)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                if let pct {
+                    PiTaskStatusBadge("\(pct)%", tone: .info)
+                }
+            }
+
+            if !text.isEmpty {
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary)
+                    .lineSpacing(3.5)
+                    .textSelection(.enabled)
+            }
+
+            if let pct {
+                PiTaskProgressBar(value: Double(pct), tint: PiTaskTheme.okColor, height: 5)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func milestoneSemanticCard(_ json: [String: Any]) -> some View {
+        let mid = (json["id"] as? String) ?? ""
+        let title = (json["title"] as? String) ?? ""
+        let status = (json["status"] as? String) ?? ""
+        let note = (json["note"] as? String) ?? ""
+        let blockedBy = (json["blocked_by"] as? [String]) ?? []
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                if !mid.isEmpty {
+                    PiTaskStatusBadge(mid, tone: .tinted(PiTaskModuleAccent.task.color))
+                }
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
+                Spacer()
+                if !status.isEmpty {
+                    let tone: PiTaskBadgeTone = status == "done" ? .ok : (status == "blocked" ? .error : (status == "active" ? .info : .neutral))
+                    PiTaskStatusBadge(milestoneStatusLabel(status), tone: tone, showDot: true)
+                }
+            }
+
+            if !note.isEmpty {
+                Text(note)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+            }
+
+            if !blockedBy.isEmpty {
+                Text(L10n.t("等待前置：\(blockedBy.joined(separator: ", "))", "Blocked by: \(blockedBy.joined(separator: ", "))"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(PiTaskTheme.warnColor)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func subtaskSemanticCard(_ json: [String: Any]) -> some View {
+        let task = json["task"] as? [String: Any]
+        let tid = (task?["id"] as? String) ?? ""
+        let title = (task?["title"] as? String) ?? ""
+        let status = (task?["status"] as? String) ?? ""
+        let approved = (json["auto_start_approved"] as? Bool) ?? false
+        let prompt = (json["initial_prompt"] as? String) ?? ""
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if !tid.isEmpty {
+                    PiTaskStatusBadge(tid, tone: .tinted(PiTaskModuleAccent.task.color))
+                }
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                Spacer()
+                PiTaskStatusBadge(
+                    approved ? L10n.t("已自动启动", "Auto-Started") : L10n.t("待手动启动", "Pending Start"),
+                    tone: approved ? .ok : .neutral,
+                    showDot: true
+                )
+                if !status.isEmpty {
+                    PiTaskStatusBadge(status, tone: .neutral)
+                }
+            }
+
+            if !prompt.isEmpty {
+                Text(prompt)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func genericSemanticCard(_ json: [String: Any]) -> some View {
+        let entries = json.keys.sorted().compactMap { key -> (String, String)? in
+            guard let val = json[key] else { return nil }
+            let rendered = formatAnyValue(val)
+            guard !rendered.isEmpty else { return nil }
+            return (key, rendered)
+        }
+
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(entries, id: \.0) { key, value in
+                HStack(alignment: .top, spacing: 8) {
+                    Text(key)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 110, alignment: .leading)
+                    Text(value)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private func metricChip(_ label: String, _ value: String, highlight: Color? = nil) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(highlight ?? .primary)
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func milestoneStatusLabel(_ raw: String) -> String {
+        switch raw {
+        case "done": return L10n.t("已完成", "Done")
+        case "active": return L10n.t("进行中", "Active")
+        case "blocked": return L10n.t("受阻", "Blocked")
+        default: return L10n.t("待开始", "Pending")
+        }
+    }
+
+    private func formatAnyValue(_ value: Any) -> String {
+        if let s = value as? String { return s }
+        if let b = value as? Bool { return b ? "true" : "false" }
+        if let n = value as? NSNumber { return n.stringValue }
+        if let arr = value as? [Any] { return L10n.t("\(arr.count) 项", "\(arr.count) items") }
+        if let dict = value as? [String: Any] {
+            if let s = dict["summary"] as? String { return s }
+            if let t = dict["title"] as? String { return t }
+            if let name = dict["name"] as? String { return name }
+            return L10n.t("\(dict.count) 个字段", "\(dict.count) fields")
+        }
+        return ""
     }
 
     private var iconName: String {
