@@ -129,7 +129,7 @@ struct StreamAnchorItem: Identifiable, Equatable {
                     kind: .userMessage,
                     iconName: StreamAnchorKind.userMessage.icon,
                     title: L10n.t("我", "You"),
-                    subtitle: String(firstLine.prefix(64)),
+                    subtitle: String(firstLine.prefix(140)),
                     tint: StreamAnchorKind.userMessage.color
                 )
             }
@@ -304,33 +304,10 @@ struct StreamAnchorRailView: View {
                     .buttonStyle(.plain)
                     .overlay(alignment: .leading) {
                         if isHovered {
-                            HStack(spacing: 5) {
-                                Image(systemName: node.iconName)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(node.tint)
-                                Text(node.title)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                if !node.subtitle.isEmpty {
-                                    Text(node.subtitle)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .fixedSize(horizontal: true, vertical: true)
-                            .frame(maxWidth: 260, alignment: .leading)
-                            .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(node.tint.opacity(0.45), lineWidth: 1)
-                            )
-                            .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
-                            .offset(x: 28)
-                            .allowsHitTesting(false)
-                            .transition(.opacity)
+                            hoverPreviewCard(for: node)
+                                .offset(x: 28)
+                                .allowsHitTesting(false)
+                                .transition(.opacity)
                         }
                     }
                     .zIndex(isHovered ? 10 : 0)
@@ -389,6 +366,55 @@ struct StreamAnchorRailView: View {
                 .fill(isHovered ? Color.primary : node.tint.opacity(0.65))
                 .frame(width: isHovered ? 6 : 3.5, height: isHovered ? 6 : 3.5)
         }
+    }
+
+    @ViewBuilder
+    private func hoverPreviewCard(for node: RailAnchorNode) -> some View {
+        let isCompact = node.subtitle.isEmpty || (node.title.count + node.subtitle.count) <= 18
+        Group {
+            if isCompact {
+                HStack(spacing: 5) {
+                    Image(systemName: node.iconName)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(node.tint)
+                    Text(node.title)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    if !node.subtitle.isEmpty {
+                        Text(node.subtitle)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Image(systemName: node.iconName)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(node.tint)
+                        Text(node.title)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    Text(node.subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(width: 268, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(node.tint.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 8, y: 2)
     }
 }
 
