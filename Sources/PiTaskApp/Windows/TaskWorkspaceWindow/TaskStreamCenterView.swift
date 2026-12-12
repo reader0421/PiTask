@@ -541,11 +541,19 @@ struct TaskStreamCenterView: View {
                             clearComposer()
                             appState.sendFollowUp(taskId: taskId, message: composed.text, images: composed.images)
                         } label: {
-                            Text(L10n.t("排入下一轮", "Follow-up"))
-                                .font(.system(size: 11.5, weight: .medium))
+                            Image(systemName: "text.append")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(isEmpty ? Color.secondary.opacity(0.55) : Color.primary)
+                                .frame(width: 28, height: 28)
+                                .background(PiTaskTheme.surfaceElevated.opacity(isEmpty ? 0.45 : 0.85))
+                                .clipShape(Circle())
+                                .overlay(
+                                    Circle().stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                                )
                         }
-                        .buttonStyle(PiTaskGhostButtonStyle())
+                        .buttonStyle(.plain)
                         .disabled(isEmpty)
+                        .help(L10n.t("排入下一轮（等当前轮结束后发送）", "Queue Follow-up (send after current turn)"))
 
                         Button {
                             let composed = buildComposedMessage()
@@ -553,10 +561,16 @@ struct TaskStreamCenterView: View {
                             clearComposer()
                             appState.sendSteer(taskId: taskId, message: composed.text, images: composed.images)
                         } label: {
-                            Label(L10n.t("实时纠偏", "Steer"), systemImage: "arrow.turn.down.right")
+                            Image(systemName: "arrow.turn.down.right")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(isEmpty ? Color.secondary : Color.white)
+                                .frame(width: 28, height: 28)
+                                .background(isEmpty ? PiTaskTheme.surfaceElevated : PiTaskTheme.accent)
+                                .clipShape(Circle())
                         }
-                        .buttonStyle(PiTaskPrimaryButtonStyle())
+                        .buttonStyle(.plain)
                         .disabled(isEmpty)
+                        .help(L10n.t("实时纠偏（Enter · 立即插话引导当前轮）", "Steer Now (Enter · guide current turn immediately)"))
 
                         Button {
                             appState.abortStream(taskId: taskId)
