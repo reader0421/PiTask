@@ -226,47 +226,50 @@ struct StreamAnchorRailView: View {
                 }
             }
 
-            // Dot Rail
-            VStack(alignment: .leading, spacing: 5) {
+            // Fixed 22pt Dot Rail — hover preview floats in an overlay so layout never shifts
+            VStack(alignment: .center, spacing: 5) {
                 ForEach(visibleDots) { item in
                     let isHovered = hoveredAnchorId == item.id
                     Button {
                         onJumpToEntry(item.id)
                     } label: {
-                        HStack(spacing: 8) {
-                            markerView(for: item, isHovered: isHovered)
-                                .frame(width: 22, height: 14, alignment: .center)
-
-                            if isHovered {
-                                HStack(spacing: 5) {
-                                    Image(systemName: item.kind.icon)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(item.tint)
-                                    Text(item.title)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                    if !item.subtitle.isEmpty {
-                                        Text(item.subtitle)
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4.5)
-                                .frame(maxWidth: 260, alignment: .leading)
-                                .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .stroke(item.tint.opacity(0.45), lineWidth: 1)
-                                )
-                                .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
-                                .transition(.opacity.combined(with: .move(edge: .leading)))
-                            }
-                        }
-                        .contentShape(Rectangle())
+                        markerView(for: item, isHovered: isHovered)
+                            .frame(width: 22, height: 14, alignment: .center)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .overlay(alignment: .leading) {
+                        if isHovered {
+                            HStack(spacing: 5) {
+                                Image(systemName: item.kind.icon)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(item.tint)
+                                Text(item.title)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                if !item.subtitle.isEmpty {
+                                    Text(item.subtitle)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .fixedSize(horizontal: true, vertical: true)
+                            .frame(maxWidth: 260, alignment: .leading)
+                            .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(item.tint.opacity(0.45), lineWidth: 1)
+                            )
+                            .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
+                            .offset(x: 26)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                        }
+                    }
+                    .zIndex(isHovered ? 10 : 0)
                     .onHover { hovering in
                         withAnimation(.easeOut(duration: 0.12)) {
                             if hovering {
@@ -278,18 +281,16 @@ struct StreamAnchorRailView: View {
                     }
                 }
             }
+            .frame(width: 22)
             .padding(.vertical, 6)
-            .background(
-                ZStack(alignment: .leading) {
-                    if visibleDots.count > 1 {
-                        Rectangle()
-                            .fill(PiTaskTheme.subtleBorder.opacity(isRailHovered ? 0.9 : 0.45))
-                            .frame(width: 1)
-                            .padding(.leading, 10.5)
-                            .padding(.vertical, 10)
-                    }
+            .background {
+                if visibleDots.count > 1 {
+                    Rectangle()
+                        .fill(PiTaskTheme.subtleBorder.opacity(isRailHovered ? 0.9 : 0.45))
+                        .frame(width: 1)
+                        .padding(.vertical, 10)
                 }
-            )
+            }
         }
         .padding(.leading, 6)
         .onHover { hovering in
