@@ -61,16 +61,48 @@ public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+// MARK: - Multimodal Image Content (Pi RPC `ImageContent`)
+
+public struct PiImageContent: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var data: String
+    public var mimeType: String
+    public var filePath: String?
+    public var fileName: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        data: String,
+        mimeType: String,
+        filePath: String? = nil,
+        fileName: String? = nil
+    ) {
+        self.id = id
+        self.data = data
+        self.mimeType = mimeType
+        self.filePath = filePath
+        self.fileName = fileName
+    }
+
+    public func toRPCJSON() -> JSONValue {
+        .object([
+            "type": .string("image"),
+            "data": .string(data),
+            "mimeType": .string(mimeType),
+        ])
+    }
+}
+
 // MARK: - Unified Spliced Timeline Items (One Task, One Stream)
 
 public enum StreamTimelineEntry: Sendable, Equatable, Identifiable {
-    case message(id: String, segmentIndex: Int, role: String, text: String, thinking: String, timestamp: String)
+    case message(id: String, segmentIndex: Int, role: String, text: String, thinking: String, images: [PiImageContent], timestamp: String)
     case toolActivity(id: String, segmentIndex: Int, toolName: String, summary: String, isPiTaskTool: Bool, isError: Bool)
     case relayDivider(id: String, segmentIndex: Int, relayReason: String, handoffNote: String, sealedAt: String)
 
     public var id: String {
         switch self {
-        case let .message(id, _, _, _, _, _): return id
+        case let .message(id, _, _, _, _, _, _): return id
         case let .toolActivity(id, _, _, _, _, _): return id
         case let .relayDivider(id, _, _, _, _): return id
         }

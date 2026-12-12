@@ -231,23 +231,34 @@ public final class StreamSegmentStore: Sendable {
 
         var textParts: [String] = []
         var thinkingParts: [String] = []
+        var images: [PiImageContent] = []
 
         if case let .string(plain) = msg["content"] {
             textParts.append(plain)
         } else if case let .array(blocks) = msg["content"] {
-            for block in blocks {
+            for (bIdx, block) in blocks.enumerated() {
                 guard case let .object(b) = block, case let .string(bType) = b["type"] else { continue }
                 if bType == "text", case let .string(t) = b["text"] {
                     textParts.append(t)
                 } else if bType == "thinking", case let .string(th) = b["thinking"] {
                     thinkingParts.append(th)
+                } else if bType == "image",
+                          case let .string(imgData) = b["data"],
+                          case let .string(mime) = b["mimeType"],
+                          !imgData.isEmpty
+                {
+                    images.append(PiImageContent(
+                        id: "seg\(segmentIndex)-line\(lineNo)-img\(bIdx)",
+                        data: imgData,
+                        mimeType: mime
+                    ))
                 }
             }
         }
 
         let text = textParts.joined()
         let thinking = thinkingParts.joined()
-        guard !text.isEmpty || !thinking.isEmpty else { return nil }
+        guard !text.isEmpty || !thinking.isEmpty || !images.isEmpty else { return nil }
 
         let entryId: String
         if case let .string(id) = obj["id"] {
@@ -268,6 +279,7 @@ public final class StreamSegmentStore: Sendable {
             role: role,
             text: text,
             thinking: thinking,
+            images: images,
             timestamp: ts
         )
     }

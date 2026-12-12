@@ -1,6 +1,46 @@
 import AppKit
 import SwiftUI
 
+public enum PiTaskAppearanceMode: String, Codable, Sendable, CaseIterable, Hashable {
+    case system
+    case light
+    case dark
+}
+
+public enum PiTaskAppearance {
+    private static let defaultsKey = "pitask.ui.appearance"
+
+    public static var current: PiTaskAppearanceMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
+                  let parsed = PiTaskAppearanceMode(rawValue: raw)
+            else {
+                return .system
+            }
+            return parsed
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
+        }
+    }
+
+    @MainActor
+    public static func apply(_ mode: PiTaskAppearanceMode) {
+        current = mode
+        let target: NSAppearance? = {
+            switch mode {
+            case .system: return nil
+            case .light: return NSAppearance(named: .aqua)
+            case .dark: return NSAppearance(named: .darkAqua)
+            }
+        }()
+        NSApp?.appearance = target
+        for window in NSApp?.windows ?? [] {
+            window.appearance = nil
+        }
+    }
+}
+
 /// Dynamic Light/Dark adaptive color palette inspired by Workbench, VS Code Dark Modern, and Claude Desktop.
 public enum PiTaskTheme {
     public static let cardCornerRadius: CGFloat = 10

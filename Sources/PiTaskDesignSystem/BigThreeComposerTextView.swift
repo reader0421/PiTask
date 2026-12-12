@@ -11,6 +11,8 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
     public let minHeight: CGFloat
     public let maxHeight: CGFloat
     public let onSubmit: () -> Void
+    public let onPasteImage: ((NSImage) -> Void)?
+    public let onPasteFileURLs: (([URL]) -> Void)?
 
     @Binding public var measuredHeight: CGFloat
     @Binding public var isComposing: Bool
@@ -22,6 +24,8 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         placeholder: String,
         minHeight: CGFloat = 34,
         maxHeight: CGFloat = 180,
+        onPasteImage: ((NSImage) -> Void)? = nil,
+        onPasteFileURLs: (([URL]) -> Void)? = nil,
         onSubmit: @escaping () -> Void
     ) {
         self._text = text
@@ -30,6 +34,8 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         self.placeholder = placeholder
         self.minHeight = minHeight
         self.maxHeight = maxHeight
+        self.onPasteImage = onPasteImage
+        self.onPasteFileURLs = onPasteFileURLs
         self.onSubmit = onSubmit
     }
 
@@ -49,6 +55,12 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.onSubmit = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onSubmit()
+        }
+        textView.onPasteImage = { [weak coordinator = context.coordinator] image in
+            coordinator?.parent.onPasteImage?(image)
+        }
+        textView.onPasteFileURLs = { [weak coordinator = context.coordinator] urls in
+            coordinator?.parent.onPasteFileURLs?(urls)
         }
         textView.onMarkedTextChanged = { [weak coordinator = context.coordinator] composing in
             guard let coordinator else { return }
@@ -145,6 +157,34 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
 final class ComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onMarkedTextChanged: ((Bool) -> Void)?
+    var onPasteImage: ((NSImage) -> Void)?
+    var onPasteFileURLs: (([URL]) -> Void)?
+
+    override func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        if let onPasteFileURLs,
+           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty
+        {
+            onPasteFileURLs(urls)
+            return
+        }
+        let imageTypes: [NSPasteboard.PasteboardType] = [
+            .png,
+            .tiff,
+            NSPasteboard.PasteboardType("public.jpeg"),
+            NSPasteboard.PasteboardType("public.heic"),
+            NSPasteboard.PasteboardType("public.webp"),
+        ]
+        if let onPasteImage,
+           pb.availableType(from: imageTypes) != nil,
+           let image = NSImage(pasteboard: pb)
+        {
+            onPasteImage(image)
+            return
+        }
+        super.paste(sender)
+    }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)

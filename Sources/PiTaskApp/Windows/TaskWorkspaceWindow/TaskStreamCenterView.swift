@@ -2,6 +2,7 @@ import AppKit
 import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TaskStreamCenterView: View {
     @Bindable var appState: PiTaskAppState
@@ -9,6 +10,8 @@ struct TaskStreamCenterView: View {
     @State private var composerHeight: CGFloat = 38
     @State private var isComposerIMEComposing = false
     @State private var attachedPaths: [String] = []
+    @State private var previewImageItem: MediaPreviewItem?
+    @State private var isComposerDropTargeted = false
     @State private var showModelPopover = false
     @State private var showThinkingPopover = false
     @State private var showCommandsPopover = false
@@ -281,11 +284,15 @@ struct TaskStreamCenterView: View {
     @ViewBuilder
     private func timelineEntryView(_ entry: StreamTimelineEntry) -> some View {
         switch entry {
-        case let .message(_, _, role, text, thinking, _):
+        case let .message(_, _, role, text, thinking, images, _):
             if role == "user" {
-                UserMessageBubble(text: text)
+                UserMessageBubble(text: text, images: images) { item in
+                    previewImageItem = item
+                }
             } else {
-                AssistantMessageView(text: text, thinking: thinking)
+                AssistantMessageView(text: text, thinking: thinking, images: images) { item in
+                    previewImageItem = item
+                }
             }
 
         case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError):
@@ -309,31 +316,15 @@ struct TaskStreamCenterView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 if !attachedPaths.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(attachedPaths, id: \.self) { path in
-                                HStack(spacing: 5) {
-                                    Image(systemName: "paperclip")
-                                        .font(.system(size: 10))
-                                    Text(URL(fileURLWithPath: path).lastPathComponent)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .lineLimit(1)
-                                    Button {
-                                        attachedPaths.removeAll { $0 == path }
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(PiTaskTheme.surfaceElevated)
-                                .clipShape(Capsule())
-                            }
+                    ComposerAttachmentStrip(
+                        paths: attachedPaths,
+                        onPreviewImage: { item in
+                            previewImageItem = item
+                        },
+                        onRemove: { path in
+                            attachedPaths.removeAll { $0 == path }
                         }
-                    }
+                    )
                     .padding(.horizontal, 12)
                     .padding(.top, 10)
                 }
@@ -341,8 +332,8 @@ struct TaskStreamCenterView: View {
                 ZStack(alignment: .topLeading) {
                     if composerText.isEmpty && !isComposerIMEComposing {
                         Text(status == .running
-                             ? L10n.t("输入插话纠偏指令（Enter 实时纠偏，Shift+Enter 换行）…", "Type to steer or queue follow-up…")
-                             : L10n.t("给 Pi 发送指令…（Enter 发送，Shift+Enter 换行）", "Message Pi… (Enter to send, Shift+Enter for newline)"))
+                             ? L10n.t("输入插话纠偏指令（Enter 实时纠偏，Shift+Enter 换行，支持粘贴/拖入图片与文件）…", "Type to steer or queue follow-up…")
+                             : L10n.t("给 Pi 发送指令…（Enter 发送，Shift+Enter 换行，⌘V 粘贴图片 / 拖入文件）", "Message Pi… (Enter to send, Shift+Enter for newline, ⌘V paste image)"))
                             .font(.system(size: 13.5))
                             .foregroundStyle(.secondary.opacity(0.7))
                             .padding(.horizontal, 14)
@@ -356,7 +347,13 @@ struct TaskStreamCenterView: View {
                         isComposing: $isComposerIMEComposing,
                         placeholder: "",
                         minHeight: 36,
-                        maxHeight: 180
+                        maxHeight: 180,
+                        onPasteImage: { image in
+                            attachPastedImage(image, taskId: taskId)
+                        },
+                        onPasteFileURLs: { urls in
+                            attachFileURLs(urls, taskId: taskId)
+                        }
                     ) {
                         submitComposer(taskId: taskId, status: status)
                     }
@@ -495,10 +492,10 @@ struct TaskStreamCenterView: View {
 
                     if status == .running {
                         Button {
-                            let payload = buildComposedPayload()
-                            guard !payload.isEmpty else { return }
+                            let composed = buildComposedMessage()
+                            guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
                             clearComposer()
-                            appState.sendFollowUp(taskId: taskId, message: payload)
+                            appState.sendFollowUp(taskId: taskId, message: composed.text, images: composed.images)
                         } label: {
                             Text(L10n.t("排入下一轮", "Follow-up"))
                                 .font(.system(size: 11.5, weight: .medium))
@@ -507,10 +504,10 @@ struct TaskStreamCenterView: View {
                         .disabled(isEmpty)
 
                         Button {
-                            let payload = buildComposedPayload()
-                            guard !payload.isEmpty else { return }
+                            let composed = buildComposedMessage()
+                            guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
                             clearComposer()
-                            appState.sendSteer(taskId: taskId, message: payload)
+                            appState.sendSteer(taskId: taskId, message: composed.text, images: composed.images)
                         } label: {
                             Label(L10n.t("实时纠偏", "Steer"), systemImage: "arrow.turn.down.right")
                         }
@@ -554,9 +551,28 @@ struct TaskStreamCenterView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(PiTaskTheme.strongBorder, lineWidth: 1)
+                    .stroke(isComposerDropTargeted ? PiTaskTheme.accent : PiTaskTheme.strongBorder, lineWidth: isComposerDropTargeted ? 2 : 1)
             )
+            .overlay {
+                if isComposerDropTargeted {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(PiTaskTheme.accent.opacity(0.08))
+                        .overlay {
+                            Label(L10n.t("松开以添加图片或文件", "Drop images or files to attach"), systemImage: "plus.circle.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(PiTaskTheme.accent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(PiTaskTheme.cardBackground, in: Capsule())
+                                .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .allowsHitTesting(false)
+                }
+            }
             .shadow(color: Color.black.opacity(0.18), radius: 10, x: 0, y: 4)
+            .onDrop(of: [.fileURL, .image], isTargeted: $isComposerDropTargeted) { providers in
+                handleComposerDrop(providers: providers, taskId: taskId)
+            }
             .frame(maxWidth: readingColumnMaxWidth)
             .padding(.horizontal, 24)
             .padding(.top, 6)
@@ -564,13 +580,29 @@ struct TaskStreamCenterView: View {
         }
         .frame(maxWidth: .infinity)
         .background(PiTaskTheme.canvasBackground)
+        .sheet(item: $previewImageItem) { item in
+            ImageLightboxSheet(item: item)
+        }
     }
 
-    private func buildComposedPayload() -> String {
+    private func buildComposedMessage() -> (text: String, images: [PiImageContent]) {
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !attachedPaths.isEmpty else { return trimmed }
-        let refs = attachedPaths.map { "[Attachment: \($0)]" }.joined(separator: "\n")
-        return trimmed.isEmpty ? refs : "\(trimmed)\n\n\(refs)"
+        guard !attachedPaths.isEmpty else { return (trimmed, []) }
+        var images: [PiImageContent] = []
+        var nonImagePaths: [String] = []
+        for path in attachedPaths {
+            if let img = PiTaskAppState.buildImageContent(fromFileAt: path) {
+                images.append(img)
+            } else {
+                nonImagePaths.append(path)
+            }
+        }
+        guard !nonImagePaths.isEmpty else {
+            return (trimmed, images)
+        }
+        let refs = nonImagePaths.map { "[Attachment: \($0)]" }.joined(separator: "\n")
+        let combined = trimmed.isEmpty ? refs : "\(trimmed)\n\n\(refs)"
+        return (combined, images)
     }
 
     private func clearComposer() {
@@ -581,14 +613,63 @@ struct TaskStreamCenterView: View {
 
     private func submitComposer(taskId: String, status: TaskStreamStatus) {
         guard status != .relaying else { return }
-        let payload = buildComposedPayload()
-        guard !payload.isEmpty else { return }
+        let composed = buildComposedMessage()
+        guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
         clearComposer()
         if status == .running {
-            appState.sendSteer(taskId: taskId, message: payload)
+            appState.sendSteer(taskId: taskId, message: composed.text, images: composed.images)
         } else {
-            appState.sendPrompt(taskId: taskId, message: payload)
+            appState.sendPrompt(taskId: taskId, message: composed.text, images: composed.images)
         }
+    }
+
+    private func attachPastedImage(_ image: NSImage, taskId: String) {
+        if let saved = appState.savePastedImageToTaskArtifacts(taskId: taskId, image: image) {
+            if !attachedPaths.contains(saved) {
+                attachedPaths.append(saved)
+            }
+        }
+    }
+
+    private func attachFileURLs(_ urls: [URL], taskId: String) {
+        for url in urls {
+            guard !url.hasDirectoryPath else { continue }
+            if let copied = appState.copyAttachmentToTaskArtifacts(taskId: taskId, sourceURL: url) {
+                if !attachedPaths.contains(copied) {
+                    attachedPaths.append(copied)
+                }
+            }
+        }
+    }
+
+    private func handleComposerDrop(providers: [NSItemProvider], taskId: String) -> Bool {
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let resolvedURL: URL? = {
+                        if let data = item as? Data {
+                            return URL(dataRepresentation: data, relativeTo: nil)
+                        }
+                        return item as? URL
+                    }()
+                    guard let url = resolvedURL else { return }
+                    DispatchQueue.main.async {
+                        self.attachFileURLs([url], taskId: taskId)
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                accepted = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data, let image = NSImage(data: data) else { return }
+                    DispatchQueue.main.async {
+                        self.attachPastedImage(image, taskId: taskId)
+                    }
+                }
+            }
+        }
+        return accepted
     }
 
     private func pickAttachment(taskId: String) {
@@ -597,13 +678,7 @@ struct TaskStreamCenterView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         if panel.runModal() == .OK {
-            for url in panel.urls {
-                if let copied = appState.copyAttachmentToTaskArtifacts(taskId: taskId, sourceURL: url) {
-                    if !attachedPaths.contains(copied) {
-                        attachedPaths.append(copied)
-                    }
-                }
-            }
+            attachFileURLs(panel.urls, taskId: taskId)
         }
     }
 }
@@ -612,43 +687,53 @@ struct TaskStreamCenterView: View {
 
 private struct UserMessageBubble: View {
     let text: String
+    let images: [PiImageContent]
+    let onPreviewImage: (MediaPreviewItem) -> Void
     @State private var isHovered = false
     @State private var copied = false
 
     var body: some View {
         HStack {
             Spacer(minLength: 90)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(text)
-                    .font(.system(size: 14))
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(PiTaskTheme.surfaceElevated)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
-                    )
-
-                HStack(spacing: 8) {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                        copied = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
-                    } label: {
-                        Label(copied ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
+            VStack(alignment: .trailing, spacing: 6) {
+                if !images.isEmpty {
+                    MessageImagesGridView(images: images, onPreviewImage: onPreviewImage)
                 }
-                .opacity(isHovered || copied ? 1 : 0)
-                .animation(.easeInOut(duration: 0.12), value: isHovered)
+
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.system(size: 14))
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(PiTaskTheme.surfaceElevated)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                        )
+                }
+
+                if !text.isEmpty {
+                    HStack(spacing: 8) {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            copied = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                        } label: {
+                            Label(copied ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .opacity(isHovered || copied ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.12), value: isHovered)
+                }
             }
             .frame(maxWidth: 580, alignment: .trailing)
         }
@@ -661,6 +746,8 @@ private struct UserMessageBubble: View {
 private struct AssistantMessageView: View {
     let text: String
     let thinking: String
+    let images: [PiImageContent]
+    let onPreviewImage: (MediaPreviewItem) -> Void
     @State private var isHovered = false
     @State private var copied = false
 
@@ -668,6 +755,9 @@ private struct AssistantMessageView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !thinking.isEmpty {
                 ThinkingBlockView(thinking: thinking)
+            }
+            if !images.isEmpty {
+                MessageImagesGridView(images: images, onPreviewImage: onPreviewImage)
             }
             if !text.isEmpty {
                 StreamingMarkdownView(text)

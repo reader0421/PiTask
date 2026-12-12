@@ -37,6 +37,7 @@ struct SettingsWindowView: View {
     @Bindable var appState: PiTaskAppState
 
     @State private var selectedSection: SettingsSection = .general
+    @State private var appearance: PiTaskAppearanceMode = PiTaskAppearance.current
     @State private var language: PiTaskLanguage = L10n.preferredLanguage
     @State private var piBinaryPath: String = "pi"
     @State private var subtaskDispatchMode: SubtaskDispatchMode = .confirm
@@ -147,10 +148,38 @@ struct SettingsWindowView: View {
     private var generalSection: some View {
         sectionHeader(
             title: L10n.t("通用设置", "General"),
-            subtitle: L10n.t("界面语言与核心目录路径配置", "Interface language and workspace directories")
+            subtitle: L10n.t("外观主题、界面语言与核心目录路径配置", "Appearance, interface language and workspace directories")
         )
 
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            PiTaskFormField(
+                L10n.t("外观主题", "Appearance"),
+                hint: L10n.t("支持跟随 macOS 系统深浅色自动切换，或手动指定主题（立即生效）", "Follow macOS Light/Dark mode automatically or pick manually (applies immediately)")
+            ) {
+                PiTaskSegmentedBar(
+                    selection: $appearance,
+                    items: [
+                        PiTaskSegmentedItem(PiTaskAppearanceMode.system, title: L10n.t("跟随系统", "System")),
+                        PiTaskSegmentedItem(PiTaskAppearanceMode.light, title: L10n.t("浅色", "Light")),
+                        PiTaskSegmentedItem(PiTaskAppearanceMode.dark, title: L10n.t("深色", "Dark")),
+                    ],
+                    compact: true
+                )
+                .onChange(of: appearance) { _, newValue in
+                    PiTaskAppearance.apply(newValue)
+                    let label: String = {
+                        switch newValue {
+                        case .system: return L10n.t("已切换为跟随系统", "Following system appearance")
+                        case .light: return L10n.t("已切换为浅色主题", "Switched to Light theme")
+                        case .dark: return L10n.t("已切换为深色主题", "Switched to Dark theme")
+                        }
+                    }()
+                    flashFeedback(label)
+                }
+            }
+
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
             PiTaskFormField(
                 L10n.t("界面语言", "Interface Language"),
                 hint: L10n.t("切换后重启 PiTask 即可全面生效", "Restart PiTask to apply across all windows")

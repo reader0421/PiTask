@@ -236,21 +236,33 @@ public actor PiTaskStreamSession {
     // MARK: - Outgoing RPC Commands
 
     @discardableResult
-    public func prompt(_ message: String) async throws -> PiRPCResponse {
+    public func prompt(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         try await startIfNeeded()
-        return try await sendCommand(type: "prompt", payload: ["message": .string(message)])
+        var payload: [String: JSONValue] = ["message": .string(message)]
+        if !images.isEmpty {
+            payload["images"] = .array(images.map { $0.toRPCJSON() })
+        }
+        return try await sendCommand(type: "prompt", payload: payload)
     }
 
     @discardableResult
-    public func steer(_ message: String) async throws -> PiRPCResponse {
+    public func steer(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         try await startIfNeeded()
-        return try await sendCommand(type: "steer", payload: ["message": .string(message)])
+        var payload: [String: JSONValue] = ["message": .string(message)]
+        if !images.isEmpty {
+            payload["images"] = .array(images.map { $0.toRPCJSON() })
+        }
+        return try await sendCommand(type: "steer", payload: payload)
     }
 
     @discardableResult
-    public func followUp(_ message: String) async throws -> PiRPCResponse {
+    public func followUp(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         try await startIfNeeded()
-        return try await sendCommand(type: "follow_up", payload: ["message": .string(message)])
+        var payload: [String: JSONValue] = ["message": .string(message)]
+        if !images.isEmpty {
+            payload["images"] = .array(images.map { $0.toRPCJSON() })
+        }
+        return try await sendCommand(type: "follow_up", payload: payload)
     }
 
     @discardableResult

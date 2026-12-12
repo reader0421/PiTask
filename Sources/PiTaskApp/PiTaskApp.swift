@@ -10,9 +10,11 @@ final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Force floating overlay scrollbars globally (no legacy gray track gutter)
         UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
+        PiTaskAppearance.apply(PiTaskAppearance.current)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PiTaskAppearance.apply(PiTaskAppearance.current)
         applyOverlayScrollbarsToAllWindows()
         let center = NotificationCenter.default
         let token = center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in

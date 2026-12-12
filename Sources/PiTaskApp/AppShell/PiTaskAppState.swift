@@ -1,7 +1,9 @@
 import AppKit
 import Foundation
+import ImageIO
 import Observation
 import PiTaskCore
+import UniformTypeIdentifiers
 
 public enum TaskStatusFilter: String, CaseIterable, Identifiable {
     case activeAndTodo = "Active"
@@ -411,18 +413,26 @@ public final class PiTaskAppState {
 
     // MARK: - Stream & Pi RPC Actions
 
-    public func sendPrompt(taskId: String, message: String) {
+    public func sendPrompt(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !images.isEmpty else { return }
 
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
         timelineByTask[taskId, default: []].append(
-            .message(id: "user-\(UUID().uuidString)", segmentIndex: segIdx, role: "user", text: trimmed, thinking: "", timestamp: ISO8601Clock.nowString())
+            .message(
+                id: "user-\(UUID().uuidString)",
+                segmentIndex: segIdx,
+                role: "user",
+                text: trimmed,
+                thinking: "",
+                images: images,
+                timestamp: ISO8601Clock.nowString()
+            )
         )
 
         Task {
             do {
-                _ = try await runtime.prompt(taskId: taskId, message: trimmed)
+                _ = try await runtime.prompt(taskId: taskId, message: trimmed, images: images)
                 await refreshLiveModelLabel(for: taskId)
             } catch {
                 self.errorBanner = error.localizedDescription
@@ -572,11 +582,10 @@ public final class PiTaskAppState {
         guard let task = try? env.tasks.requireTask(taskId) else { return nil }
         let artifactsDir = env.paths.resolveRelativeDataPath(task.path).appendingPathComponent("artifacts", isDirectory: true)
         try? FileManager.default.createDirectory(at: artifactsDir, withIntermediateDirectories: true)
-        let dest = artifactsDir.appendingPathComponent(sourceURL.lastPathComponent)
-        if FileManager.default.fileExists(atPath: dest.path) {
-            try? FileManager.default.removeItem(at: dest)
-        }
+        let dest = uniqueArtifactURL(in: artifactsDir, preferredName: sourceURL.lastPathComponent)
         do {
+            let accessed = sourceURL.startAccessingSecurityScopedResource()
+            defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
             try FileManager.default.copyItem(at: sourceURL, to: dest)
             return dest.path
         } catch {
@@ -585,24 +594,128 @@ public final class PiTaskAppState {
         }
     }
 
-    public func sendSteer(taskId: String, message: String) {
+    public func savePastedImageToTaskArtifacts(taskId: String, image: NSImage) -> String? {
+        guard let task = try? env.tasks.requireTask(taskId) else { return nil }
+        guard let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let pngData = bitmap.representation(using: .png, properties: [:])
+        else { return nil }
+        let artifactsDir = env.paths.resolveRelativeDataPath(task.path).appendingPathComponent("artifacts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: artifactsDir, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let name = "image-\(formatter.string(from: Date())).png"
+        let dest = uniqueArtifactURL(in: artifactsDir, preferredName: name)
+        do {
+            try pngData.write(to: dest, options: .atomic)
+            return dest.path
+        } catch {
+            errorBanner = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func uniqueArtifactURL(in dir: URL, preferredName: String) -> URL {
+        let base = (preferredName as NSString).deletingPathExtension
+        let ext = (preferredName as NSString).pathExtension
+        var candidate = dir.appendingPathComponent(preferredName)
+        var counter = 1
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let nextName = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
+            candidate = dir.appendingPathComponent(nextName)
+            counter += 1
+        }
+        return candidate
+    }
+
+    public static func isImageFile(path: String) -> Bool {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "tiff", "tif", "bmp"].contains(ext)
+    }
+
+    public static func buildImageContent(fromFileAt path: String, maxDimension: Int = 2048) -> PiImageContent? {
+        guard isImageFile(path: path) else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return nil }
+
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        let ext = url.pathExtension.lowercased()
+        let encoded: (Data, String)? = {
+            if ext == "jpg" || ext == "jpeg" {
+                if let jpg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.86]) {
+                    return (jpg, "image/jpeg")
+                }
+            }
+            if let png = bitmap.representation(using: .png, properties: [:]) {
+                if png.count > 2_500_000,
+                   let jpg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+                {
+                    return (jpg, "image/jpeg")
+                }
+                return (png, "image/png")
+            }
+            return nil
+        }()
+        guard let (bytes, mime) = encoded else { return nil }
+        return PiImageContent(
+            data: bytes.base64EncodedString(),
+            mimeType: mime,
+            filePath: path,
+            fileName: url.lastPathComponent
+        )
+    }
+
+    public func sendSteer(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !images.isEmpty else { return }
+        let segIdx = activeBrief?.activeSegmentIndex ?? 1
+        timelineByTask[taskId, default: []].append(
+            .message(
+                id: "user-\(UUID().uuidString)",
+                segmentIndex: segIdx,
+                role: "user",
+                text: trimmed,
+                thinking: "",
+                images: images,
+                timestamp: ISO8601Clock.nowString()
+            )
+        )
         Task {
             do {
-                _ = try await runtime.steer(taskId: taskId, message: trimmed)
+                _ = try await runtime.steer(taskId: taskId, message: trimmed, images: images)
             } catch {
                 self.errorBanner = error.localizedDescription
             }
         }
     }
 
-    public func sendFollowUp(taskId: String, message: String) {
+    public func sendFollowUp(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !images.isEmpty else { return }
+        let segIdx = activeBrief?.activeSegmentIndex ?? 1
+        timelineByTask[taskId, default: []].append(
+            .message(
+                id: "user-\(UUID().uuidString)",
+                segmentIndex: segIdx,
+                role: "user",
+                text: trimmed,
+                thinking: "",
+                images: images,
+                timestamp: ISO8601Clock.nowString()
+            )
+        )
         Task {
             do {
-                _ = try await runtime.followUp(taskId: taskId, message: trimmed)
+                _ = try await runtime.followUp(taskId: taskId, message: trimmed, images: images)
             } catch {
                 self.errorBanner = error.localizedDescription
             }
@@ -955,7 +1068,7 @@ public final class PiTaskAppState {
                 // Deduplicate echoed `role == "user"` message that was already optimistically appended in `sendPrompt`
                 let isDuplicateUserEcho: Bool = {
                     guard role == "user",
-                          case let .message(_, _, lastRole, lastText, _, _) = existing.last,
+                          case let .message(_, _, lastRole, lastText, _, _, _) = existing.last,
                           lastRole == "user"
                     else { return false }
                     return lastText.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -963,7 +1076,7 @@ public final class PiTaskAppState {
                 if !isDuplicateUserEcho {
                     let segIdx = activeBrief?.activeSegmentIndex ?? 1
                     timelineByTask[taskId, default: []].append(
-                        .message(id: "msg-\(UUID().uuidString)", segmentIndex: segIdx, role: role, text: text, thinking: thinking, timestamp: ISO8601Clock.nowString())
+                        .message(id: "msg-\(UUID().uuidString)", segmentIndex: segIdx, role: role, text: text, thinking: thinking, images: [], timestamp: ISO8601Clock.nowString())
                     )
                 }
             }

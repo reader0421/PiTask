@@ -138,21 +138,21 @@ public actor PiRuntimeManager {
     }
 
     @discardableResult
-    public func prompt(taskId: String, message: String) async throws -> PiRPCResponse {
+    public func prompt(taskId: String, message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         let session = try session(for: taskId)
-        return try await session.prompt(message)
+        return try await session.prompt(message, images: images)
     }
 
     @discardableResult
-    public func steer(taskId: String, message: String) async throws -> PiRPCResponse {
+    public func steer(taskId: String, message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         let session = try session(for: taskId)
-        return try await session.steer(message)
+        return try await session.steer(message, images: images)
     }
 
     @discardableResult
-    public func followUp(taskId: String, message: String) async throws -> PiRPCResponse {
+    public func followUp(taskId: String, message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         let session = try session(for: taskId)
-        return try await session.followUp(message)
+        return try await session.followUp(message, images: images)
     }
 
     @discardableResult

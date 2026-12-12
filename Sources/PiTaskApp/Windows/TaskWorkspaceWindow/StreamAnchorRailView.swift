@@ -117,19 +117,26 @@ struct StreamAnchorItem: Identifiable, Equatable {
                     return nil
                 }
 
-            case let .message(id, _, role, text, _, _):
+            case let .message(id, _, role, text, _, images, _):
                 guard role == "user" else { return nil }
                 let firstLine = text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .components(separatedBy: .newlines)
                     .first ?? ""
-                guard !firstLine.isEmpty else { return nil }
+                let displaySubtitle: String
+                if !firstLine.isEmpty {
+                    displaySubtitle = String(firstLine.prefix(140))
+                } else if !images.isEmpty {
+                    displaySubtitle = L10n.t("[\(images.count) 张图片]", "[\(images.count) image(s)]")
+                } else {
+                    return nil
+                }
                 return StreamAnchorItem(
                     id: id,
                     kind: .userMessage,
                     iconName: StreamAnchorKind.userMessage.icon,
                     title: L10n.t("我", "You"),
-                    subtitle: String(firstLine.prefix(140)),
+                    subtitle: displaySubtitle,
                     tint: StreamAnchorKind.userMessage.color
                 )
             }
