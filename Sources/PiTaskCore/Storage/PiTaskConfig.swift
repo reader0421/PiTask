@@ -62,6 +62,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var autoWakeRestrictedMode: Bool
     public var unattendedIdleMinutes: Int
     public var blockSecretDirectoryAccess: Bool
+    public var systemNotificationsEnabled: Bool
     public var defaultOpenerId: String
     public var openers: [OpenerDefinition]
 
@@ -79,6 +80,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case autoWakeRestrictedMode = "auto_wake_restricted_mode"
         case unattendedIdleMinutes = "unattended_idle_minutes"
         case blockSecretDirectoryAccess = "block_secret_directory_access"
+        case systemNotificationsEnabled = "system_notifications_enabled"
         case defaultOpenerId = "default_opener_id"
         case openers
     }
@@ -97,6 +99,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         autoWakeRestrictedMode: Bool = true,
         unattendedIdleMinutes: Int = 10,
         blockSecretDirectoryAccess: Bool = true,
+        systemNotificationsEnabled: Bool = true,
         defaultOpenerId: String = "zed",
         openers: [OpenerDefinition] = PiTaskConfig.defaultOpeners
     ) {
@@ -113,6 +116,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.autoWakeRestrictedMode = autoWakeRestrictedMode
         self.unattendedIdleMinutes = unattendedIdleMinutes
         self.blockSecretDirectoryAccess = blockSecretDirectoryAccess
+        self.systemNotificationsEnabled = systemNotificationsEnabled
         self.defaultOpenerId = defaultOpenerId
         self.openers = openers
     }
@@ -132,6 +136,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         autoWakeRestrictedMode = (try? c.decode(Bool.self, forKey: .autoWakeRestrictedMode)) ?? true
         unattendedIdleMinutes = (try? c.decode(Int.self, forKey: .unattendedIdleMinutes)) ?? 10
         blockSecretDirectoryAccess = (try? c.decode(Bool.self, forKey: .blockSecretDirectoryAccess)) ?? true
+        systemNotificationsEnabled = (try? c.decode(Bool.self, forKey: .systemNotificationsEnabled)) ?? true
         defaultOpenerId = (try? c.decode(String.self, forKey: .defaultOpenerId)) ?? "zed"
         openers = (try? c.decode([OpenerDefinition].self, forKey: .openers)) ?? Self.defaultOpeners
     }

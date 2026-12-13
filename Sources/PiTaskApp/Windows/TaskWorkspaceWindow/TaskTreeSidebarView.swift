@@ -241,11 +241,34 @@ struct TaskTreeSidebarView: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
             Spacer()
-            if let refreshed = appState.lastRefreshedAt {
-                Text(ISO8601Clock.formatLocalShort(refreshed))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+            Button {
+                appState.isAwayModeEnabled.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: appState.isAwayModeEnabled ? "bell.badge.fill" : "bell.slash")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(L10n.t("远程通知", "Notify"))
+                        .font(.system(size: 10.5, weight: appState.isAwayModeEnabled ? .semibold : .medium))
+                }
+                .foregroundStyle(appState.isAwayModeEnabled ? PiTaskTheme.accent : .secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    (appState.isAwayModeEnabled ? PiTaskTheme.accent.opacity(0.15) : PiTaskTheme.inputBackground),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().stroke(
+                        appState.isAwayModeEnabled ? PiTaskTheme.accent.opacity(0.45) : PiTaskTheme.subtleBorder,
+                        lineWidth: 1
+                    )
+                )
             }
+            .buttonStyle(.plain)
+            .help(L10n.t(
+                "远程通知快捷开关：开启后立即触发已启用的外部通知通道（如飞书/自定义 Hook）并进入离席策略；关闭则仅在锁屏或长时间空闲时触发。",
+                "Remote notification toggle: immediately activates enabled external notification hooks (e.g. Lark/Slack/custom) and away safeguards."
+            ))
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)

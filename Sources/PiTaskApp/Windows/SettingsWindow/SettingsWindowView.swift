@@ -51,6 +51,14 @@ struct SettingsWindowView: View {
     @State private var autoWakeMaxTurnsText: String = "30"
     @State private var autoWakeRestrictedMode: Bool = true
     @State private var blockSecretDirectoryAccess: Bool = true
+    @State private var systemNotificationsEnabled: Bool = true
+
+    @State private var hookRules: [HookRule] = []
+    @State private var showAddHookForm = false
+    @State private var newHookId: String = ""
+    @State private var newHookCommand: String = ""
+    @State private var newHookArgsText: String = ""
+    @State private var newHookEvents: Set<String> = ["pi.agent_ended", "pi.waiting_input"]
 
     @State private var piProbeStatus: String?
     @State private var piProbeOK: Bool = false
@@ -232,6 +240,27 @@ struct SettingsWindowView: View {
                 .onChange(of: language) { _, newValue in
                     L10n.preferredLanguage = newValue
                     flashFeedback(L10n.t("语言已保存（重启生效）", "Language saved"))
+                }
+            }
+        }
+        .pitaskCard(padding: 14)
+
+        VStack(alignment: .leading, spacing: 10) {
+            PiTaskSectionLabel(L10n.t("本地提醒与系统通知", "Local Alerts & Notifications"))
+            Toggle(
+                L10n.t(
+                    "后台任务回复、等待确认、等待填凭据或异常退出时发送 macOS 系统通知",
+                    "Send macOS notifications when background tasks finish, wait for confirmation/secrets, or exit with error"
+                ),
+                isOn: $systemNotificationsEnabled
+            )
+            .font(.system(size: 12.5))
+            .onChange(of: systemNotificationsEnabled) { _, newVal in
+                var cfg = appState.config
+                cfg.systemNotificationsEnabled = newVal
+                if (try? cfg.save(to: appState.env.paths)) != nil {
+                    appState.config = cfg
+                    flashFeedback(newVal ? L10n.t("已开启系统通知", "Notifications enabled") : L10n.t("已关闭系统通知", "Notifications disabled"))
                 }
             }
         }
@@ -509,8 +538,162 @@ struct SettingsWindowView: View {
         }
         .pitaskCard(padding: 14)
 
-        VStack(alignment: .leading, spacing: 10) {
-            PiTaskSectionLabel(L10n.t("事件钩子（hooks.json）", "Event Hooks (hooks.json)"))
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                PiTaskSectionLabel(L10n.t("事件钩子与外部通知通道（hooks.json）", "Event Hooks & External Channels (hooks.json)"))
+                Spacer()
+                Button {
+                    reloadHookRules()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("重新加载 hooks.json", "Reload hooks.json"))
+
+                Button {
+                    showAddHookForm.toggle()
+                } label: {
+                    Label(L10n.t("新增 Hook", "Add Hook"), systemImage: "plus")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+            }
+
+            Text(L10n.t(
+                "所有外部通知通道（如飞书、Slack、Telegram 或自定义脚本）默认关闭，可在此随时开关或编辑。状态实时写回 hooks.json。",
+                "External channels (e.g. Lark, Slack, Telegram, custom scripts) are opt-in and toggled here. Changes save immediately to hooks.json."
+            ))
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+
+            if hookRules.isEmpty {
+                Text(L10n.t("尚未配置任何 Hook 规则。点击右上角「新增 Hook」或编辑 hooks.json 添加。", "No hook rules configured yet."))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .padding(.vertical, 8)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(hookRules) { rule in
+                        HStack(alignment: .top, spacing: 10) {
+                            Toggle("", isOn: Binding(
+                                get: { rule.enabled },
+                                set: { enabled in
+                                    toggleHookRule(id: rule.id, enabled: enabled)
+                                }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(rule.id)
+                                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                    PiTaskStatusBadge(
+                                        rule.enabled ? L10n.t("已启用", "Enabled") : L10n.t("已停用", "Disabled"),
+                                        tone: rule.enabled ? .ok : .neutral
+                                    )
+                                }
+                                Text(([rule.command] + rule.args).joined(separator: " "))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .textSelection(.enabled)
+                                HStack(spacing: 5) {
+                                    ForEach(rule.events, id: \.self) { ev in
+                                        Text(ev)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(PiTaskTheme.surfaceElevated, in: Capsule())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+
+                            Spacer()
+
+                            Button {
+                                deleteHookRule(id: rule.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(PiTaskTheme.errorColor.opacity(0.85))
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.t("删除此 Hook 规则", "Delete hook rule"))
+                        }
+                        .padding(10)
+                        .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                    }
+                }
+            }
+
+            if showAddHookForm {
+                VStack(alignment: .leading, spacing: 10) {
+                    PiTaskSectionLabel(L10n.t("新建 Hook 规则（默认停用，创建后可手动开启）", "New Hook Rule (disabled by default)"))
+                    HStack(spacing: 10) {
+                        PiTaskFormField(L10n.t("规则 ID", "Rule ID")) {
+                            PiTaskTextField("my-notify-hook", text: $newHookId, monospaced: true)
+                        }
+                        PiTaskFormField(L10n.t("可执行命令路径", "Command Path")) {
+                            PiTaskTextField("/usr/bin/env", text: $newHookCommand, monospaced: true)
+                        }
+                    }
+                    PiTaskFormField(L10n.t("参数（空格分隔，可选）", "Arguments (space-separated, optional)")) {
+                        PiTaskTextField("node /path/to/script.mjs", text: $newHookArgsText, monospaced: true)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.t("监听事件", "Events"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        let allEvents = ["pi.agent_ended", "pi.waiting_input", "secret.requested", "pi.process_exited", "inbox.received", "pi.turn_ended"]
+                        HStack(spacing: 6) {
+                            ForEach(allEvents, id: \.self) { ev in
+                                let selected = newHookEvents.contains(ev)
+                                Button {
+                                    if selected {
+                                        newHookEvents.remove(ev)
+                                    } else {
+                                        newHookEvents.insert(ev)
+                                    }
+                                } label: {
+                                    Text(ev)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 4)
+                                        .background(selected ? PiTaskTheme.accent.opacity(0.16) : PiTaskTheme.surfaceElevated, in: Capsule())
+                                        .foregroundStyle(selected ? PiTaskTheme.accent : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button(L10n.t("取消", "Cancel")) {
+                            showAddHookForm = false
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+
+                        Button(L10n.t("添加规则", "Add Rule")) {
+                            addHookRule()
+                        }
+                        .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.accent))
+                        .disabled(
+                            newHookId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                            newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                            newHookEvents.isEmpty
+                        )
+                    }
+                }
+                .padding(12)
+                .background(PiTaskTheme.surfaceElevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+            }
+
             pathRow(
                 label: L10n.t("配置文件路径", "Hooks Config Path"),
                 path: appState.env.paths.hooksFile.path
@@ -520,6 +703,14 @@ struct SettingsWindowView: View {
                     openOrCreateHooksFile()
                 } label: {
                     Label(L10n.t("编辑 hooks.json", "Edit hooks.json"), systemImage: "square.and.pencil")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+
+                Button {
+                    try? FileManager.default.createDirectory(at: appState.env.paths.hookLogsDir, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(appState.env.paths.hookLogsDir)
+                } label: {
+                    Label(L10n.t("打开执行日志目录", "Open Hook Logs"), systemImage: "folder")
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
             }
@@ -678,7 +869,71 @@ struct SettingsWindowView: View {
         autoWakeMaxTurnsText = "\(cfg.autoWakeMaxTurns)"
         autoWakeRestrictedMode = cfg.autoWakeRestrictedMode
         blockSecretDirectoryAccess = cfg.blockSecretDirectoryAccess
+        systemNotificationsEnabled = cfg.systemNotificationsEnabled
         language = L10n.preferredLanguage
+        reloadHookRules()
+    }
+
+    private func reloadHookRules() {
+        let url = appState.env.paths.hooksFile
+        guard FileManager.default.fileExists(atPath: url.path),
+              let cfg = try? CanonicalJSON.decode(HooksConfigFile.self, from: url)
+        else {
+            hookRules = []
+            return
+        }
+        hookRules = cfg.hooks
+    }
+
+    private func saveHookRules(_ rules: [HookRule], message: String) {
+        do {
+            try FileManager.default.createDirectory(at: appState.env.paths.hooksDir, withIntermediateDirectories: true)
+            try CanonicalJSON.atomicWrite(HooksConfigFile(hooks: rules), to: appState.env.paths.hooksFile)
+            hookRules = rules
+            flashFeedback(message)
+        } catch {
+            appState.errorBanner = error.localizedDescription
+        }
+    }
+
+    private func toggleHookRule(id: String, enabled: Bool) {
+        var updated = hookRules
+        guard let idx = updated.firstIndex(where: { $0.id == id }) else { return }
+        updated[idx].enabled = enabled
+        saveHookRules(
+            updated,
+            message: enabled
+                ? L10n.t("已启用 Hook「\(id)」", "Enabled hook \"\(id)\"")
+                : L10n.t("已停用 Hook「\(id)」", "Disabled hook \"\(id)\"")
+        )
+    }
+
+    private func deleteHookRule(id: String) {
+        let updated = hookRules.filter { $0.id != id }
+        saveHookRules(updated, message: L10n.t("已删除 Hook「\(id)」", "Deleted hook \"\(id)\""))
+    }
+
+    private func addHookRule() {
+        let id = newHookId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cmd = newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !cmd.isEmpty, !newHookEvents.isEmpty else { return }
+        let args = newHookArgsText
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        var updated = hookRules.filter { $0.id != id }
+        updated.append(HookRule(
+            id: id,
+            events: newHookEvents.sorted(),
+            command: cmd,
+            args: args,
+            timeoutSeconds: 15,
+            enabled: false
+        ))
+        saveHookRules(updated, message: L10n.t("已添加 Hook「\(id)」（默认停用）", "Added hook \"\(id)\" (disabled by default)"))
+        newHookId = ""
+        newHookCommand = ""
+        newHookArgsText = ""
+        showAddHookForm = false
     }
 
     private func savePiEngineConfig() {

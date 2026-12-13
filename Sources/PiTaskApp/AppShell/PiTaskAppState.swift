@@ -78,6 +78,13 @@ public final class PiTaskAppState {
     public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
     public var taskAttentionByTask: [String: TaskAttentionState] = [:]
+    public var isAwayModeEnabled: Bool = false {
+        didSet {
+            if isAwayModeEnabled != oldValue {
+                writePresenceSnapshot()
+            }
+        }
+    }
     public var promptInspectArmedByTask: [String: Bool] = [:]
     public var promptInspectHasSnapshotByTask: [String: Bool] = [:]
     public var streamingTextByTask: [String: String] = [:]
@@ -1433,7 +1440,7 @@ public final class PiTaskAppState {
     }
 
     private func postSystemNotification(identifier: String, title: String, body: String, taskId: String) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+        guard config.systemNotificationsEnabled, Bundle.main.bundleIdentifier != nil else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -1488,9 +1495,10 @@ public final class PiTaskAppState {
     private func writePresenceSnapshot() {
         let idleSeconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
         let thresholdSeconds = Double(max(1, config.unattendedIdleMinutes)) * 60.0
-        let unattended = isScreenLocked || (idleSeconds.isFinite && idleSeconds >= thresholdSeconds)
+        let unattended = isAwayModeEnabled || isScreenLocked || (idleSeconds.isFinite && idleSeconds >= thresholdSeconds)
         isCurrentlyUnattended = unattended
         let payload: [String: JSONValue] = [
+            "away_mode": .bool(isAwayModeEnabled),
             "screen_locked": .bool(isScreenLocked),
             "idle_seconds": .number(idleSeconds.isFinite ? idleSeconds : 0),
             "unattended": .bool(unattended),
