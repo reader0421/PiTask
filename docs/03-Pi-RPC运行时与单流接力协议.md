@@ -95,7 +95,7 @@
 
 ## 5. `One Task, One Stream` 与 `Flush-then-Relay`（先落盘、再原地接力）状态机
 
-这是 PiTask 解决长任务上下文腐化、同时保持“单任务永远只有一条连续对话流”的核心机制。
+这是 PiTask 缓解长任务上下文腐化、同时保持“单任务统一呈现一条连续对话流”的核心机制。
 
 ### 5.1 统一时间线拼接（Segmented Timeline）
 - 每个 Task 对应 `streams/<task-id>/segment-0001.jsonl` ... `segment-000N.jsonl` 以及 `task_stream_segments` 表记录。
@@ -160,13 +160,13 @@
    - `pitask_inbox_send` / `pitask_inbox_ack`: 向父任务（或指定关联任务）发送结构化汇报/阻塞求助，或确认已处理的收件箱消息；
    - `pitask_subtask_spawn`: 创建子任务并按全局策略申请/自动启动子任务流；
    - `pitask_list`: 创建强类型清单、新增/修改清单行记录、按分组统计清单数据；
-   - `pitask_secret_request` / `pitask_secret_exec`: **深度集成的零泄露临时环境变量申请与受控执行工具**（详见下节）。
+   - `pitask_secret_request` / `pitask_secret_exec`: **深度集成的临时环境变量申请与受控执行工具（降低误泄露）**（详见下节）。
 
 ---
 
 ## 8. 临时环境变量小工具与 `Pi RPC` 的四大深度集成机制
 
-相比传统 CLI 工具只能“创建配置槽 -> 中断对话 -> 等人填完再手动回聊天框喊一句继续”，PiTask 利用对 `Pi RPC` 和原生 UI 的双端掌控，实现**零泄露、不断流、全自动脱敏**的闭环：
+相比传统 CLI 工具只能“创建配置槽 -> 中断对话 -> 等人填完再手动回聊天框喊一句继续”，PiTask 利用对 `Pi RPC` 和原生 UI 的双端掌控，实现**降低误泄露、不断流、自动输出脱敏**的闭环：
 
 ### 8.1 原轮挂起与内联原生表单（In-Turn Suspend & Inline Secure Card）
 1. 当 `pi` 执行任务需要临时 Token、数据库测试串、Cookie 或临时配置文件时，直接调用 `pitask_secret_request(id, title, scope, fields[], ttl, purge_on_task_done, wait_for_fill: true)`。
@@ -179,7 +179,8 @@
 ### 8.2 `pitask_secret_exec` 受控注入与「输出流反向自动脱敏」
 当 `pi` 调用 `pitask_secret_exec(slot_id, command, args, cwd, env_file_var?, file_var?)`（底层对应 `pitask secret exec`）时：
 1. 原生进程直接从 `0600` 槽中读取键值注入目标子进程 `environment`（或生成单次命令生命周期的 `0600` 临时文件并在进程退出 `defer` 块中立即擦除）；
-2. **输出流反向脱敏护栏（Output Auto-Redaction）**：在将子进程的 `stdout` / `stderr` 返回给 `pi` 工具结果之前，`SecretDomain` 在本机内存中自动扫描所有 `sensitive == true` 字段的非空明文值（及其常见 URL-encoded / Base64 变体），一旦子进程报错堆栈或调试日志意外打印了密钥，**原地替换为 `[REDACTED:<KEY>]` 后再回传给 `pi`**，从根源上杜绝“脚本报错把密钥打进大模型上下文”的事故！
+2. **输出流反向脱敏护栏（Output Auto-Redaction）**：在将子进程的 `stdout` / `stderr` 返回给 `pi` 工具结果之前，`SecretDomain` 在本机内存中自动扫描所有 `sensitive == true` 字段的非空明文值（及其常见 URL-encoded / Base64 变体），一旦子进程报错堆栈或调试日志意外打印了密钥，**原地替换为 `[REDACTED:<KEY>]` 后再回传给 `pi`**，大幅降低“脚本报错把密钥打进大模型上下文”的误泄露风险。
+   - **威胁模型边界**：本机制防护的是**正常使用路径下的误泄露**（避免人工在聊天框粘贴明文或脚本报错打印密钥），而非对抗性进程隔离；由于 `pi` 拥有本机 `bash` 权限，仍无法阻止模型主动读取本机文件。
 
 ### 8.3 任务与项目级生命周期联动（Task / Project Scoped Lifecycle）
 - **`task` 作用域 + 完结即焚（`purge_on_task_done = true`）**：当任务状态切为 `done` 或 `archived` 时，`TaskDomain` 自动触发关联 `task` 级临时槽的物理删除，无需苦等 24h TTL。

@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -48,38 +50,89 @@ function textResult(data: unknown) {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
 }
 
-function formatBriefPrompt(brief: any): string {
+const PITASK_RULES_TEXT = [
+  "## PiTask Operating Rules",
+  "1. Keep scratch files, investigation scripts, and temporary outputs inside the current Task Dir (cwd); NEVER pollute bound business repositories with task drafts.",
+  "2. Persist key progress using pitask_milestone, pitask_checkpoint, pitask_todo, and pitask_list.",
+  "3. For parallel or deep side-investigations, spawn a real subtask via pitask_subtask_spawn.",
+  "4. For recurring or one-shot background checks, create and manage 0-Token shell scheduled jobs via pitask_job_create, pitask_job_list, and pitask_job_manage.",
+  "5. For long-running scripts/migrations whose progress the user should watch live, allocate a managed stdout port via pitask_log(action='create') and redirect script output (`> \"<file_path>\" 2>&1`) to it.",
+  "6. Before modifying code or running commands inside a bound repository that lists an AGENTS.md file, read that repository's AGENTS.md once per segment.",
+  "7. When starting a fresh segment or needing older details, use the Index in pitask_progress to query pitask_brief / pitask_list / pitask_todo on demand.",
+].join("\n");
+
+function formatIdentitySection(brief: any): string {
   const repos = (brief.project?.repositories || [])
-    .map((r: any) => `- ${r.slug} (${r.name}): ${r.path}`)
+    .map((r: any) => {
+      const agentsPath = r.path ? join(r.path, "AGENTS.md") : "";
+      const agentsHint = agentsPath && existsSync(agentsPath) ? ` · conventions: ${agentsPath}` : "";
+      return `- ${r.slug} (${r.name}): ${r.path}${agentsHint}`;
+    })
     .join("\n") || "- No bound repositories";
-  const milestones = (brief.milestones || [])
-    .map((m: any) => `- ${m.id} [${m.status}${m.ready ? ", ready" : ""}]: ${m.title}`)
-    .join("\n") || "- (none)";
-  const unread = (brief.unread_inbox || [])
-    .map((m: any) => `- #${m.id} [${m.level}/${m.kind}] ${m.summary}`)
-    .join("\n") || "- (none)";
-  const secrets = (brief.available_secrets || [])
-    .map((s: any) => `- ${s.id} [${s.status}] keys=[${(s.field_keys || []).join(",")}]`)
-    .join("\n") || "- (none)";
-  const handoff = brief.last_handoff_note ? `\n## Previous Segment Handoff\n${brief.last_handoff_note}\n` : "";
 
   return [
-    `\n# PiTask Structured Context (${brief.task.id}: ${brief.task.title})`,
+    `# PiTask Structured Context (${brief.task.id}: ${brief.task.title})`,
     `- Task Dir (cwd): ${brief.task_dir}`,
     `- Status: ${brief.task.status} | Parent: ${brief.parent?.id || "none"}`,
     `- Project: ${brief.project ? `${brief.project.name} (${brief.project.slug})` : "none"}`,
     `## Bound Repositories\n${repos}`,
-    `## Milestones\n${milestones}`,
-    `## Unread Inbox\n${unread}`,
-    `## Available Ephemeral Secret Slots (use pitask_secret_exec; never ask user to paste secrets in chat)\n${secrets}`,
-    handoff,
-    "## PiTask Operating Rules",
-    "1. Keep scratch files, investigation scripts, and temporary outputs inside the current Task Dir (cwd); NEVER pollute bound business repositories with task drafts.",
-    "2. Persist key progress using pitask_milestone, pitask_checkpoint, pitask_todo, and pitask_list.",
-    "3. For parallel or deep side-investigations, spawn a real subtask via pitask_subtask_spawn.",
-    "4. For recurring or one-shot background checks, create and manage 0-Token shell scheduled jobs via pitask_job_create, pitask_job_list, and pitask_job_manage.",
-    "5. For long-running scripts/migrations whose progress the user should watch live, allocate a managed stdout port via pitask_log(action='create') and redirect script output (`> \"<file_path>\" 2>&1`) to it.",
   ].join("\n");
+}
+
+function formatProgressSection(brief: any): string {
+  const milestones = (brief.milestones || [])
+    .map((m: any) => `- ${m.id} [${m.status}${m.ready ? ", ready" : ""}]: ${m.title}`)
+    .join("\n") || "- (none)";
+
+  const indexLines: string[] = [];
+  const checkpoints = Array.isArray(brief.recent_checkpoints) ? brief.recent_checkpoints : [];
+  if (checkpoints.length > 0) {
+    const latest = checkpoints[0];
+    const cleanSummary = String(latest.summary || "").replace(/\s+/g, " ").trim();
+    const truncated = cleanSummary.length > 160 ? `${cleanSummary.slice(0, 160)}…` : cleanSummary;
+    indexLines.push(`- Checkpoints: latest #${latest.id} [${latest.level || "ok"}]: ${truncated}`);
+  }
+  const activeLists = Array.isArray(brief.active_lists) ? brief.active_lists : [];
+  if (activeLists.length > 0) {
+    const listSummary = activeLists
+      .map((l: any) => `${l.key} (${l.active_record_count ?? 0} rows)`)
+      .join(" · ");
+    indexLines.push(`- Lists: ${listSummary}`);
+  }
+  const openTodos = Array.isArray(brief.open_todos) ? brief.open_todos : [];
+  if (openTodos.length > 0) {
+    indexLines.push(`- Open todos: ${openTodos.length}`);
+  }
+
+  const indexBlock = indexLines.length > 0
+    ? `\n## Index (query on demand)\n${indexLines.join("\n")}`
+    : "";
+
+  return `## Milestones\n${milestones}${indexBlock}`;
+}
+
+function formatInboxSection(brief: any): string | null {
+  const unread = Array.isArray(brief.unread_inbox) ? brief.unread_inbox : [];
+  if (unread.length === 0) return null;
+  const lines = unread
+    .map((m: any) => `- #${m.id} [${m.level}/${m.kind}] ${m.summary}`)
+    .join("\n");
+  return `## Unread Inbox\n${lines}`;
+}
+
+function formatSecretsSection(brief: any): string | null {
+  const secrets = Array.isArray(brief.available_secrets) ? brief.available_secrets : [];
+  if (secrets.length === 0) return null;
+  const lines = secrets
+    .map((s: any) => `- ${s.id} [${s.status}] keys=[${(s.field_keys || []).join(",")}]`)
+    .join("\n");
+  return `## Available Ephemeral Secret Slots (use pitask_secret_exec; never ask user to paste secrets in chat)\n${lines}`;
+}
+
+function formatHandoffSection(brief: any): string | null {
+  const note = typeof brief.last_handoff_note === "string" ? brief.last_handoff_note.trim() : "";
+  if (!note) return null;
+  return `## Previous Segment Handoff\n${note}`;
 }
 
 export default function piTaskBridge(pi: any) {
@@ -88,7 +141,29 @@ export default function piTaskBridge(pi: any) {
   pi.on("before_agent_start", async (event: any) => {
     try {
       const brief = await runPiTask(["task", "brief", PITASK_TASK_ID]);
-      return { systemPrompt: (event.systemPrompt || "") + formatBriefPrompt(brief) };
+      const identity = formatIdentitySection(brief);
+      const handoff = formatHandoffSection(brief);
+      const progress = formatProgressSection(brief);
+      const inbox = formatInboxSection(brief);
+      const secrets = formatSecretsSection(brief);
+
+      // Prefer named prompt sections so Pi diffs changed sections and preserves prompt cache prefix
+      if (event?.systemPromptOptions?.sections && typeof event.systemPromptOptions.sections === "object") {
+        const sections = event.systemPromptOptions.sections;
+        sections["pitask_rules"] = PITASK_RULES_TEXT;
+        sections["pitask_identity"] = identity;
+        sections["pitask_handoff"] = handoff;
+        sections["pitask_progress"] = progress;
+        sections["pitask_inbox"] = inbox;
+        sections["pitask_secrets"] = secrets;
+        return {};
+      }
+
+      // Fallback for older Pi runtimes without systemPromptOptions.sections
+      const fallbackText = [identity, progress, inbox, secrets, handoff, PITASK_RULES_TEXT]
+        .filter(Boolean)
+        .join("\n\n");
+      return { systemPrompt: (event.systemPrompt || "") + "\n" + fallbackText };
     } catch {
       return {};
     }
@@ -388,7 +463,7 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_secret_request",
     label: "PiTask Secret Request",
-    description: "Request a zero-leak ephemeral secret slot (.env, JSON, or YAML) for human input (never passes plaintext into LLM context).",
+    description: "Request a leak-reduced ephemeral secret slot (.env, JSON, or YAML) for human input (keeps plaintext out of chat history and session logs under normal usage).",
     parameters: {
       type: "object",
       properties: {

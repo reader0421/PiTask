@@ -23,11 +23,11 @@
 
 ### 红线 1：纯原生 macOS Swift 6 + SwiftUI 应用外壳，按需隔离挂载离线 Monaco
 - 目标平台为 `macOS 15+`，全面采用 Swift 6 Strict Concurrency（`Sendable`、`actor`、`@MainActor`、`@Observable`）与原生多窗口（`WindowGroup` / `Window` / `MenuBarExtra`）。
-- **严禁使用 Electron 或 WebView 套壳主应用**：`TaskWorkspaceWindow`（任务主工作台）、`ProjectManagerWindow`、`EphemeralSecretWindow`、`SchedulerWindow` 必须保持 100% 纯原生 SwiftUI（零 `WKWebView` 实例），确保日常仅开任务窗时极低内存常驻。
+- **严禁使用 Electron 或 WebView 套壳主应用**：`TaskWorkspaceWindow`（任务主工作台）、`ProjectManagerWindow`、`EphemeralSecretWindow`、`SchedulerWindow` 必须保持纯原生 SwiftUI（零 `WKWebView` 实例），确保日常仅开任务窗时轻量常驻。
 - **唯一指定 `WKWebView` 场景 —— 独立综合代码窗口的离线 Monaco 检视器**：`CodeWorkspaceWindow` 中的代码阅读与完整上下文 Diff 展示**采用本地离线打包的 Monaco Editor**（通过 `WebKit` + 自定义离线 `WKURLSchemeHandler` `pitask-monaco://` 加载 `PiTaskDesignSystem/Resources/Monaco` 静态包，零外网请求；关掉代码窗口即自动销毁 `WKWebView` WebContent 进程）。
 - SQLite 直接链接系统内置 `libsqlite3`（`.linkedLibrary("sqlite3")`），保持零臃肿第三方 Swift Package 依赖。
 
-### 红线 2：App 与 CLI 100% 同源共享 `PiTaskCore`
+### 红线 2：App 与 CLI 同源共享 `PiTaskCore`
 - 所有存储、数据模型、项目注册、任务状态机、Pi RPC 协议管理、Git 只读检视、定时调度、Hooks 与 MCP 逻辑**必须放在 `PiTaskCore`**。
 - `PiTaskApp`（GUI）与 `pitask`（CLI）只能作为 `PiTaskCore` 的薄视图层或命令解析层，**严禁在 UI 层和 CLI 层各写一套读写逻辑**。
 
@@ -41,7 +41,7 @@
 - **运行时与代码库物理隔离**：`pi --mode rpc` 子进程的默认工作目录（`cwd`）**必须设为该 Task 自身的数据工作目录**（`<PiTaskData>/tasks/...`），通过内置 `pitask-bridge.ts` 将关联 Project 的代码库路径注入系统上下文；严禁往用户的业务 Git 仓库内写入 `SPEC.md`、任务草稿或会话记录文件。
 
 ### 红线 5：`One Task, One Stream`（单任务单连续流 + 先落盘再原地接力）
-- **UI 层严禁在一个 Task 内设计“多会话列表”或“多 Session 标签栏”**：每个任务在界面上永远只呈现**唯一一条连续滚动的对话与执行时间线**。
+- **UI 层严禁在一个 Task 内设计“多会话列表”或“多 Session 标签栏”**：每个任务在界面上统一呈现**一条连续滚动的对话与执行时间线**。
 - 底层采用分段 JSONL 存储（`segment-0001.jsonl`, `segment-0002.jsonl`...）。UI 无缝拼接展示所有段（段间仅展示轻量接力分隔条），而 `pi --mode rpc` 进程仅挂载最新活跃段，通过 **Flush-then-Relay（先落盘结构化任务状态，再开启新段注入 `TaskBrief` 硬锚点）** 解决上下文膨胀与压缩漂移。
 
 ### 红线 6：对话流零局部 Diff 噪音，代码检视归属独立多项目代码窗

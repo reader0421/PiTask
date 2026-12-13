@@ -13,19 +13,20 @@
 
 1. **Project-First, Repo-Optional（以项目为主轴，解绑单 Git 仓与 Worktree）**
    - 一个逻辑 `Project` 可挂载 `0..N` 个位于磁盘任意位置的独立代码库（后端、前端、客户端、脚本仓），也可完全不绑定 Git 仓库（架构规划、线上巡检、调研分析）。
-   - **运行时与代码库物理隔离**：`pi` 默认运行在独立的 `Task` 工作目录中，大量临时的、高频试错的过程数据留在 Task 内管理，绝不向干净的代码库倾倒草稿文件或制造多仓 Worktree 合并噩梦；只有经过过滤与验证的最终代码和可沉淀知识，才落入代码库。
+   - **运行时与代码库物理隔离**：`pi` 默认运行在独立的 `Task` 工作目录中，大量临时的、高频试错的过程数据留在 Task 内管理，避免向干净的代码库倾倒草稿文件或制造多仓 Worktree 合并负担；只有经过过滤与验证的最终代码和可沉淀知识，才落入代码库。
 2. **Task-Structured Memory（结构化任务记忆取代易腐对话）**
    - 内置**父子任务树（Task Tree）**、**里程碑依赖图（Milestones DAG）**、**检查点心跳（Checkpoints）**、**异步收件箱（Inbox）**、**跨任务待办（Todos）** 与 **强类型宽表清单（Structured Lists）**。
    - 状态持久化于本地 SQLite（WAL）并自动原子导出为人类可读的确定性 JSON 快照（`snapshots/`）。
 3. **One Task, One Stream（单任务单连续流 + 原地结构化接力）**
-   - 彻底消灭“多任务 × 多会话标签”的二维注意力碎片化：点开任何任务，永远只有**唯一一条连续滚动的对话与执行时间线**。
-   - 底层采用分段式会话存储（Segmented JSONL）与 **Flush-then-Relay（先落盘结构化状态、再原地换血接力）** 机制，用确定性的任务进度替代传统大模型盲目摘要压缩（`/compact`），根治长任务目标漂移与细节丢失。
+   - 减少“多任务 × 多会话标签”带来的二维注意力碎片化：点开任何任务，界面统一呈现**一条连续滚动的对话与执行时间线**。
+   - 底层采用分段式会话存储（Segmented JSONL）与 **Flush-then-Relay（先落盘结构化状态、再原地换血接力）** 机制。**结构化接力与 Pi 内置自动压缩（`/compact`）是并存关系**：分段内部仍由 Pi 自动压缩处理常规上下文增长；跨分段时通过结构化接力把目标、里程碑与关键结论落盘后开启新分段，显著缓解长任务的目标漂移与细节丢失。
 4. **Subtask as Persistent Subagent（子任务即持久化子智能体）**
    - 摒弃黑盒、一次性、用完即毁的临时内存 Subagent；父任务 AI 派生的分支工作直接成为任务树中真实可见、可随时检视、可中途插话纠偏（`steer`）的**子任务（Subtask）**。
    - 配合 **Inbox 可选自动唤醒（Auto-Wake）** 与 **0-Token 确定性定时调度（Scheduler）**，实现父子任务分治闭环与长周期后台巡检。
-5. **Pure Native macOS Multi-Window & Zero-Plugin Open Interop（纯原生多窗口 + 零泄露临时凭据槽 + 标准协议互联）**
-   - 纯 Swift 6 + SwiftUI 原生多窗口外壳（拒绝 Electron 整壳应用），常驻极低内存，专为多显示器并行工作流设计：任务主工作台窗保持 100% 纯原生零 WebView 开销；**独立综合代码窗口**按需挂载**本地离线 Monaco（`WKURLSchemeHandler`）**提供专业级全文语法高亮与完整上下文 Side-by-Side / Inline Diff 检视，关窗即释放进程。
-   - **内置零上下文泄露的「临时环境变量 / 凭据注入槽（`pitask secret`）」**：AI 按字段声明申请配置槽 -> 自动唤起原生 SwiftUI 掩码表单供人工填写（支持一键粘贴 `.env`，`0700`/`0600` 权限落盘，默认 24h TTL 到期自动销毁） -> AI 通过 `pitask secret exec <slot> -- <cmd>` 注入子进程执行，**敏感明文全程不进大模型上下文、不落 `.jsonl` 会话日志、不污染 `~/.config` 或代码仓**。
+5. **Pure Native macOS Multi-Window & Zero-Plugin Open Interop（纯原生多窗口 + 降低泄露的临时凭据槽 + 标准协议互联）**
+   - 纯 Swift 6 + SwiftUI 原生多窗口外壳（非 Electron 整壳应用），常驻内存轻量，专为多显示器并行工作流设计：任务主工作台窗保持纯原生零 WebView 开销；**独立综合代码窗口**按需挂载**本地离线 Monaco（`WKURLSchemeHandler`）**提供专业级全文语法高亮与完整上下文 Side-by-Side / Inline Diff 检视，关窗即释放进程。
+   - **内置降低误泄露的「临时环境变量 / 凭据注入槽（`pitask secret`）」**：AI 按字段声明申请配置槽 -> 自动唤起原生 SwiftUI 掩码表单供人工填写（支持一键粘贴 `.env` / JSON / YAML，`0700`/`0600` 权限落盘，默认 24h TTL 到期自动销毁） -> AI 通过 `pitask secret exec <slot> -- <cmd>` 注入子进程执行并对输出做反向脱敏，**在正常使用路径下避免明文进入对话上下文、`.jsonl` 会话日志或代码仓**。
+     - **威胁模型说明**：该机制旨在防范日常研发中的**误泄露**（如在聊天框粘贴密钥、脚本报错堆栈意外打印密钥），**不构成对抗性安全沙箱**——由于 `pi` 进程具备本机 `bash` 执行权限，它无法阻止模型主动越权读取本机文件。
    - 零配置直接复用本机 `~/.pi` 原生环境（Provider / Auth / Skills / MCP）。
    - 不设封闭 UI 插件沙盒：通过原生 `pitask` CLI（`--json`）、内置 `pitask mcp`、领域与运行时 `Hooks`、`pitask://` URL Scheme 与任何外部自研软件或脚本双向解耦协作。
 
@@ -39,7 +40,7 @@
   - `TaskDomain` — 任务树、里程碑 DAG、Checkpoint、Inbox（`ref` 幂等去重 + 唤醒策略）、Todo、强类型宽表清单
   - `PiRuntime` — `pi --mode rpc` 子进程池、严格字节级 JSONL 帧路由、Segmented Stream 单流接力、子任务派生调度、`extension_ui` 原生交互桥接
   - `GitDomain` — 多项目/多代码库 Git 状态扫描、完整文件上下文 Diff、提交历史、文件树与检索
-  - `SecretDomain` — 零泄露临时环境变量与临时文件注入槽（TTL 自动过期销毁、AI 安全脱敏摘要、`pitask secret exec` 受控注入）
+  - `SecretDomain` — 降低误泄露的临时环境变量与临时文件注入槽（TTL 自动过期销毁、AI 安全脱敏摘要、`pitask secret exec` 受控注入与输出脱敏）
   - `SchedulerDomain` — 0-Token 纯脚本定时执行引擎、运行流水与异常入箱投递
   - `InteropDomain` — 生命周期 `Hooks` 异步分发引擎、`pitask mcp` stdio 协议服务、Unix Domain Socket 通知广播
 - **`PiTaskDesignSystem`**：原生 SwiftUI 共享组件（配色与排版、流式 Markdown、原生结构化状态卡片）+ 仅供独立代码窗口按需加载的本地离线 Monaco 代码/Diff 检视组件（`pitask-monaco://`）
