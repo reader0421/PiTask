@@ -379,6 +379,7 @@ public enum PiRuntimeEvent: Sendable, Equatable {
     case toolStarted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool)
     case toolCompleted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool, isError: Bool, resultText: String, images: [PiImageContent])
     case turnEnded(taskId: String, projectId: String)
+    case agentEnded(taskId: String, projectId: String, finalText: String)
     case uiRequest(taskId: String, request: ExtensionUIRequest)
     case uiRequestResolved(taskId: String, requestId: String)
     case relayCompleted(taskId: String, newSegment: StreamSegmentRecord)

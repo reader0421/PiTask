@@ -659,6 +659,7 @@ public actor PiTaskStreamSession {
             }
             if status != .relaying {
                 await setStatus(.idle)
+                await eventHandler(.agentEnded(taskId: taskId, projectId: projectId, finalText: finalText))
             }
 
         case "turn_start":

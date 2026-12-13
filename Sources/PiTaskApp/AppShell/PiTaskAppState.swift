@@ -1326,23 +1326,30 @@ public final class PiTaskAppState {
 
         case let .turnEnded(taskId, projectId):
             turnEndedCounter += 1
+            hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
+            reloadAll()
+            refreshPromptInspectState(for: taskId)
+            refreshSessionStats(for: taskId)
+
+        case let .agentEnded(taskId, projectId, finalText):
             let taskName = taskTitle(for: taskId)
-            let lastExcerpt = latestAssistantExcerpt(for: taskId, maxChars: 600)
+            let cleanedFinal = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lastExcerpt = cleanedFinal.isEmpty ? latestAssistantExcerpt(for: taskId, maxChars: 600) : String(cleanedFinal.prefix(600))
             let hasPendingBlock = !(pendingUIRequestsByTask[taskId]?.isEmpty ?? true)
                 || taskAttentionByTask[taskId] == .secretRequested
             if !hasPendingBlock && (taskId != selectedTaskId || !NSApp.isActive) {
                 taskAttentionByTask[taskId] = .completed
                 let notifExcerpt = lastExcerpt.isEmpty
-                    ? "本轮执行已结束，点击查看结果"
+                    ? "任务已回复，点击查看详情"
                     : String(lastExcerpt.prefix(120))
                 postSystemNotification(
-                    identifier: "turn-\(taskId)-\(turnEndedCounter)",
-                    title: "PiTask · 「\(taskName)」已完成本轮",
+                    identifier: "agent-\(taskId)-\(Int(Date().timeIntervalSince1970))",
+                    title: "PiTask · \(taskName)",
                     body: notifExcerpt,
                     taskId: taskId
                 )
             }
-            hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId, payload: [
+            hooks.dispatch(event: "pi.agent_ended", projectId: projectId, taskId: taskId, payload: [
                 "task_title": .string(taskName),
                 "last_assistant_excerpt": .string(lastExcerpt),
                 "unattended": .bool(isCurrentlyUnattended),
