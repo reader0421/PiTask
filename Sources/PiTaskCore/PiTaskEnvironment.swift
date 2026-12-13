@@ -49,7 +49,6 @@ public final class PiTaskEnvironment: Sendable {
             config = PiTaskConfig()
             try config.save(to: paths)
         }
-        SandboxProfileBuilder.ensureDefaultRulesFile(paths: paths)
         try snapshots.exportAll(from: db)
         return config
     }
@@ -67,8 +66,6 @@ public struct DoctorReport: Codable, Sendable, Equatable {
     public var piBinaryConfigured: String
     public var piBinaryResolved: String?
     public var piVersion: String?
-    public var sandboxAvailable: Bool
-    public var sandboxChecks: [SandboxCheckResult]
 
     enum CodingKeys: String, CodingKey {
         case ok
@@ -82,8 +79,6 @@ public struct DoctorReport: Codable, Sendable, Equatable {
         case piBinaryConfigured = "pi_binary_configured"
         case piBinaryResolved = "pi_binary_resolved"
         case piVersion = "pi_version"
-        case sandboxAvailable = "sandbox_available"
-        case sandboxChecks = "sandbox_checks"
     }
 }
 
@@ -97,11 +92,9 @@ public enum PiTaskDoctor {
 
         let piResolved = resolveExecutable(config.piBinaryPath)
         let piVersion = piResolved.flatMap { runQuickCommand(executable: $0, args: ["--version"]) }
-        let sandboxChecks = SandboxProfileBuilder.runSelfCheck(paths: env.paths)
-        let sandboxOK = sandboxChecks.allSatisfy(\.passed)
 
         return DoctorReport(
-            ok: fkIssues.isEmpty && journalMode.lowercased() == "wal" && userVersion == PiTaskSchema.currentVersion && sandboxOK,
+            ok: fkIssues.isEmpty && journalMode.lowercased() == "wal" && userVersion == PiTaskSchema.currentVersion,
             dataDir: env.paths.dataDir.path,
             appSupportDir: env.paths.appSupportDir.path,
             sqlitePath: env.paths.sqliteFile.path,
@@ -111,9 +104,7 @@ public enum PiTaskDoctor {
             snapshotsDirExists: snapshotsExist,
             piBinaryConfigured: config.piBinaryPath,
             piBinaryResolved: piResolved,
-            piVersion: piVersion,
-            sandboxAvailable: SandboxProfileBuilder.isAvailable,
-            sandboxChecks: sandboxChecks
+            piVersion: piVersion
         )
     }
 

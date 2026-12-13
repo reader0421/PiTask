@@ -264,28 +264,12 @@ public actor InboxWakeCoordinator {
                 _ = try await runtime.followUp(taskId: taskId, message: wakeMessage)
                 await runtime.emit(.wakeDispatched(taskId: taskId, mode: "follow_up", unreadCount: unread.count))
             } else {
-                // Switch to restricted Seatbelt sandbox if unattended and currently idle/stopped
-                if config.autoWakeRestrictedMode, isUnattendedSnapshot(),
-                   let task = try? env.tasks.getTask(taskId)
-                {
-                    let restrictedMode = config.resolveSandboxMode(projectId: task.projectId, restricted: true)
-                    let session = try await runtime.session(for: taskId)
-                    try? await session.switchSandboxMode(to: restrictedMode)
-                }
                 _ = try await runtime.prompt(taskId: taskId, message: wakeMessage)
                 await runtime.emit(.wakeDispatched(taskId: taskId, mode: "prompt", unreadCount: unread.count))
             }
         } catch {
             // Best-effort wake; errors are already surfaced via PiRuntime events
         }
-    }
-
-    private func isUnattendedSnapshot() -> Bool {
-        let url = env.paths.appSupportDir.appendingPathComponent("presence.json", isDirectory: false)
-        guard let data = try? Data(contentsOf: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return false }
-        return (obj["unattended"] as? Bool == true) || (obj["screen_locked"] as? Bool == true)
     }
 
     private func formatWakeMessage(unread: [InboxMessage]) -> String {

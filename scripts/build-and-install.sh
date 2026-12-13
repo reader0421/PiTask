@@ -11,13 +11,9 @@ fi
 
 echo "==> Building PiTask (release)..."
 cd "$ROOT_DIR"
-SWIFT_SANDBOX_FLAG=""
-if [[ "${PITASK_SANDBOX_MODE:-}" == "interactive" || "${PITASK_SANDBOX_MODE:-}" == "restricted" ]]; then
-  SWIFT_SANDBOX_FLAG="--disable-sandbox"
-fi
-swift build -c release ${SWIFT_SANDBOX_FLAG}
+swift build -c release
 
-BIN_DIR="$(swift build -c release ${SWIFT_SANDBOX_FLAG} --show-bin-path)"
+BIN_DIR="$(swift build -c release --show-bin-path)"
 echo "==> Installing CLI -> $CLI_DEST"
 mkdir -p "$(dirname "$CLI_DEST")"
 cp -f "$BIN_DIR/pitask" "$CLI_DEST"

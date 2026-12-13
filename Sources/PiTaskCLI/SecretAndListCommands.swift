@@ -245,34 +245,16 @@ enum SecretCommands {
                 throw PiTaskError.invalidInput("Missing command after `--`. Example: pitask secret exec <slot-id> -- env")
             }
             let redact = !parsed.hasFlag("no-redact")
-            let sandboxMode = (ProcessInfo.processInfo.environment["PITASK_SANDBOX_MODE"] ?? "").lowercased()
-            let result: SecretExecResult
-            if sandboxMode == "interactive" || sandboxMode == "restricted" {
-                let req = SecretExecIPCRequest(
-                    slotId: id,
-                    taskId: ProcessInfo.processInfo.environment["PITASK_TASK_ID"],
-                    sandboxMode: sandboxMode,
-                    command: parsed.passthrough,
-                    workingDirectory: parsed.option("cwd") ?? FileManager.default.currentDirectoryPath,
-                    envFileVar: parsed.option("env-file-var"),
-                    jsonFileVar: parsed.option("json-file-var"),
-                    yamlFileVar: parsed.option("yaml-file-var"),
-                    fileVar: parsed.option("file-var"),
-                    redactOutput: redact
-                )
-                result = try UnixSocketIPCClient.requestSecretExec(socketURL: env.paths.socketFile, request: req)
-            } else {
-                result = try env.secretExecutor.execute(
-                    slotId: id,
-                    command: parsed.passthrough,
-                    workingDirectory: parsed.option("cwd"),
-                    envFileVar: parsed.option("env-file-var"),
-                    jsonFileVar: parsed.option("json-file-var"),
-                    yamlFileVar: parsed.option("yaml-file-var"),
-                    fileVar: parsed.option("file-var"),
-                    redactOutput: redact
-                )
-            }
+            let result = try env.secretExecutor.execute(
+                slotId: id,
+                command: parsed.passthrough,
+                workingDirectory: parsed.option("cwd"),
+                envFileVar: parsed.option("env-file-var"),
+                jsonFileVar: parsed.option("json-file-var"),
+                yamlFileVar: parsed.option("yaml-file-var"),
+                fileVar: parsed.option("file-var"),
+                redactOutput: redact
+            )
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(result)
             } else {

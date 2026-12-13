@@ -281,22 +281,6 @@ struct TaskStreamCenterView: View {
                             "模型当前仅直接可见本分段最新压缩点之后的内容；此前历史已封存或折叠为摘要。",
                             "The model directly sees content after the latest relay/compaction boundary in this segment."
                         ))
-                    let sbMode = appState.effectiveSandboxMode(for: taskId, projectId: brief.task.projectId)
-                    let (sbLabel, sbTone): (String, PiTaskBadgeTone) = {
-                        switch sbMode {
-                        case .interactive:
-                            return (L10n.t("沙箱：交互", "Sandbox: Interactive"), .ok)
-                        case .restricted:
-                            return (L10n.t("沙箱：受限", "Sandbox: Restricted"), .warn)
-                        case .disabled:
-                            return (L10n.t("沙箱：关闭", "Sandbox: Off"), .error)
-                        }
-                    }()
-                    PiTaskStatusBadge(sbLabel, tone: sbTone)
-                        .help(L10n.t(
-                            "macOS Seatbelt 进程级沙箱状态：交互模式允许写任务目录与绑定仓库并禁读凭据目录；受限模式仅允许写任务目录（绑定仓库只读）。",
-                            "macOS Seatbelt OS sandbox mode: Interactive allows task dir + bound repos while blocking secret dirs; Restricted keeps bound repos read-only."
-                        ))
                 }
             }
 

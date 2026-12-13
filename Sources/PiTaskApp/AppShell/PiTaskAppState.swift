@@ -61,7 +61,6 @@ public final class PiTaskAppState {
     public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
     public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
-    public var sandboxModeByTask: [String: SandboxMode] = [:]
     public var streamingTextByTask: [String: String] = [:]
     public var streamingThinkingByTask: [String: String] = [:]
     public var usageByTask: [String: PiUsageSnapshot] = [:]
@@ -512,29 +511,12 @@ public final class PiTaskAppState {
 
         Task {
             do {
-                if let task = try? env.tasks.getTask(taskId) {
-                    let interactiveMode = config.resolveSandboxMode(projectId: task.projectId, restricted: false)
-                    if let existing = await runtime.existingSession(for: taskId) {
-                        try? await existing.switchSandboxMode(to: interactiveMode)
-                    }
-                    sandboxModeByTask[taskId] = interactiveMode
-                }
                 _ = try await runtime.prompt(taskId: taskId, message: trimmed, images: images)
-                if let sess = await runtime.existingSession(for: taskId) {
-                    sandboxModeByTask[taskId] = await sess.currentSandboxMode()
-                }
                 await refreshLiveModelLabel(for: taskId)
             } catch {
                 self.errorBanner = error.localizedDescription
             }
         }
-    }
-
-    public func effectiveSandboxMode(for taskId: String, projectId: String) -> SandboxMode {
-        if let active = sandboxModeByTask[taskId] {
-            return active
-        }
-        return config.resolveSandboxMode(projectId: projectId, restricted: false)
     }
 
     public func refreshLiveModelLabel(for taskId: String) async {
@@ -1109,71 +1091,24 @@ public final class PiTaskAppState {
     // MARK: - Runtime & IPC Listeners
 
     private func startIPCServer() {
-        let envRef = self.env
-        let server = UnixSocketIPCServer(
-            socketURL: env.paths.socketFile,
-            onFrame: { [weak self] frame in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if frame.event == "secret_requested", let slotId = frame.slotId {
-                        self.dismissedSecretSlotIds.remove(slotId)
-                    }
-                    if frame.event == "inbox_received", let tid = frame.taskId {
-                        self.hooks.dispatch(event: "inbox.received", taskId: tid)
-                        if let latest = (try? self.env.tasks.listInbox(taskId: tid, state: .unread))?.first {
-                            let sendResult = InboxSendResult(message: latest, deduplicated: false)
-                            Task {
-                                _ = try? await self.wakeCoordinator.handleInboxArrival(sendResult)
-                            }
+        let server = UnixSocketIPCServer(socketURL: env.paths.socketFile) { [weak self] frame in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if frame.event == "secret_requested", let slotId = frame.slotId {
+                    self.dismissedSecretSlotIds.remove(slotId)
+                }
+                if frame.event == "inbox_received", let tid = frame.taskId {
+                    self.hooks.dispatch(event: "inbox.received", taskId: tid)
+                    if let latest = (try? self.env.tasks.listInbox(taskId: tid, state: .unread))?.first {
+                        let sendResult = InboxSendResult(message: latest, deduplicated: false)
+                        Task {
+                            _ = try? await self.wakeCoordinator.handleInboxArrival(sendResult)
                         }
                     }
-                    self.reloadAll()
                 }
-            },
-            onSecretExec: { req in
-                do {
-                    let cfg = (try? PiTaskConfig.load(from: envRef.paths)) ?? PiTaskConfig()
-                    let mode = SandboxMode(rawValue: req.sandboxMode) ?? .interactive
-                    var profilePath: String? = nil
-                    if mode != .disabled, SandboxProfileBuilder.isAvailable {
-                        var taskDir = req.workingDirectory ?? envRef.paths.dataDir.path
-                        var repoPaths: [String] = []
-                        if let tid = req.taskId, !tid.isEmpty, let task = try? envRef.tasks.getTask(tid) {
-                            taskDir = envRef.paths.resolveRelativeDataPath(task.path).path
-                            if !task.projectId.isEmpty, let proj = try? envRef.projects.find(task.projectId) {
-                                repoPaths = proj.repositories.map(\.path)
-                            }
-                        }
-                        let profileURL = try SandboxProfileBuilder.writeProfile(
-                            taskId: (req.taskId?.isEmpty == false ? req.taskId! : "secret-broker") + "-exec",
-                            mode: mode,
-                            taskDir: taskDir,
-                            paths: envRef.paths,
-                            boundRepoPaths: repoPaths,
-                            extraWritablePaths: cfg.sandboxExtraWritablePaths,
-                            protectSsh: cfg.sandboxProtectSsh
-                        )
-                        profilePath = profileURL.path
-                    }
-                    let result = try envRef.secretExecutor.execute(
-                        slotId: req.slotId,
-                        command: req.command,
-                        workingDirectory: req.workingDirectory,
-                        envFileVar: req.envFileVar,
-                        jsonFileVar: req.jsonFileVar,
-                        yamlFileVar: req.yamlFileVar,
-                        fileVar: req.fileVar,
-                        redactOutput: req.redactOutput,
-                        sandboxProfilePath: profilePath,
-                        auditTaskId: req.taskId,
-                        auditSandboxMode: "broker:\(mode.rawValue)"
-                    )
-                    return SecretExecIPCResponse(ok: true, result: result)
-                } catch {
-                    return SecretExecIPCResponse(ok: false, error: error.localizedDescription)
-                }
+                self.reloadAll()
             }
-        )
+        }
         try? server.start()
         self.ipcServer = server
     }
@@ -1333,12 +1268,6 @@ public final class PiTaskAppState {
         case let .wakeDispatched(taskId, _, _):
             let currentCost = sessionStatsByTask[taskId]?.cost ?? 0
             wakeCostBaselineByTask[taskId] = currentCost
-            Task { [weak self] in
-                guard let self else { return }
-                if let sess = await self.runtime.existingSession(for: taskId) {
-                    self.sandboxModeByTask[taskId] = await sess.currentSandboxMode()
-                }
-            }
 
         case .wakeCircuitBreakerTripped, .processExited, .stderrLine:
             break
