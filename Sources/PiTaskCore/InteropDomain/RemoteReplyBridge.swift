@@ -176,10 +176,16 @@ public final class RemoteReplyBridge {
         }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: config.executable)
+        let executable = URL(fileURLWithPath: config.executable)
+        process.executableURL = executable
         process.arguments = config.args ?? []
         process.currentDirectoryURL = configurationURL.deletingLastPathComponent()
-        process.environment = ProcessInfo.processInfo.environment.merging(environmentOverrides) { _, override in override }
+        // Finder does not inherit the user's shell PATH. Child CLI wrappers may
+        // use /usr/bin/env to locate the same interpreter as the bridge.
+        process.environment = ShellEnvironmentResolver.shared.childEnvironment(
+            overrides: environmentOverrides,
+            additionalPathDirs: [executable.deletingLastPathComponent().path]
+        )
         process.standardInput = child
         process.standardOutput = child
         process.standardError = FileHandle.nullDevice

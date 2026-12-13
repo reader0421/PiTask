@@ -86,6 +86,20 @@ struct RemoteReplyBridgeTests {
         #expect(bridge.status == .disabled)
     }
 
+    @Test func reconnectResolvesSiblingInterpreterFromMinimalEnvironment() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let interpreter = root.appendingPathComponent("pitask-test-interpreter")
+        try FileManager.default.createSymbolicLink(atPath: interpreter.path, withDestinationPath: "/bin/sh")
+        let config = root.appendingPathComponent("bridge.json")
+        let script = #"/usr/bin/env pitask-test-interpreter -c 'exit 0' || exit 127; echo '{"event":"ready"}'; read -r stop"#
+        try JSONSerialization.data(withJSONObject: ["executable": interpreter.path, "args": ["-c", script]]).write(to: config)
+        let bridge = RemoteReplyBridge(configurationURL: config) { _ in .forbidden }
+        bridge.setEnabled(true)
+        #expect(await eventually { bridge.status == .connected })
+        await bridge.shutdown()
+    }
+
     @Test func forceStopsUncooperativeChild() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
