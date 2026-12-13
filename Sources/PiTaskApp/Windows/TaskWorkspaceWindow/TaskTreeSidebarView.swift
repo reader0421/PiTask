@@ -213,12 +213,6 @@ struct TaskTreeSidebarView: View {
 
             sidebarStatusFooter
         }
-        .onAppear {
-            seedDefaultExpansion()
-        }
-        .onChange(of: appState.allTaskTree.count) { _, _ in
-            seedDefaultExpansion()
-        }
         .sheet(isPresented: $showNewTaskSheet) {
             CreateTaskSheetView(
                 appState: appState,
@@ -231,12 +225,6 @@ struct TaskTreeSidebarView: View {
                 }
                 appState.selectedTaskId = newTaskId
             }
-        }
-    }
-
-    private func seedDefaultExpansion() {
-        if expandedTaskIDs.isEmpty {
-            expandedTaskIDs = Set(appState.allTaskTree.filter { $0.task.status == .active }.map { $0.task.id })
         }
     }
 

@@ -4,12 +4,12 @@ import PiTaskCore
 import PiTaskDesignSystem
 
 enum CodeWorkspaceTab: String, CaseIterable, Identifiable {
+    case code = "代码"
+    case commits = "提交历史"
     case changes = "未提交"
     case unpushed = "未推送"
     case unpulled = "未拉取"
-    case commits = "提交历史"
     case compare = "分支对比"
-    case code = "代码"
 
     var id: String { rawValue }
 }
@@ -24,7 +24,7 @@ struct CodeRepositoryWorkspaceView: View {
     let repository: RepositoryDefinition
     let showPopOutButton: Bool
 
-    @State private var selectedTab: CodeWorkspaceTab = .changes
+    @State private var selectedTab: CodeWorkspaceTab = .code
     @State private var isBusy = false
     @State private var bannerMessage: String?
     @State private var localError: String?
@@ -97,7 +97,7 @@ struct CodeRepositoryWorkspaceView: View {
         )
         .background(PiTaskTheme.canvasBackground)
         .task(id: repository.id) {
-            selectedTab = .changes
+            selectedTab = .code
             openedSyncCommit = nil
             codeTarget = nil
             bannerMessage = nil

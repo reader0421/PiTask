@@ -16,6 +16,8 @@ struct TaskStreamCenterView: View {
     @State private var composerHeight: CGFloat = 38
     @State private var isComposerIMEComposing = false
     @State private var attachedPaths: [String] = []
+    @State private var draftTextByTask: [String: String] = [:]
+    @State private var draftAttachmentsByTask: [String: [String]] = [:]
     @State private var previewImageItem: MediaPreviewItem?
     @State private var previewFileItem: LocalFilePreviewItem?
     @State private var isComposerDropTargeted = false
@@ -172,7 +174,13 @@ struct TaskStreamCenterView: View {
                                 proxy.scrollTo("stream-bottom", anchor: .bottom)
                             }
                         }
-                        .onChange(of: taskId) { _, _ in
+                        .onChange(of: taskId) { oldTaskId, newTaskId in
+                            // Persist current task's unsent draft & attachments and restore target task's draft
+                            draftTextByTask[oldTaskId] = composerText
+                            draftAttachmentsByTask[oldTaskId] = attachedPaths
+                            composerText = draftTextByTask[newTaskId] ?? ""
+                            attachedPaths = draftAttachmentsByTask[newTaskId] ?? []
+                            isComposerIMEComposing = false
                             isNearBottom = true
                             DispatchQueue.main.async {
                                 proxy.scrollTo("stream-bottom", anchor: .bottom)
@@ -490,6 +498,7 @@ struct TaskStreamCenterView: View {
                     ) {
                         submitComposer(taskId: taskId, status: status)
                     }
+                    .id("composer-editor-\(taskId)")
                     .frame(height: composerHeight)
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
@@ -802,6 +811,10 @@ struct TaskStreamCenterView: View {
         composerText = ""
         attachedPaths = []
         composerHeight = 36
+        if let tid = appState.selectedTaskId {
+            draftTextByTask.removeValue(forKey: tid)
+            draftAttachmentsByTask.removeValue(forKey: tid)
+        }
     }
 
     private func submitComposer(taskId: String, status: TaskStreamStatus) {
