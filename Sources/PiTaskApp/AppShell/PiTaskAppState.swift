@@ -61,6 +61,8 @@ public final class PiTaskAppState {
     public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
     public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
+    public var promptInspectArmedByTask: [String: Bool] = [:]
+    public var promptInspectHasSnapshotByTask: [String: Bool] = [:]
     public var streamingTextByTask: [String: String] = [:]
     public var streamingThinkingByTask: [String: String] = [:]
     public var usageByTask: [String: PiUsageSnapshot] = [:]
@@ -128,6 +130,7 @@ public final class PiTaskAppState {
             MainActor.assumeIsolated {
                 self.ipcServer?.stop()
                 self.presenceTask?.cancel()
+                self.cleanupEphemeralPromptInspectFiles()
             }
             Task {
                 await self.scheduler.stopTicker()
@@ -1247,6 +1250,7 @@ public final class PiTaskAppState {
             turnEndedCounter += 1
             hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
             reloadAll()
+            refreshPromptInspectState(for: taskId)
             let pendingBaseline = wakeCostBaselineByTask.removeValue(forKey: taskId)
             if let pendingBaseline {
                 Task { [weak self] in
@@ -1297,6 +1301,22 @@ public final class PiTaskAppState {
                 guard !Task.isCancelled else { break }
                 self?.writePresenceSnapshot()
             }
+        }
+    }
+
+    public func refreshPromptInspectState(for taskId: String) {
+        let fm = FileManager.default
+        let armPath = env.paths.tmpDir.appendingPathComponent("prompt-inspect-\(taskId).arm").path
+        let snapPath = env.paths.tmpDir.appendingPathComponent("prompt-inspect-\(taskId).json").path
+        promptInspectArmedByTask[taskId] = fm.fileExists(atPath: armPath)
+        promptInspectHasSnapshotByTask[taskId] = fm.fileExists(atPath: snapPath)
+    }
+
+    private func cleanupEphemeralPromptInspectFiles() {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: env.paths.tmpDir, includingPropertiesForKeys: nil) else { return }
+        for url in urls where url.lastPathComponent.hasPrefix("prompt-inspect-") {
+            try? fm.removeItem(at: url)
         }
     }
 

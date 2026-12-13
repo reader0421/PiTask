@@ -325,6 +325,7 @@ struct PiSessionActionsPopover: View {
     let taskId: String
     let status: TaskStreamStatus
     @Binding var isPresented: Bool
+    var onOpenPromptInspector: (() -> Void)? = nil
 
     @State private var hoveredKey: String?
 
@@ -383,6 +384,20 @@ struct PiSessionActionsPopover: View {
             ) {
                 appState.loadPiCapabilities(for: taskId, force: true)
                 isPresented = false
+            }
+
+            if let onOpenPromptInspector {
+                actionRow(
+                    key: "prompt-inspector",
+                    icon: "ladybug",
+                    iconColor: PiTaskTheme.accent,
+                    title: L10n.t("调试：查看完整提示词与请求…", "Debug: Inspect Full Prompt & Request…"),
+                    subtitle: L10n.t("按需捕获下次发往模型的完整系统提示词与 Payload", "Capture next provider payload (sanitized, ephemeral)"),
+                    disabled: false
+                ) {
+                    isPresented = false
+                    onOpenPromptInspector()
+                }
             }
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 3)

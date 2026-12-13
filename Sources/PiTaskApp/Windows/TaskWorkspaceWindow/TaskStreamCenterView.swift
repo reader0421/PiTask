@@ -25,6 +25,7 @@ struct TaskStreamCenterView: View {
     @State private var showThinkingPopover = false
     @State private var showCommandsPopover = false
     @State private var showSessionActionsPopover = false
+    @State private var showPromptInspectorSheet = false
     @State private var showUsagePopover = false
     @State private var highlightedEntryId: String?
     @State private var streamPaneWidth: CGFloat = 820
@@ -248,9 +249,18 @@ struct TaskStreamCenterView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { streamPaneWidth = $0 }
             .onAppear {
                 appState.loadPiCapabilities(for: taskId)
+                appState.refreshPromptInspectState(for: taskId)
             }
             .onChange(of: taskId) { _, newTaskId in
                 appState.loadPiCapabilities(for: newTaskId)
+                appState.refreshPromptInspectState(for: newTaskId)
+            }
+            .sheet(isPresented: $showPromptInspectorSheet) {
+                PromptInspectorSheetView(
+                    appState: appState,
+                    taskId: taskId,
+                    isPresented: $showPromptInspectorSheet
+                )
             }
         } else {
             PiTaskEmptyState(
@@ -289,6 +299,29 @@ struct TaskStreamCenterView: View {
                             "模型当前仅直接可见本分段最新压缩点之后的内容；此前历史已封存或折叠为摘要。",
                             "The model directly sees content after the latest relay/compaction boundary in this segment."
                         ))
+
+                    let inspectArmed = appState.promptInspectArmedByTask[taskId] ?? false
+                    let inspectReady = appState.promptInspectHasSnapshotByTask[taskId] ?? false
+                    if inspectArmed || inspectReady {
+                        Button {
+                            showPromptInspectorSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "ladybug.fill")
+                                    .font(.system(size: 9.5))
+                                Text(inspectArmed
+                                     ? L10n.t("等待捕获提示词…", "Inspect Armed…")
+                                     : L10n.t("查看已捕获提示词", "Inspect Prompt"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundStyle(inspectArmed ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background((inspectArmed ? PiTaskTheme.warnColor : PiTaskTheme.accent).opacity(0.12))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
 
@@ -628,7 +661,15 @@ struct TaskStreamCenterView: View {
                     .buttonStyle(.plain)
                     .help(L10n.t("Pi 会话控制（压缩 / 自动压缩 / 接力 / 重启）", "Pi session controls"))
                     .popover(isPresented: $showSessionActionsPopover, arrowEdge: .top) {
-                        PiSessionActionsPopover(appState: appState, taskId: taskId, status: status, isPresented: $showSessionActionsPopover)
+                        PiSessionActionsPopover(
+                            appState: appState,
+                            taskId: taskId,
+                            status: status,
+                            isPresented: $showSessionActionsPopover,
+                            onOpenPromptInspector: {
+                                showPromptInspectorSheet = true
+                            }
+                        )
                     }
 
                     Spacer()
