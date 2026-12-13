@@ -299,8 +299,9 @@ public final class EphemeralConfigStore: Sendable {
     ) throws -> [EphemeralConfigSlot] {
         purgeExpired(now: now)
         let fm = FileManager.default
-        guard fm.fileExists(atPath: directoryURL.path) else { return [] }
-        let urls = try fm.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil)
+        guard fm.fileExists(atPath: directoryURL.path),
+              let urls = try? fm.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil)
+        else { return [] }
         var slots: [EphemeralConfigSlot] = []
         for url in urls where url.pathExtension == "json" {
             if let slot = try? CanonicalJSON.decode(EphemeralConfigSlot.self, from: url),

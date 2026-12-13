@@ -147,7 +147,6 @@ public struct PiTaskPaths: Sendable, Equatable {
             listSnapshotsDir,
             appSupportDir,
             streamsDir,
-            ephemeralConfigsDir,
             tmpDir,
             jobLogsDir,
             hookLogsDir,
@@ -159,6 +158,8 @@ public struct PiTaskPaths: Sendable, Equatable {
                 throw PiTaskError.ioError("Failed to create directory \(dir.path): \(error.localizedDescription)")
             }
         }
+        // `ephemeralConfigsDir` is intentionally denied inside Seatbelt sandboxes; create best-effort.
+        try? fm.createDirectory(at: ephemeralConfigsDir, withIntermediateDirectories: true)
         try? fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o700))], ofItemAtPath: ephemeralConfigsDir.path)
         try? fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o700))], ofItemAtPath: tmpDir.path)
     }

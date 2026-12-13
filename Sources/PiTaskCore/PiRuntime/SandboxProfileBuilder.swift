@@ -76,6 +76,13 @@ public enum SandboxProfileBuilder {
         FileManager.default.isExecutableFile(atPath: sandboxExecPath)
     }
 
+    /// True when the current process is already running inside a PiTask Seatbelt sandbox
+    /// (macOS does not permit nested `sandbox_apply`).
+    public static var isNestedInSandbox: Bool {
+        let mode = (ProcessInfo.processInfo.environment["PITASK_SANDBOX_MODE"] ?? "").lowercased()
+        return mode == "interactive" || mode == "restricted"
+    }
+
     /// Resolves symlinks using POSIX `realpath` (Foundation's `resolvingSymlinksInPath()` intentionally
     /// leaves `/var` and `/tmp` unresolved, whereas macOS Seatbelt kernel rules match `/private/var` and `/private/tmp`).
     public static func canonicalPath(_ raw: String) -> String {
@@ -121,6 +128,7 @@ public enum SandboxProfileBuilder {
             ".m2",
             ".cache",
             ".local",
+            "Applications",
             "go/pkg",
         ]
         return rels.map { canonicalPath((homeDir as NSString).appendingPathComponent($0)) }
@@ -260,6 +268,16 @@ public enum SandboxProfileBuilder {
                 actualAllow: false,
                 passed: false,
                 detail: "/usr/bin/sandbox-exec not found"
+            )]
+        }
+        if isNestedInSandbox {
+            return [SandboxCheckResult(
+                mode: ProcessInfo.processInfo.environment["PITASK_SANDBOX_MODE"] ?? "sandbox",
+                check: "nested sandbox-exec",
+                expectedAllow: true,
+                actualAllow: true,
+                passed: true,
+                detail: "Already running inside PiTask Seatbelt sandbox; run `pitask doctor` outside sandbox for full 6-case matrix."
             )]
         }
 

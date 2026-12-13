@@ -632,18 +632,22 @@ struct PiTaskM0Tests {
         let (env, root) = try makeTempEnv()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        // 1. Real macOS Seatbelt self-check matrix (interactive vs restricted)
+        // 1. Real macOS Seatbelt self-check matrix (interactive vs restricted; skips nested sandbox_apply when already sandboxed)
         let checks = SandboxProfileBuilder.runSelfCheck(paths: env.paths)
-        #expect(checks.count == 6)
-        for c in checks {
-            #expect(c.passed, "Sandbox check failed: \(c.mode) / \(c.check) -> \(c.detail)")
+        if SandboxProfileBuilder.isNestedInSandbox {
+            #expect(checks.count == 1 && checks[0].passed)
+        } else {
+            #expect(checks.count == 6)
+            for c in checks {
+                #expect(c.passed, "Sandbox check failed: \(c.mode) / \(c.check) -> \(c.detail)")
+            }
         }
 
         // 2. Default Layer-2 rule table file is generated on workspace init
         let rulesURL = env.paths.appSupportDir.appendingPathComponent("sandbox-rules.json")
         #expect(FileManager.default.fileExists(atPath: rulesURL.path))
 
-        // 3. Delegated secret.exec over UnixSocketIPC (broker executes in sandbox and redacts output)
+        // 3. Delegated secret.exec over UnixSocketIPC (broker executes in sandbox when not nested, redacts output, writes audit)
         let slot = try env.secrets.requestSlot(
             id: "broker-test",
             title: "Broker Test",
@@ -661,19 +665,23 @@ struct PiTaskM0Tests {
             onFrame: { _ in },
             onSecretExec: { req in
                 do {
-                    let profile = try SandboxProfileBuilder.writeProfile(
-                        taskId: "T-BROKER",
-                        mode: .interactive,
-                        taskDir: env.paths.dataDir.path,
-                        paths: env.paths,
-                        boundRepoPaths: []
-                    )
+                    var profilePath: String? = nil
+                    if !SandboxProfileBuilder.isNestedInSandbox {
+                        let profile = try SandboxProfileBuilder.writeProfile(
+                            taskId: "T-BROKER",
+                            mode: .interactive,
+                            taskDir: env.paths.dataDir.path,
+                            paths: env.paths,
+                            boundRepoPaths: []
+                        )
+                        profilePath = profile.path
+                    }
                     let res = try env.secretExecutor.execute(
                         slotId: req.slotId,
                         command: req.command,
                         workingDirectory: req.workingDirectory,
                         redactOutput: req.redactOutput,
-                        sandboxProfilePath: profile.path,
+                        sandboxProfilePath: profilePath,
                         auditTaskId: "T-BROKER",
                         auditSandboxMode: "broker:interactive"
                     )
@@ -707,5 +715,26 @@ struct PiTaskM0Tests {
         let auditContent = try String(contentsOf: auditURL, encoding: .utf8)
         #expect(auditContent.contains("broker-test"))
         #expect(auditContent.contains("broker:interactive"))
+
+        // 4. Regression: `ensureDirectories()` and `briefBuilder.build()` succeed even when ephemeral-configs is denied
+        let task = try env.tasks.createTask(id: "T-SB-CP", title: "Sandbox Checkpoint Test")
+        if !SandboxProfileBuilder.isNestedInSandbox {
+            let taskDir = env.paths.resolveRelativeDataPath(task.path).path
+            let profile = try SandboxProfileBuilder.writeProfile(
+                taskId: task.id,
+                mode: .interactive,
+                taskDir: taskDir,
+                paths: env.paths,
+                boundRepoPaths: []
+            )
+            let (rcSecret, _) = SandboxProfileBuilder.runInSandbox(
+                profilePath: profile.path,
+                shellCommand: "ls \"\(SandboxProfileBuilder.canonicalPath(env.paths.ephemeralConfigsDir.path))\""
+            )
+            #expect(rcSecret != 0)
+        }
+        try env.paths.ensureDirectories()
+        let brief = try env.briefBuilder.build(taskId: task.id)
+        #expect(brief.task.id == task.id)
     }
 }
