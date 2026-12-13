@@ -326,8 +326,23 @@ private struct WorkbenchStyleTaskTreeRow: View {
     private var isSelected: Bool { appState.selectedTaskId == node.task.id }
     private var isExpanded: Bool { expandedTaskIDs.contains(node.task.id) }
     private var streamStatus: TaskStreamStatus { appState.streamStatusByTask[node.task.id] ?? .stopped }
+    private var attentionState: TaskAttentionState? { appState.taskAttentionByTask[node.task.id] }
     private var isLiveStreamActive: Bool {
         streamStatus == .running || streamStatus == .relaying || streamStatus == .waitingInput
+    }
+    private var hasDescendantAttention: Bool {
+        guard !isExpanded, !node.children.isEmpty else { return false }
+        func check(_ children: [TaskTreeNode]) -> Bool {
+            for child in children {
+                let st = appState.streamStatusByTask[child.task.id] ?? .stopped
+                if st == .waitingInput || appState.taskAttentionByTask[child.task.id] != nil {
+                    return true
+                }
+                if check(child.children) { return true }
+            }
+            return false
+        }
+        return check(node.children)
     }
 
     var body: some View {
@@ -393,13 +408,39 @@ private struct WorkbenchStyleTaskTreeRow: View {
 
                         Spacer(minLength: 4)
 
-                        if streamStatus == .waitingInput {
+                        if streamStatus == .waitingInput || attentionState == .needsInput {
                             Text(L10n.t("待确认", "Confirm"))
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
                                 .background(PiTaskTheme.errorColor.opacity(0.18), in: Capsule())
                                 .foregroundStyle(PiTaskTheme.errorColor)
+                        } else if attentionState == .secretRequested {
+                            Text(L10n.t("待填凭据", "Secret"))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(PiTaskModuleAccent.secret.color.opacity(0.18), in: Capsule())
+                                .foregroundStyle(PiTaskModuleAccent.secret.color)
+                        } else if attentionState == .errored {
+                            Text(L10n.t("异常", "Error"))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(PiTaskTheme.errorColor.opacity(0.18), in: Capsule())
+                                .foregroundStyle(PiTaskTheme.errorColor)
+                        } else if attentionState == .completed {
+                            Text(L10n.t("有新回复", "Done"))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(PiTaskTheme.okColor.opacity(0.18), in: Capsule())
+                                .foregroundStyle(PiTaskTheme.okColor)
+                        } else if hasDescendantAttention {
+                            Circle()
+                                .fill(PiTaskTheme.okColor)
+                                .frame(width: 7, height: 7)
+                                .help(L10n.t("子任务有新回复或待处理提醒", "A subtask has a new reply or needs attention"))
                         }
 
                         if displayMode == .compact {

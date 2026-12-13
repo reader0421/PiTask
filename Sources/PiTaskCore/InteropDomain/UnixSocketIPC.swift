@@ -6,23 +6,48 @@ public struct IPCNotificationFrame: Codable, Sendable, Equatable {
     public var taskId: String?
     public var slotId: String?
     public var timestamp: String
+    public var message: String?
+    public var mode: String?
+    public var requestId: String?
+    public var approved: Bool?
+    public var value: String?
 
     enum CodingKeys: String, CodingKey {
         case event
         case taskId = "task_id"
         case slotId = "slot_id"
         case timestamp
+        case message
+        case mode
+        case requestId = "request_id"
+        case approved
+        case value
     }
 
-    public init(event: String, taskId: String? = nil, slotId: String? = nil, timestamp: String = ISO8601Clock.nowString()) {
+    public init(
+        event: String,
+        taskId: String? = nil,
+        slotId: String? = nil,
+        timestamp: String = ISO8601Clock.nowString(),
+        message: String? = nil,
+        mode: String? = nil,
+        requestId: String? = nil,
+        approved: Bool? = nil,
+        value: String? = nil
+    ) {
         self.event = event
         self.taskId = taskId
         self.slotId = slotId
         self.timestamp = timestamp
+        self.message = message
+        self.mode = mode
+        self.requestId = requestId
+        self.approved = approved
+        self.value = value
     }
 }
 
-/// Lightweight best-effort Unix Domain Socket client for CLI -> GUI instant refresh notifications.
+/// Lightweight best-effort Unix Domain Socket client for CLI -> GUI instant refresh and remote control frames.
 public enum UnixSocketIPCClient {
     /// Sends a single newline-delimited JSON notification frame to `socketURL`.
     /// Silently no-ops if the GUI server is not running.
@@ -32,21 +57,34 @@ public enum UnixSocketIPCClient {
         taskId: String? = nil,
         slotId: String? = nil
     ) {
+        _ = sendFrame(
+            socketURL: socketURL,
+            frame: IPCNotificationFrame(event: event, taskId: taskId, slotId: slotId)
+        )
+    }
+
+    /// Sends an arbitrary `IPCNotificationFrame` to `PiTask.app` over `socketURL`.
+    /// Returns `true` if delivered to a listening GUI process, `false` if GUI is offline.
+    @discardableResult
+    public static func sendFrame(
+        socketURL: URL,
+        frame: IPCNotificationFrame
+    ) -> Bool {
         let path = socketURL.path
-        guard FileManager.default.fileExists(atPath: path) else { return }
+        guard FileManager.default.fileExists(atPath: path) else { return false }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return false }
         defer { close(fd) }
 
-        var timeout = timeval(tv_sec: 0, tv_usec: 150_000)
+        var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let maxPathLen = MemoryLayout.size(ofValue: addr.sun_path)
         let pathBytes = Array(path.utf8)
-        guard pathBytes.count < maxPathLen else { return }
+        guard pathBytes.count < maxPathLen else { return false }
         withUnsafeMutableBytes(of: &addr.sun_path) { rawBuf in
             rawBuf.copyBytes(from: pathBytes)
             rawBuf[pathBytes.count] = 0
@@ -58,14 +96,14 @@ public enum UnixSocketIPCClient {
                 connect(fd, sockPtr, addrLen)
             }
         }
-        guard connectRes == 0 else { return }
+        guard connectRes == 0 else { return false }
 
-        let frame = IPCNotificationFrame(event: event, taskId: taskId, slotId: slotId)
-        guard let line = try? CanonicalJSON.encodeCompact(frame) + "\n" else { return }
+        guard let line = try? CanonicalJSON.encodeCompact(frame) + "\n" else { return false }
         let bytes = Array(line.utf8)
-        _ = bytes.withUnsafeBytes { buf in
+        let sent = bytes.withUnsafeBytes { buf in
             send(fd, buf.baseAddress, buf.count, 0)
         }
+        return sent == bytes.count
     }
 }
 

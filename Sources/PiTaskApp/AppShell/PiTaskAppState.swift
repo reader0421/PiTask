@@ -5,6 +5,14 @@ import ImageIO
 import Observation
 import PiTaskCore
 import UniformTypeIdentifiers
+import UserNotifications
+
+public enum TaskAttentionState: String, Sendable, Equatable {
+    case completed
+    case needsInput
+    case secretRequested
+    case errored
+}
 
 public enum TaskStatusFilter: String, CaseIterable, Identifiable {
     case activeAndTodo = "Active"
@@ -32,7 +40,9 @@ public final class PiTaskAppState {
     private var runtimeEventTask: Task<Void, Never>?
     private var presenceTask: Task<Void, Never>?
     private var isScreenLocked: Bool = false
+    private var isCurrentlyUnattended: Bool = false
     private var wakeCostBaselineByTask: [String: Double] = [:]
+    private var notificationDelegate: PiTaskNotificationDelegate?
 
     public var turnEndedCounter: Int = 0
 
@@ -51,6 +61,11 @@ public final class PiTaskAppState {
     public var selectedTaskId: String? {
         didSet {
             if selectedTaskId != oldValue {
+                if let newId = selectedTaskId,
+                   taskAttentionByTask[newId] == .completed || taskAttentionByTask[newId] == .errored
+                {
+                    taskAttentionByTask.removeValue(forKey: newId)
+                }
                 reloadSelectedTaskContext()
             }
         }
@@ -62,6 +77,7 @@ public final class PiTaskAppState {
     public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
     public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
+    public var taskAttentionByTask: [String: TaskAttentionState] = [:]
     public var promptInspectArmedByTask: [String: Bool] = [:]
     public var promptInspectHasSnapshotByTask: [String: Bool] = [:]
     public var streamingTextByTask: [String: String] = [:]
@@ -119,6 +135,7 @@ public final class PiTaskAppState {
         startIPCServer()
         startRuntimeEventListener()
         startPresenceMonitor()
+        setupSystemNotifications()
         Task { await self.scheduler.startTicker() }
         reloadAll()
 
@@ -1102,6 +1119,48 @@ public final class PiTaskAppState {
                 guard let self else { return }
                 if frame.event == "secret_requested", let slotId = frame.slotId {
                     self.dismissedSecretSlotIds.remove(slotId)
+                    if let tid = frame.taskId, !tid.isEmpty {
+                        self.taskAttentionByTask[tid] = .secretRequested
+                        let title = self.taskTitle(for: tid)
+                        self.postSystemNotification(
+                            identifier: "secret-\(slotId)",
+                            title: "PiTask · 需要填写临时凭据",
+                            body: "「\(title)」正在等待你填写临时凭据槽（\(slotId)）",
+                            taskId: tid
+                        )
+                        self.hooks.dispatch(event: "secret.requested", taskId: tid, payload: [
+                            "slot_id": .string(slotId),
+                            "task_title": .string(title),
+                            "unattended": .bool(self.isCurrentlyUnattended),
+                        ])
+                    }
+                }
+                if frame.event == "secret_updated", let tid = frame.taskId, self.taskAttentionByTask[tid] == .secretRequested {
+                    self.taskAttentionByTask.removeValue(forKey: tid)
+                }
+                if frame.event == "remote.task_send", let tid = frame.taskId, let msg = frame.message, !msg.isEmpty {
+                    let mode = (frame.mode ?? "auto").lowercased()
+                    let status = self.streamStatusByTask[tid] ?? .stopped
+                    if mode == "steer" || (mode == "auto" && status == .running) {
+                        self.sendSteer(taskId: tid, message: msg)
+                    } else if mode == "follow_up" || mode == "follow-up" {
+                        self.sendFollowUp(taskId: tid, message: msg)
+                    } else {
+                        self.sendPrompt(taskId: tid, message: msg)
+                    }
+                }
+                if frame.event == "remote.task_abort", let tid = frame.taskId {
+                    self.abortStream(taskId: tid)
+                }
+                if frame.event == "remote.ui_respond", let tid = frame.taskId, let reqId = frame.requestId {
+                    let approved = frame.approved ?? true
+                    let response = ExtensionUIResponse(
+                        id: reqId,
+                        value: frame.value,
+                        confirmed: approved,
+                        cancelled: !approved
+                    )
+                    self.respondToUIRequest(taskId: tid, response: response)
                 }
                 if frame.event == "inbox_received", let tid = frame.taskId {
                     self.hooks.dispatch(event: "inbox.received", taskId: tid)
@@ -1221,14 +1280,30 @@ public final class PiTaskAppState {
         case let .uiRequest(taskId, req):
             if req.isBlocking {
                 pendingUIRequestsByTask[taskId, default: []].append(req)
+                taskAttentionByTask[taskId] = .needsInput
+                let taskName = taskTitle(for: taskId)
+                let summary = [req.title, req.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                postSystemNotification(
+                    identifier: "ui-\(req.id)",
+                    title: "PiTask · 等待人工确认",
+                    body: summary.isEmpty ? "「\(taskName)」正在等待你确认操作" : "「\(taskName)」\(summary)",
+                    taskId: taskId
+                )
                 hooks.dispatch(event: "pi.waiting_input", taskId: taskId, payload: [
                     "request_id": .string(req.id),
                     "method": .string(req.method),
+                    "task_title": .string(taskName),
+                    "title": .string(req.title ?? ""),
+                    "message": .string(req.message ?? ""),
+                    "unattended": .bool(isCurrentlyUnattended),
                 ])
             }
 
         case let .uiRequestResolved(taskId, reqId):
             pendingUIRequestsByTask[taskId]?.removeAll { $0.id == reqId }
+            if (pendingUIRequestsByTask[taskId]?.isEmpty ?? true), taskAttentionByTask[taskId] == .needsInput {
+                taskAttentionByTask.removeValue(forKey: taskId)
+            }
 
         case let .relayCompleted(taskId, newSegment):
             let refreshedBrief = loadTaskBrief(taskId: taskId)
@@ -1251,7 +1326,27 @@ public final class PiTaskAppState {
 
         case let .turnEnded(taskId, projectId):
             turnEndedCounter += 1
-            hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
+            let taskName = taskTitle(for: taskId)
+            let lastExcerpt = latestAssistantExcerpt(for: taskId, maxChars: 600)
+            let hasPendingBlock = !(pendingUIRequestsByTask[taskId]?.isEmpty ?? true)
+                || taskAttentionByTask[taskId] == .secretRequested
+            if !hasPendingBlock && (taskId != selectedTaskId || !NSApp.isActive) {
+                taskAttentionByTask[taskId] = .completed
+                let notifExcerpt = lastExcerpt.isEmpty
+                    ? "本轮执行已结束，点击查看结果"
+                    : String(lastExcerpt.prefix(120))
+                postSystemNotification(
+                    identifier: "turn-\(taskId)-\(turnEndedCounter)",
+                    title: "PiTask · 「\(taskName)」已完成本轮",
+                    body: notifExcerpt,
+                    taskId: taskId
+                )
+            }
+            hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId, payload: [
+                "task_title": .string(taskName),
+                "last_assistant_excerpt": .string(lastExcerpt),
+                "unattended": .bool(isCurrentlyUnattended),
+            ])
             reloadAll()
             refreshPromptInspectState(for: taskId)
             let pendingBaseline = wakeCostBaselineByTask.removeValue(forKey: taskId)
@@ -1276,9 +1371,69 @@ public final class PiTaskAppState {
             let currentCost = sessionStatsByTask[taskId]?.cost ?? 0
             wakeCostBaselineByTask[taskId] = currentCost
 
-        case .wakeCircuitBreakerTripped, .processExited, .stderrLine:
+        case let .processExited(taskId, exitCode):
+            if exitCode != 0 {
+                taskAttentionByTask[taskId] = .errored
+                let taskName = taskTitle(for: taskId)
+                postSystemNotification(
+                    identifier: "exit-\(taskId)-\(Int(Date().timeIntervalSince1970))",
+                    title: "PiTask · 任务进程异常退出",
+                    body: "「\(taskName)」退出码 \(exitCode)，点击查看详情",
+                    taskId: taskId
+                )
+                hooks.dispatch(event: "pi.process_exited", taskId: taskId, payload: [
+                    "task_title": .string(taskName),
+                    "exit_code": .number(Double(exitCode)),
+                    "unattended": .bool(isCurrentlyUnattended),
+                ])
+            }
+
+        case .wakeCircuitBreakerTripped, .stderrLine:
             break
         }
+    }
+
+    private func taskTitle(for taskId: String) -> String {
+        allTasks.first(where: { $0.id == taskId })?.title ?? taskId
+    }
+
+    private func latestAssistantExcerpt(for taskId: String, maxChars: Int) -> String {
+        guard let timeline = timelineByTask[taskId] else { return "" }
+        for entry in timeline.reversed() {
+            if case let .message(_, _, role, text, _, _, _) = entry, role == "assistant" {
+                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    return String(clean.prefix(maxChars))
+                }
+            }
+        }
+        return ""
+    }
+
+    private func setupSystemNotifications() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        let delegate = PiTaskNotificationDelegate { [weak self] taskId in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                self.selectedTaskId = taskId
+            }
+        }
+        self.notificationDelegate = delegate
+        center.delegate = delegate
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    private func postSystemNotification(identifier: String, title: String, body: String, taskId: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.userInfo = ["task_id": taskId]
+        let req = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
     }
 
     private func startPresenceMonitor() {
@@ -1327,6 +1482,7 @@ public final class PiTaskAppState {
         let idleSeconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
         let thresholdSeconds = Double(max(1, config.unattendedIdleMinutes)) * 60.0
         let unattended = isScreenLocked || (idleSeconds.isFinite && idleSeconds >= thresholdSeconds)
+        isCurrentlyUnattended = unattended
         let payload: [String: JSONValue] = [
             "screen_locked": .bool(isScreenLocked),
             "idle_seconds": .number(idleSeconds.isFinite ? idleSeconds : 0),
@@ -1366,5 +1522,33 @@ public final class PiTaskAppState {
             kickoffPrompt = "请先调用 pitask_brief 读取本子任务目标与里程碑，开始执行任务并在完成后通过 pitask_inbox_send 向父任务汇报结果。"
         }
         sendPrompt(taskId: subtaskId, message: kickoffPrompt)
+    }
+}
+
+private final class PiTaskNotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    let onSelectTask: @Sendable (String) -> Void
+
+    init(onSelectTask: @escaping @Sendable (String) -> Void) {
+        self.onSelectTask = onSelectTask
+        super.init()
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let taskId = response.notification.request.content.userInfo["task_id"] as? String, !taskId.isEmpty {
+            onSelectTask(taskId)
+        }
+        completionHandler()
     }
 }

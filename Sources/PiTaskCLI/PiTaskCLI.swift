@@ -459,6 +459,80 @@ struct PiTaskCLI {
                 print("Saved structured handoff for \(id) (segment #\(updated.segmentIndex))")
             }
 
+        case "send":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            _ = try env.tasks.requireTask(id)
+            let message = try parsed.requireOption("message")
+            let mode = (parsed.option("mode") ?? "auto").lowercased()
+            let delivered = UnixSocketIPCClient.sendFrame(
+                socketURL: env.paths.socketFile,
+                frame: IPCNotificationFrame(
+                    event: "remote.task_send",
+                    taskId: id,
+                    message: message,
+                    mode: mode
+                )
+            )
+            guard delivered else {
+                throw PiTaskError.notReady("PiTask.app is not running (cannot deliver remote message to \(id)).")
+            }
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON([
+                    "delivered": JSONValue.bool(true),
+                    "task_id": JSONValue.string(id),
+                    "mode": JSONValue.string(mode),
+                ])
+            } else {
+                print("Delivered message to \(id) (mode=\(mode))")
+            }
+
+        case "abort":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            _ = try env.tasks.requireTask(id)
+            let delivered = UnixSocketIPCClient.sendFrame(
+                socketURL: env.paths.socketFile,
+                frame: IPCNotificationFrame(event: "remote.task_abort", taskId: id)
+            )
+            guard delivered else {
+                throw PiTaskError.notReady("PiTask.app is not running (cannot abort \(id)).")
+            }
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(["delivered": JSONValue.bool(true), "task_id": JSONValue.string(id)])
+            } else {
+                print("Sent abort signal to \(id)")
+            }
+
+        case "ui-respond":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            _ = try env.tasks.requireTask(id)
+            let requestId = try parsed.requireOption("request-id")
+            let approvedRaw = (parsed.option("approved") ?? "true").lowercased()
+            let approved = approvedRaw == "true" || approvedRaw == "1" || approvedRaw == "yes"
+            let value = parsed.option("value")
+            let delivered = UnixSocketIPCClient.sendFrame(
+                socketURL: env.paths.socketFile,
+                frame: IPCNotificationFrame(
+                    event: "remote.ui_respond",
+                    taskId: id,
+                    requestId: requestId,
+                    approved: approved,
+                    value: value
+                )
+            )
+            guard delivered else {
+                throw PiTaskError.notReady("PiTask.app is not running (cannot deliver UI response to \(id)).")
+            }
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON([
+                    "delivered": JSONValue.bool(true),
+                    "task_id": JSONValue.string(id),
+                    "request_id": JSONValue.string(requestId),
+                    "approved": JSONValue.bool(approved),
+                ])
+            } else {
+                print("Delivered UI response to \(id) (request=\(requestId), approved=\(approved))")
+            }
+
         default:
             throw PiTaskError.invalidInput("Unknown `task` subcommand '\(sub)'.")
         }
