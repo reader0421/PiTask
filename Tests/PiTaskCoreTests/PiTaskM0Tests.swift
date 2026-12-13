@@ -444,4 +444,84 @@ struct PiTaskM0Tests {
         ordered = try env.tasks.listTasks().map(\.id)
         #expect(ordered == [t1.id, t2.id, t3.id])
     }
+
+    @Test("Schema v2->v3 migration, structured handoff relay, compaction divider, and sentence-boundary fallback")
+    func schemaV2ToV3AndStructuredHandoff() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-v2-migrate-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = PiTaskPaths(
+            dataDir: root.appendingPathComponent("data", isDirectory: true),
+            appSupportDir: root.appendingPathComponent("support", isDirectory: true)
+        )
+        try paths.ensureDirectories()
+
+        // Simulate a v2 database without `handoff_json` / `handoff_source` columns
+        do {
+            let v2DB = try SQLiteDatabase(url: paths.sqliteFile, writable: true)
+            try v2DB.inTransaction {
+                try v2DB.executeScript(PiTaskSchema.schemaV1)
+                try v2DB.executeScript(PiTaskSchema.schemaV2)
+                try v2DB.execute("PRAGMA user_version = 2;")
+            }
+            #expect(try v2DB.userVersion() == 2)
+        }
+
+        // Opening via PiTaskEnvironment must upgrade v2 -> v3 idempotently
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        #expect(try env.db.userVersion() == PiTaskSchema.currentVersion)
+
+        let task = try env.tasks.createTask(id: "T-HANDOFF", title: "Relay Test")
+        let segStore = StreamSegmentStore(db: env.db, paths: paths)
+        let seg1 = try segStore.ensureActiveSegment(taskId: task.id)
+
+        // Write a compaction event into segment 1 and verify timeline parses compactionDivider
+        let seg1URL = segStore.absoluteURL(for: seg1)
+        let seg1Content = """
+        {"type":"message","id":"m1","timestamp":"2026-12-13T00:00:01Z","message":{"role":"user","content":"Hello"}}
+        {"type":"compaction","id":"c1","timestamp":"2026-12-13T00:01:00Z","summary":"Compacted older turns cleanly."}
+        """
+        try seg1Content.write(to: seg1URL, atomically: true, encoding: .utf8)
+
+        // Save structured handoff and rotate to segment 2
+        let handoff = StructuredHandoff(
+            currentState: "Completed schema migration and CLI wiring",
+            nextAction: "Verify UI relay divider rendering",
+            blockers: ["Waiting for staging credentials"],
+            openQuestions: ["Keep legacy fallback?"],
+            keyRefs: ["Sources/PiTaskCore/Storage/PiTaskSchema.swift", "#645"]
+        )
+        _ = try segStore.savePendingHandoff(taskId: task.id, handoff: handoff)
+        let seg2 = try segStore.sealAndRotate(taskId: task.id, relayReason: "manual_relay")
+        #expect(seg2.segmentIndex == 2)
+
+        // Verify TaskBrief carries structured handoff and source
+        let brief = try env.briefBuilder.build(taskId: task.id)
+        #expect(brief.activeSegmentIndex == 2)
+        #expect(brief.lastHandoff == handoff)
+        #expect(brief.lastHandoffSource == "structured")
+
+        // Verify spliced timeline includes both compactionDivider and relayDivider with structured handoff
+        let timeline = try segStore.loadSplicedTimeline(taskId: task.id)
+        let hasCompaction = timeline.contains {
+            if case let .compactionDivider(_, _, summary, _) = $0 {
+                return summary.contains("Compacted older turns")
+            }
+            return false
+        }
+        let hasRelay = timeline.contains {
+            if case let .relayDivider(_, segIdx, _, _, parsedHandoff, source, _, _) = $0 {
+                return segIdx == 2 && parsedHandoff == handoff && source == "structured"
+            }
+            return false
+        }
+        #expect(hasCompaction)
+        #expect(hasRelay)
+
+        // Verify sentence-boundary fallback truncation does not cut mid-sentence
+        let longText = "第一句话总结了数据库升级已经全部完成并且验证通过。第二句话说明接下来要继续验证前端分隔条的展开效果，而且这段话故意写得非常非常长用来测试按句号边界截断的逻辑是否正常工作不会切在半句话中间。"
+        let truncated = PiTaskStreamSession.truncateAtSentenceBoundary(longText, maxLength: 60)
+        #expect(truncated.hasSuffix("。"))
+        #expect(truncated.count <= 60)
+    }
 }

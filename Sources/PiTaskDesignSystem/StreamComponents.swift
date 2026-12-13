@@ -674,6 +674,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
         case "pitask_todo": return "checklist"
         case "pitask_list": return "tablecells"
+        case "pitask_handoff": return "bolt.horizontal.circle"
         case "pitask_log": return "terminal.fill"
         case "pitask_job_list", "pitask_job_create", "pitask_job_manage": return "clock.arrow.2.circlepath"
         case "pitask_secret_request", "pitask_secret_exec": return "key.fill"
@@ -692,6 +693,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_subtask_spawn": return L10n.t("派发子任务", "Spawn Subtask")
         case "pitask_todo": return L10n.t("待办事项", "Todo")
         case "pitask_list": return L10n.t("结构化清单", "Structured List")
+        case "pitask_handoff": return L10n.t("结构化交接", "Structured Handoff")
         case "pitask_log": return L10n.t("实时输出", "Live Output")
         case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")
         case "pitask_job_create": return L10n.t("创建定时任务", "Create Job")
@@ -772,6 +774,10 @@ public struct PiTaskToolCapsuleView: View {
                 if !parts.isEmpty {
                     return parts.joined(separator: " · ")
                 }
+            }
+            if toolName == "pitask_handoff" {
+                let note = (json["handoff_note"] as? String) ?? ""
+                return note.isEmpty ? L10n.t("已提交结构化交接", "Structured handoff saved") : note
             }
             if toolName == "pitask_log" {
                 let title = (json["title"] as? String) ?? (json["id"] as? String) ?? ""
@@ -912,38 +918,214 @@ public struct StandardToolActivityRow: View {
 public struct RelayDividerView: View {
     public let segmentIndex: Int
     public let handoffNote: String
-    @State private var showNote = false
+    public let handoff: StructuredHandoff?
+    public let handoffSource: String
+    public let injectedContextPreview: String
 
-    public init(segmentIndex: Int, handoffNote: String) {
+    @State private var showDetails = false
+    @State private var showInjectedContext = false
+
+    public init(
+        segmentIndex: Int,
+        handoffNote: String,
+        handoff: StructuredHandoff? = nil,
+        handoffSource: String = "",
+        injectedContextPreview: String = ""
+    ) {
         self.segmentIndex = segmentIndex
         self.handoffNote = handoffNote
+        self.handoff = handoff
+        self.handoffSource = handoffSource
+        self.injectedContextPreview = injectedContextPreview
+    }
+
+    private var hasDetails: Bool {
+        handoff != nil || !handoffNote.isEmpty || !injectedContextPreview.isEmpty
     }
 
     public var body: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Rectangle().fill(Color.accentColor.opacity(0.25)).frame(height: 1)
+                Rectangle().fill(Color.accentColor.opacity(0.28)).frame(height: 1)
                 Button {
-                    if !handoffNote.isEmpty { showNote.toggle() }
+                    if hasDetails {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            showDetails.toggle()
+                        }
+                    }
                 } label: {
-                    Label(L10n.t("结构化接力 #\(segmentIndex) · 上下文已重置并锚定最新任务状态", "Structured Relay #\(segmentIndex)"), systemImage: "bolt.horizontal.circle.fill")
-                        .font(.caption.weight(.medium))
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.horizontal.circle.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text(
+                            L10n.t(
+                                "结构化接力 #\(segmentIndex) · 以上内容模型已不可见 · 现持有：任务简报 + 交接说明",
+                                "Structured Relay #\(segmentIndex) · Content above is no longer visible to the model"
+                            )
+                        )
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+
+                        if handoffSource == "fallback" {
+                            PiTaskStatusBadge(L10n.t("降级摘要", "Fallback"), tone: .warn)
+                        }
+                        if hasDetails {
+                            Image(systemName: showDetails ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Color.accentColor.opacity(0.75))
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
-                Rectangle().fill(Color.accentColor.opacity(0.25)).frame(height: 1)
+                Rectangle().fill(Color.accentColor.opacity(0.28)).frame(height: 1)
             }
-            if showNote && !handoffNote.isEmpty {
-                Text(handoffNote)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.accentColor.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            if showDetails && hasDetails {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let handoff {
+                        VStack(alignment: .leading, spacing: 5) {
+                            handoffFieldRow(L10n.t("当前进展", "Current State"), value: handoff.currentState)
+                            handoffFieldRow(L10n.t("下一步", "Next Action"), value: handoff.nextAction)
+                            if !handoff.blockers.isEmpty {
+                                handoffFieldRow(L10n.t("阻塞项", "Blockers"), value: handoff.blockers.joined(separator: "；"))
+                            }
+                            if !handoff.openQuestions.isEmpty {
+                                handoffFieldRow(L10n.t("待决问题", "Open Questions"), value: handoff.openQuestions.joined(separator: "；"))
+                            }
+                            if !handoff.keyRefs.isEmpty {
+                                handoffFieldRow(L10n.t("关键引用", "Key Refs"), value: handoff.keyRefs.joined(separator: ", "))
+                            }
+                        }
+                    } else if !handoffNote.isEmpty {
+                        Text(handoffNote)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+
+                    if !injectedContextPreview.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.14)) {
+                                    showInjectedContext.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: showInjectedContext ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text(L10n.t("查看新分段首轮模型实际收到的注入上下文", "Inspect actual injected context received by new segment"))
+                                        .font(.system(size: 10.5, weight: .medium))
+                                }
+                                .foregroundStyle(PiTaskTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showInjectedContext {
+                                ScrollView {
+                                    Text(injectedContextPreview)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 220)
+                                .padding(8)
+                                .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.accentColor.opacity(0.22), lineWidth: 1)
+                )
             }
         }
         .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private func handoffFieldRow(_ label: String, value: String) -> some View {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            HStack(alignment: .top, spacing: 6) {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 64, alignment: .leading)
+                Text(trimmed)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+// MARK: - In-Segment Compaction Boundary Divider
+
+public struct CompactionDividerView: View {
+    public let summary: String
+    @State private var showSummary = false
+
+    public init(summary: String) {
+        self.summary = summary
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Rectangle().fill(PiTaskTheme.warnColor.opacity(0.28)).frame(height: 1)
+                Button {
+                    if !summary.isEmpty {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            showSummary.toggle()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PiTaskTheme.warnColor)
+                        Text(
+                            summary.isEmpty
+                                ? L10n.t("上下文已压缩 · 以上内容模型仅持有摘要", "Context Compacted · Model holds summary only for content above")
+                                : L10n.t("上下文已压缩 · 以上内容模型仅持有摘要（点击查看摘要）", "Context Compacted · Model holds summary only (click to inspect)")
+                        )
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(PiTaskTheme.warnColor)
+                        .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+                Rectangle().fill(PiTaskTheme.warnColor.opacity(0.28)).frame(height: 1)
+            }
+
+            if showSummary && !summary.isEmpty {
+                ScrollView {
+                    Text(summary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 200)
+                .padding(9)
+                .background(PiTaskTheme.warnColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(PiTaskTheme.warnColor.opacity(0.22), lineWidth: 1)
+                )
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

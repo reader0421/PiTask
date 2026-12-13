@@ -1219,12 +1219,16 @@ public final class PiTaskAppState {
             pendingUIRequestsByTask[taskId]?.removeAll { $0.id == reqId }
 
         case let .relayCompleted(taskId, newSegment):
+            let refreshedBrief = loadTaskBrief(taskId: taskId)
             timelineByTask[taskId, default: []].append(
                 .relayDivider(
                     id: "relay-\(taskId)-\(newSegment.segmentIndex)",
                     segmentIndex: newSegment.segmentIndex,
                     relayReason: newSegment.relayReason,
-                    handoffNote: activeBrief?.lastHandoffNote ?? "",
+                    handoffNote: refreshedBrief?.lastHandoffNote ?? "",
+                    handoff: refreshedBrief?.lastHandoff,
+                    handoffSource: refreshedBrief?.lastHandoffSource ?? "",
+                    injectedContextPreview: "",
                     sealedAt: newSegment.createdAt
                 )
             )

@@ -130,9 +130,28 @@ function formatSecretsSection(brief: any): string | null {
 }
 
 function formatHandoffSection(brief: any): string | null {
+  const h = brief.last_handoff;
+  if (h && typeof h === "object") {
+    const lines: string[] = [];
+    if (h.current_state) lines.push(`- Current state: ${String(h.current_state).trim()}`);
+    if (h.next_action) lines.push(`- Next action: ${String(h.next_action).trim()}`);
+    if (Array.isArray(h.blockers) && h.blockers.length > 0) {
+      lines.push(`- Blockers: ${h.blockers.join("; ")}`);
+    }
+    if (Array.isArray(h.open_questions) && h.open_questions.length > 0) {
+      lines.push(`- Open questions: ${h.open_questions.join("; ")}`);
+    }
+    if (Array.isArray(h.key_refs) && h.key_refs.length > 0) {
+      lines.push(`- Key refs: ${h.key_refs.join(", ")}`);
+    }
+    if (lines.length > 0) {
+      return `## Previous Segment Handoff\n${lines.join("\n")}`;
+    }
+  }
   const note = typeof brief.last_handoff_note === "string" ? brief.last_handoff_note.trim() : "";
   if (!note) return null;
-  return `## Previous Segment Handoff\n${note}`;
+  const suffix = brief.last_handoff_source === "fallback" ? " (fallback excerpt)" : "";
+  return `## Previous Segment Handoff${suffix}\n${note}`;
 }
 
 export default function piTaskBridge(pi: any) {
@@ -620,6 +639,57 @@ export default function piTaskBridge(pi: any) {
       if (params.file_var) args.push("--file-var", params.file_var);
       args.push("--", ...params.command);
       return textResult(await runPiTask(args));
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_handoff",
+    label: "PiTask Structured Handoff",
+    description:
+      "Submit a structured handoff payload before a context relay. Call exactly once during Flush so the next segment inherits accurate state without truncation.",
+    parameters: {
+      type: "object",
+      required: ["current_state", "next_action"],
+      properties: {
+        current_state: {
+          type: "string",
+          maxLength: 400,
+          description: "Concise summary of where the task stands right now",
+        },
+        next_action: {
+          type: "string",
+          maxLength: 300,
+          description: "The immediate next step for the new segment",
+        },
+        blockers: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 5,
+          description: "Optional active blockers",
+        },
+        open_questions: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 5,
+          description: "Optional open questions awaiting decisions",
+        },
+        key_refs: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 10,
+          description: "Key file paths, checkpoint IDs, or list keys to inspect next",
+        },
+      },
+    },
+    async execute(_id: string, params: any) {
+      const payload = {
+        current_state: String(params?.current_state || "").trim(),
+        next_action: String(params?.next_action || "").trim(),
+        blockers: Array.isArray(params?.blockers) ? params.blockers.map(String) : [],
+        open_questions: Array.isArray(params?.open_questions) ? params.open_questions.map(String) : [],
+        key_refs: Array.isArray(params?.key_refs) ? params.key_refs.map(String) : [],
+      };
+      return textResult(await runPiTask(["task", "handoff", PITASK_TASK_ID, "--payload", JSON.stringify(payload)]));
     },
   });
 

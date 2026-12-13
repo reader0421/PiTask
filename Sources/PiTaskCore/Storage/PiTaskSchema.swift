@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 2
+    public static let currentVersion: Int32 = 3
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -19,6 +19,20 @@ public enum PiTaskSchema {
                 try db.execute("PRAGMA user_version = 2;")
             }
             current = 2
+        }
+        if current < 3 {
+            try db.inTransaction {
+                let cols = try db.query("PRAGMA table_info(task_stream_segments);")
+                let existingNames = Set(cols.compactMap { try? $0.string("name") })
+                if !existingNames.contains("handoff_json") {
+                    try db.execute("ALTER TABLE task_stream_segments ADD COLUMN handoff_json TEXT NOT NULL DEFAULT '';")
+                }
+                if !existingNames.contains("handoff_source") {
+                    try db.execute("ALTER TABLE task_stream_segments ADD COLUMN handoff_source TEXT NOT NULL DEFAULT '';")
+                }
+                try db.execute("PRAGMA user_version = 3;")
+            }
+            current = 3
         }
     }
 

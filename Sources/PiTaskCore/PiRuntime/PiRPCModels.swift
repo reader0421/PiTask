@@ -29,6 +29,74 @@ public enum ThinkingLevel: String, Codable, Sendable, CaseIterable {
     case xhigh
 }
 
+// MARK: - Structured Relay Handoff Payload
+
+public struct StructuredHandoff: Codable, Sendable, Equatable {
+    public var currentState: String
+    public var nextAction: String
+    public var blockers: [String]
+    public var openQuestions: [String]
+    public var keyRefs: [String]
+
+    public init(
+        currentState: String,
+        nextAction: String,
+        blockers: [String] = [],
+        openQuestions: [String] = [],
+        keyRefs: [String] = []
+    ) {
+        self.currentState = currentState
+        self.nextAction = nextAction
+        self.blockers = blockers
+        self.openQuestions = openQuestions
+        self.keyRefs = keyRefs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case currentState = "current_state"
+        case nextAction = "next_action"
+        case blockers
+        case openQuestions = "open_questions"
+        case keyRefs = "key_refs"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.currentState = try c.decodeIfPresent(String.self, forKey: .currentState) ?? ""
+        self.nextAction = try c.decodeIfPresent(String.self, forKey: .nextAction) ?? ""
+        self.blockers = try c.decodeIfPresent([String].self, forKey: .blockers) ?? []
+        self.openQuestions = try c.decodeIfPresent([String].self, forKey: .openQuestions) ?? []
+        self.keyRefs = try c.decodeIfPresent([String].self, forKey: .keyRefs) ?? []
+    }
+
+    public var summaryText: String {
+        var parts: [String] = []
+        let cs = currentState.trimmingCharacters(in: .whitespacesAndNewlines)
+        let na = nextAction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cs.isEmpty { parts.append(cs) }
+        if !na.isEmpty { parts.append("Next: \(na)") }
+        return parts.joined(separator: " | ")
+    }
+
+    public var formattedMarkdown: String {
+        var lines: [String] = []
+        let cs = currentState.trimmingCharacters(in: .whitespacesAndNewlines)
+        let na = nextAction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cs.isEmpty { lines.append("- Current state: \(cs)") }
+        if !na.isEmpty { lines.append("- Next action: \(na)") }
+        if !blockers.isEmpty {
+            lines.append("- Blockers: " + blockers.joined(separator: "; "))
+        }
+        if !openQuestions.isEmpty {
+            lines.append("- Open questions: " + openQuestions.joined(separator: "; "))
+        }
+        if !keyRefs.isEmpty {
+            lines.append("- Key refs: " + keyRefs.joined(separator: ", "))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 // MARK: - Segmented Stream Index Record (`task_stream_segments`)
 
 public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
@@ -38,12 +106,53 @@ public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
     public var jsonlPath: String
     public var relayReason: String
     public var handoffNote: String
+    public var handoffJson: String
+    public var handoffSource: String
     public var tokensBeforeRelay: Int
     public var provider: String
     public var modelId: String
     public var isActive: Bool
     public var createdAt: String
     public var sealedAt: String?
+
+    public init(
+        id: Int64,
+        taskId: String,
+        segmentIndex: Int,
+        jsonlPath: String,
+        relayReason: String,
+        handoffNote: String,
+        handoffJson: String = "",
+        handoffSource: String = "",
+        tokensBeforeRelay: Int,
+        provider: String,
+        modelId: String,
+        isActive: Bool,
+        createdAt: String,
+        sealedAt: String?
+    ) {
+        self.id = id
+        self.taskId = taskId
+        self.segmentIndex = segmentIndex
+        self.jsonlPath = jsonlPath
+        self.relayReason = relayReason
+        self.handoffNote = handoffNote
+        self.handoffJson = handoffJson
+        self.handoffSource = handoffSource
+        self.tokensBeforeRelay = tokensBeforeRelay
+        self.provider = provider
+        self.modelId = modelId
+        self.isActive = isActive
+        self.createdAt = createdAt
+        self.sealedAt = sealedAt
+    }
+
+    public var parsedHandoff: StructuredHandoff? {
+        guard !handoffJson.isEmpty,
+              let data = handoffJson.data(using: .utf8)
+        else { return nil }
+        return try? JSONDecoder().decode(StructuredHandoff.self, from: data)
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -52,6 +161,8 @@ public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
         case jsonlPath = "jsonl_path"
         case relayReason = "relay_reason"
         case handoffNote = "handoff_note"
+        case handoffJson = "handoff_json"
+        case handoffSource = "handoff_source"
         case tokensBeforeRelay = "tokens_before_relay"
         case provider
         case modelId = "model_id"
@@ -98,13 +209,24 @@ public struct PiImageContent: Codable, Sendable, Equatable, Identifiable {
 public enum StreamTimelineEntry: Sendable, Equatable, Identifiable {
     case message(id: String, segmentIndex: Int, role: String, text: String, thinking: String, images: [PiImageContent], timestamp: String)
     case toolActivity(id: String, segmentIndex: Int, toolName: String, summary: String, isPiTaskTool: Bool, isError: Bool, images: [PiImageContent], timestamp: String)
-    case relayDivider(id: String, segmentIndex: Int, relayReason: String, handoffNote: String, sealedAt: String)
+    case relayDivider(
+        id: String,
+        segmentIndex: Int,
+        relayReason: String,
+        handoffNote: String,
+        handoff: StructuredHandoff?,
+        handoffSource: String,
+        injectedContextPreview: String,
+        sealedAt: String
+    )
+    case compactionDivider(id: String, segmentIndex: Int, summary: String, timestamp: String)
 
     public var id: String {
         switch self {
         case let .message(id, _, _, _, _, _, _): return id
         case let .toolActivity(id, _, _, _, _, _, _, _): return id
-        case let .relayDivider(id, _, _, _, _): return id
+        case let .relayDivider(id, _, _, _, _, _, _, _): return id
+        case let .compactionDivider(id, _, _, _): return id
         }
     }
 }

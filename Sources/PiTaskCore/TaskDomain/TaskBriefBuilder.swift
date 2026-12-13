@@ -81,10 +81,10 @@ public final class TaskBriefBuilder: Sendable {
             now: now
         ).map { $0.aiSafeSummary(asOf: now) }
 
-        // 8. Active segment & previous handoff note (if segment_index > 1)
+        // 8. Active segment & previous handoff note / structured handoff (if segment_index > 1)
         let segRows = try taskStore.db.query(
             """
-            SELECT segment_index, handoff_note, is_active
+            SELECT segment_index, handoff_note, handoff_json, handoff_source, is_active
             FROM task_stream_segments
             WHERE task_id = ?
             ORDER BY segment_index DESC
@@ -94,12 +94,23 @@ public final class TaskBriefBuilder: Sendable {
         )
         var activeSegmentIndex = 1
         var lastHandoffNote: String?
+        var lastHandoff: StructuredHandoff?
+        var lastHandoffSource: String?
         if let latest = segRows.first {
             activeSegmentIndex = try latest.int("segment_index")
             if activeSegmentIndex > 1, segRows.count >= 2 {
-                let prevNote = try segRows[1].string("handoff_note").trimmingCharacters(in: .whitespacesAndNewlines)
+                let prev = segRows[1]
+                let prevNote = try prev.string("handoff_note").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !prevNote.isEmpty {
                     lastHandoffNote = prevNote
+                }
+                let prevJson = ((try? prev.string("handoff_json")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !prevJson.isEmpty, let data = prevJson.data(using: .utf8) {
+                    lastHandoff = try? JSONDecoder().decode(StructuredHandoff.self, from: data)
+                }
+                let prevSource = ((try? prev.string("handoff_source")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !prevSource.isEmpty {
+                    lastHandoffSource = prevSource
                 }
             }
         }
@@ -118,7 +129,9 @@ public final class TaskBriefBuilder: Sendable {
             openTodos: openTodos,
             availableSecrets: availableSecrets,
             activeSegmentIndex: activeSegmentIndex,
-            lastHandoffNote: lastHandoffNote
+            lastHandoffNote: lastHandoffNote,
+            lastHandoff: lastHandoff,
+            lastHandoffSource: lastHandoffSource
         )
     }
 

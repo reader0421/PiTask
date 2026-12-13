@@ -87,15 +87,29 @@ struct StreamAnchorItem: Identifiable, Equatable {
     static func extract(from timeline: [StreamTimelineEntry]) -> [StreamAnchorItem] {
         let rawItems: [StreamAnchorItem] = timeline.compactMap { entry in
             switch entry {
-            case let .relayDivider(id, segIdx, _, handoffNote, sealedAt):
+            case let .relayDivider(id, segIdx, _, handoffNote, handoff, _, _, sealedAt):
+                let displaySub = handoff?.summaryText.isEmpty == false
+                    ? handoff!.summaryText
+                    : (handoffNote.isEmpty ? L10n.t("开启新上下文分段", "Fresh context segment") : handoffNote)
                 return StreamAnchorItem(
                     id: id,
                     kind: .relay,
                     iconName: StreamAnchorKind.relay.icon,
                     title: L10n.t("结构化接力 · 第 \(segIdx) 段", "Structured Relay · Seg #\(segIdx)"),
-                    subtitle: handoffNote.isEmpty ? L10n.t("开启新上下文分段", "Fresh context segment") : handoffNote,
+                    subtitle: displaySub,
                     tint: StreamAnchorKind.relay.color,
                     timestamp: sealedAt
+                )
+
+            case let .compactionDivider(id, _, summary, timestamp):
+                return StreamAnchorItem(
+                    id: id,
+                    kind: .relay,
+                    iconName: "arrow.down.right.and.arrow.up.left",
+                    title: L10n.t("段内压缩", "Compaction"),
+                    subtitle: summary.isEmpty ? L10n.t("以上内容已折叠为摘要", "Content above compacted") : String(summary.prefix(120)),
+                    tint: PiTaskTheme.warnColor,
+                    timestamp: timestamp
                 )
 
             case let .toolActivity(id, _, toolName, summary, isPiTaskTool, isError, _, timestamp):

@@ -424,6 +424,39 @@ struct PiTaskCLI {
                 print("Archived task \(task.id) -> \(task.path)")
             }
 
+        case "handoff":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            let handoff: StructuredHandoff
+            if let payload = parsed.option("payload"), !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let data = payload.data(using: .utf8) else {
+                    throw PiTaskError.invalidInput("Invalid UTF-8 in --payload.")
+                }
+                handoff = try JSONDecoder().decode(StructuredHandoff.self, from: data)
+            } else {
+                let currentState = try parsed.requireOption("current-state")
+                let nextAction = try parsed.requireOption("next-action")
+                handoff = StructuredHandoff(
+                    currentState: currentState,
+                    nextAction: nextAction,
+                    blockers: parsed.optionList("blocker"),
+                    openQuestions: parsed.optionList("open-question"),
+                    keyRefs: parsed.optionList("key-ref")
+                )
+            }
+            let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+            let updated = try segStore.savePendingHandoff(taskId: id, handoff: handoff)
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: id)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON([
+                    "task_id": JSONValue.string(id),
+                    "segment_index": JSONValue.number(Double(updated.segmentIndex)),
+                    "handoff_source": JSONValue.string(updated.handoffSource),
+                    "handoff_note": JSONValue.string(updated.handoffNote),
+                ])
+            } else {
+                print("Saved structured handoff for \(id) (segment #\(updated.segmentIndex))")
+            }
+
         default:
             throw PiTaskError.invalidInput("Unknown `task` subcommand '\(sub)'.")
         }

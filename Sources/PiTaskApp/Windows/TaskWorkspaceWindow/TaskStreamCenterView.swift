@@ -34,6 +34,12 @@ struct TaskStreamCenterView: View {
             let pendingSecrets = appState.pendingSecretSlotsForSelectedTask
             let anchors = StreamAnchorItem.extract(from: timeline)
             let hasAnchorRail = anchors.count >= 2
+            let lastContextBoundaryIndex: Int? = timeline.lastIndex { entry in
+                switch entry {
+                case .relayDivider, .compactionDivider: return true
+                default: return false
+                }
+            }
 
             VStack(spacing: 0) {
                 streamControlBar(taskId: taskId, brief: brief, status: status)
@@ -52,8 +58,18 @@ struct TaskStreamCenterView: View {
                                 .padding(.top, 56)
                             }
 
-                            ForEach(timeline) { entry in
+                            ForEach(Array(timeline.enumerated()), id: \.element.id) { idx, entry in
+                                let isBeforeContextBoundary = lastContextBoundaryIndex.map { idx < $0 } ?? false
                                 timelineEntryView(entry, taskDir: brief.taskDir)
+                                    .padding(.leading, isBeforeContextBoundary ? 10 : 0)
+                                    .overlay(alignment: .leading) {
+                                        if isBeforeContextBoundary {
+                                            RoundedRectangle(cornerRadius: 1)
+                                                .fill(Color.secondary.opacity(0.22))
+                                                .frame(width: 2)
+                                        }
+                                    }
+                                    .opacity(isBeforeContextBoundary && highlightedEntryId != entry.id ? 0.72 : 1.0)
                                     .id(entry.id)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -199,7 +215,15 @@ struct TaskStreamCenterView: View {
                     if let project = brief.project {
                         PiTaskStatusBadge(project.name, tone: .tinted(PiTaskModuleAccent.project.color))
                     }
-                    PiTaskStatusBadge(L10n.t("第 \(brief.activeSegmentIndex) 段", "Seg #\(brief.activeSegmentIndex)"), tone: .neutral)
+                    let segCompactions = appState.sessionStatsByTask[taskId]?.compactionCountSinceRelay ?? 0
+                    let visibilityLabel = segCompactions > 0
+                        ? L10n.t("可见：第 \(brief.activeSegmentIndex) 段 · 压缩 \(segCompactions) 次", "Visible: Seg #\(brief.activeSegmentIndex) · \(segCompactions) compactions")
+                        : L10n.t("可见：第 \(brief.activeSegmentIndex) 段", "Visible: Seg #\(brief.activeSegmentIndex)")
+                    PiTaskStatusBadge(visibilityLabel, tone: .neutral)
+                        .help(L10n.t(
+                            "模型当前仅直接可见本分段最新压缩点之后的内容；此前历史已封存或折叠为摘要。",
+                            "The model directly sees content after the latest relay/compaction boundary in this segment."
+                        ))
                 }
             }
 
@@ -345,8 +369,17 @@ struct TaskStreamCenterView: View {
                 }
             }
 
-        case let .relayDivider(_, segIdx, _, handoffNote, _):
-            RelayDividerView(segmentIndex: segIdx, handoffNote: handoffNote)
+        case let .relayDivider(_, segIdx, _, handoffNote, handoff, handoffSource, injectedPreview, _):
+            RelayDividerView(
+                segmentIndex: segIdx,
+                handoffNote: handoffNote,
+                handoff: handoff,
+                handoffSource: handoffSource,
+                injectedContextPreview: injectedPreview
+            )
+
+        case let .compactionDivider(_, _, summary, _):
+            CompactionDividerView(summary: summary)
         }
     }
 

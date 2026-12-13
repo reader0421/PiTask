@@ -561,6 +561,8 @@ public struct TaskBrief: Codable, Sendable, Equatable {
     public var availableSecrets: [EphemeralConfigSummary]
     public var activeSegmentIndex: Int
     public var lastHandoffNote: String?
+    public var lastHandoff: StructuredHandoff?
+    public var lastHandoffSource: String?
 
     enum CodingKeys: String, CodingKey {
         case task
@@ -577,5 +579,7 @@ public struct TaskBrief: Codable, Sendable, Equatable {
         case availableSecrets = "available_secrets"
         case activeSegmentIndex = "active_segment_index"
         case lastHandoffNote = "last_handoff_note"
+        case lastHandoff = "last_handoff"
+        case lastHandoffSource = "last_handoff_source"
     }
 }

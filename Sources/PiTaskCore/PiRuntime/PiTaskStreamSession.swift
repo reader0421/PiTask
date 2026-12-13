@@ -478,21 +478,53 @@ public actor PiTaskStreamSession {
 
         await setStatus(.relaying)
         var handoffNote = ""
+        var handoffJson = ""
+        var handoffSource = ""
 
         if !skipFlushPrompt, process?.isRunning == true {
             let flushInstruction = """
             [PiTask Structured Relay — Step 1/3: Flush]
-            Before rotating to a fresh context segment, check whether any important conclusions, progress, \
-            milestones, checkpoints, or list entries from this segment have not yet been persisted via \
-            pitask_checkpoint / pitask_milestone / pitask_list. Persist them now, then reply with a concise \
-            handoff note (<= 200 chars) summarizing the current blocker or immediate next step.
+            Before rotating to a fresh context segment, persist any unrecorded milestones, checkpoints, \
+            or structured list updates via pitask_checkpoint / pitask_milestone / pitask_list. \
+            Then call `pitask_handoff` ONCE with `current_state`, `next_action`, and any `blockers`, \
+            `open_questions`, or `key_refs`.
             """
             let waiterTask = Task<String, Error> {
                 try await self.waitForNextAgentEnd()
             }
             _ = try await sendCommand(type: "prompt", payload: ["message": .string(flushInstruction)])
-            let captured = try await waiterTask.value
-            handoffNote = String(captured.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+            var captured = try await waiterTask.value
+
+            // Check if the model submitted structured handoff via `pitask_handoff`
+            var activeAfterFlush = try? segmentStore.activeSegment(taskId: taskId)
+            if activeAfterFlush?.handoffJson.isEmpty ?? true {
+                // Retry once with an explicit reminder
+                let retryInstruction = """
+                [PiTask Structured Relay — Handoff Required]
+                Please call the `pitask_handoff` tool now with `current_state` and `next_action` so the next segment receives a structured handoff.
+                """
+                let retryWaiter = Task<String, Error> {
+                    try await self.waitForNextAgentEnd()
+                }
+                _ = try await sendCommand(type: "prompt", payload: ["message": .string(retryInstruction)])
+                let retryCaptured = try await retryWaiter.value
+                if !retryCaptured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    captured = retryCaptured
+                }
+                activeAfterFlush = try? segmentStore.activeSegment(taskId: taskId)
+            }
+
+            if let seg = activeAfterFlush, !seg.handoffJson.isEmpty {
+                handoffJson = seg.handoffJson
+                handoffNote = seg.handoffNote
+                handoffSource = "structured"
+            } else {
+                handoffNote = Self.truncateAtSentenceBoundary(
+                    captured.trimmingCharacters(in: .whitespacesAndNewlines),
+                    maxLength: 320
+                )
+                handoffSource = "fallback"
+            }
         }
 
         // Step 2: Seal & Rotate
@@ -500,6 +532,8 @@ public actor PiTaskStreamSession {
             taskId: taskId,
             relayReason: reason,
             handoffNote: handoffNote,
+            handoffJson: handoffJson,
+            handoffSource: handoffSource,
             tokensBeforeRelay: lastUsage?.totalTokens ?? 0,
             provider: lastProvider,
             modelId: lastModelId
@@ -867,5 +901,21 @@ public actor PiTaskStreamSession {
         for w in waiters {
             w.resume(throwing: error)
         }
+    }
+
+    /// Truncates fallback handoff text cleanly on a sentence or newline boundary rather than mid-sentence.
+    public static func truncateAtSentenceBoundary(_ text: String, maxLength: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard maxLength > 1, trimmed.count > maxLength else { return trimmed }
+        let prefix = String(trimmed.prefix(maxLength))
+        let boundaryChars: Set<Character> = ["。", "！", "？", ".", "!", "?", "\n"]
+        let minUseful = max(12, min(maxLength / 4, 24))
+        if let lastBoundary = prefix.lastIndex(where: { boundaryChars.contains($0) }) {
+            let candidate = String(prefix[...lastBoundary]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if candidate.count >= minUseful {
+                return candidate
+            }
+        }
+        return String(trimmed.prefix(maxLength - 1)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 }
