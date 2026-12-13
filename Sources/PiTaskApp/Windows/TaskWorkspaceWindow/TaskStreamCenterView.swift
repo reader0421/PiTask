@@ -4,6 +4,11 @@ import PiTaskDesignSystem
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct ScrollBottomState: Equatable {
+    var isNearBottom: Bool
+    var hasOverflow: Bool
+}
+
 struct TaskStreamCenterView: View {
     @Bindable var appState: PiTaskAppState
     @Environment(\.openWindow) private var openWindow
@@ -21,6 +26,8 @@ struct TaskStreamCenterView: View {
     @State private var showUsagePopover = false
     @State private var highlightedEntryId: String?
     @State private var streamPaneWidth: CGFloat = 820
+    @State private var isNearBottom: Bool = true
+    @State private var hasScrollableOverflow: Bool = false
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -46,139 +53,189 @@ struct TaskStreamCenterView: View {
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 20) {
-                            if timeline.isEmpty && liveText.isEmpty && liveThinking.isEmpty {
-                                PiTaskEmptyState(
-                                    icon: "sparkles",
-                                    title: L10n.t("开始推进「\(brief.task.title)」", "Start \"\(brief.task.title)\""),
-                                    subtitle: L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
-                                    accent: PiTaskModuleAccent.task.color
-                                )
-                                .padding(.top, 56)
-                            }
-
-                            ForEach(Array(timeline.enumerated()), id: \.element.id) { idx, entry in
-                                let isBeforeContextBoundary = lastContextBoundaryIndex.map { idx < $0 } ?? false
-                                timelineEntryView(entry, taskDir: brief.taskDir)
-                                    .padding(.leading, isBeforeContextBoundary ? 10 : 0)
-                                    .overlay(alignment: .leading) {
-                                        if isBeforeContextBoundary {
-                                            RoundedRectangle(cornerRadius: 1)
-                                                .fill(Color.secondary.opacity(0.22))
-                                                .frame(width: 2)
-                                        }
-                                    }
-                                    .opacity(isBeforeContextBoundary && highlightedEntryId != entry.id ? 0.72 : 1.0)
-                                    .id(entry.id)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .stroke(highlightedEntryId == entry.id ? PiTaskTheme.accent.opacity(0.65) : Color.clear, lineWidth: 2)
-                                            .padding(-4)
+                    ZStack(alignment: .bottom) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 20) {
+                                if timeline.isEmpty && liveText.isEmpty && liveThinking.isEmpty {
+                                    PiTaskEmptyState(
+                                        icon: "sparkles",
+                                        title: L10n.t("开始推进「\(brief.task.title)」", "Start \"\(brief.task.title)\""),
+                                        subtitle: L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
+                                        accent: PiTaskModuleAccent.task.color
                                     )
-                                    .animation(.easeOut(duration: 0.25), value: highlightedEntryId)
-                            }
+                                    .padding(.top, 56)
+                                }
 
-                            // Live streaming assistant turn (frameless editorial prose)
-                            if status == .running || !liveText.isEmpty || !liveThinking.isEmpty {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    if !liveThinking.isEmpty {
-                                        ThinkingBlockView(thinking: liveThinking)
-                                    }
-                                    if !liveText.isEmpty {
-                                        StreamingMarkdownView(
-                                            liveText,
-                                            baseDirectory: brief.taskDir,
-                                            onPreviewImage: { title, img, path in
-                                                previewImageItem = MediaPreviewItem(title: title, image: img, filePath: path)
-                                            },
-                                            onOpenLocalPath: { path, line in
-                                                openLocalPathInApp(path: path, line: line, taskDir: brief.taskDir)
+                                ForEach(Array(timeline.enumerated()), id: \.element.id) { idx, entry in
+                                    let isBeforeContextBoundary = lastContextBoundaryIndex.map { idx < $0 } ?? false
+                                    timelineEntryView(entry, taskDir: brief.taskDir)
+                                        .padding(.leading, isBeforeContextBoundary ? 10 : 0)
+                                        .overlay(alignment: .leading) {
+                                            if isBeforeContextBoundary {
+                                                RoundedRectangle(cornerRadius: 1)
+                                                    .fill(Color.secondary.opacity(0.22))
+                                                    .frame(width: 2)
                                             }
-                                        )
-                                    }
-                                    if status == .running {
-                                        HStack(spacing: 6) {
-                                            ProgressView()
-                                                .controlSize(.mini)
-                                            Text(liveText.isEmpty
-                                                 ? L10n.t("正在思考…", "Thinking…")
-                                                 : L10n.t("正在生成…", "Generating…"))
-                                                .font(.system(size: 11.5))
-                                                .foregroundStyle(.secondary)
                                         }
-                                        .padding(.top, 2)
+                                        .opacity(isBeforeContextBoundary && highlightedEntryId != entry.id ? 0.72 : 1.0)
+                                        .id(entry.id)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .stroke(highlightedEntryId == entry.id ? PiTaskTheme.accent.opacity(0.65) : Color.clear, lineWidth: 2)
+                                                .padding(-4)
+                                        )
+                                        .animation(.easeOut(duration: 0.25), value: highlightedEntryId)
+                                }
+
+                                // Live streaming assistant turn (frameless editorial prose)
+                                if status == .running || !liveText.isEmpty || !liveThinking.isEmpty {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        if !liveThinking.isEmpty {
+                                            ThinkingBlockView(thinking: liveThinking)
+                                        }
+                                        if !liveText.isEmpty {
+                                            StreamingMarkdownView(
+                                                liveText,
+                                                baseDirectory: brief.taskDir,
+                                                onPreviewImage: { title, img, path in
+                                                    previewImageItem = MediaPreviewItem(title: title, image: img, filePath: path)
+                                                },
+                                                onOpenLocalPath: { path, line in
+                                                    openLocalPathInApp(path: path, line: line, taskDir: brief.taskDir)
+                                                }
+                                            )
+                                        }
+                                        if status == .running {
+                                            HStack(spacing: 6) {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                                Text(liveText.isEmpty
+                                                     ? L10n.t("正在思考…", "Thinking…")
+                                                     : L10n.t("正在生成…", "Generating…"))
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .padding(.top, 2)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+
+                                // Inline blocking extension_ui cards (e.g., subtask confirm)
+                                ForEach(uiRequests) { req in
+                                    InlineExtensionUICard(request: req) { response in
+                                        appState.respondToUIRequest(taskId: taskId, response: response)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
 
-                            // Inline blocking extension_ui cards (e.g., subtask confirm)
-                            ForEach(uiRequests) { req in
-                                InlineExtensionUICard(request: req) { response in
-                                    appState.respondToUIRequest(taskId: taskId, response: response)
+                                // Inline zero-leak ephemeral secret cards (direct 0600 save; never touches RPC)
+                                ForEach(pendingSecrets) { slot in
+                                    InlineSecretRequestCard(
+                                        slot: slot,
+                                        onSave: { values, fileContent, ttl in
+                                            appState.saveSecretSlot(id: slot.id, values: values, fileContent: fileContent, ttlSeconds: ttl)
+                                        },
+                                        onCancel: {
+                                            appState.dismissedSecretSlotIds.insert(slot.id)
+                                        }
+                                    )
                                 }
-                            }
 
-                            // Inline zero-leak ephemeral secret cards (direct 0600 save; never touches RPC)
-                            ForEach(pendingSecrets) { slot in
-                                InlineSecretRequestCard(
-                                    slot: slot,
-                                    onSave: { values, fileContent, ttl in
-                                        appState.saveSecretSlot(id: slot.id, values: values, fileContent: fileContent, ttlSeconds: ttl)
-                                    },
-                                    onCancel: {
-                                        appState.dismissedSecretSlotIds.insert(slot.id)
-                                    }
-                                )
+                                // Reserve breathing room beneath the floating composer pill
+                                Color.clear
+                                    .frame(height: composerHeight + (attachedPaths.isEmpty ? 108 : 156))
+                                    .id("stream-bottom")
                             }
-
-                            Color.clear.frame(height: 12).id("stream-bottom")
+                            .frame(maxWidth: readingColumnMaxWidth, alignment: .leading)
+                            .padding(.leading, hasAnchorRail ? 48 : 28)
+                            .padding(.trailing, 28)
+                            .padding(.top, 20)
+                            .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .frame(maxWidth: readingColumnMaxWidth, alignment: .leading)
-                        .padding(.leading, hasAnchorRail ? 48 : 28)
-                        .padding(.trailing, 28)
-                        .padding(.vertical, 20)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    .defaultScrollAnchor(.bottom)
-                    .id("stream-scroll-\(taskId)")
-                    .onAppear {
-                        DispatchQueue.main.async {
+                        .defaultScrollAnchor(.bottom)
+                        .onScrollGeometryChange(for: ScrollBottomState.self) { geo in
+                            let overflow = geo.contentSize.height > geo.containerSize.height + 40
+                            let distanceToBottom = geo.contentSize.height - (geo.contentOffset.y + geo.containerSize.height)
+                            return ScrollBottomState(isNearBottom: distanceToBottom <= 96, hasOverflow: overflow)
+                        } action: { _, newState in
+                            if isNearBottom != newState.isNearBottom {
+                                isNearBottom = newState.isNearBottom
+                            }
+                            if hasScrollableOverflow != newState.hasOverflow {
+                                hasScrollableOverflow = newState.hasOverflow
+                            }
+                        }
+                        .id("stream-scroll-\(taskId)")
+                        .onAppear {
+                            isNearBottom = true
+                            DispatchQueue.main.async {
+                                proxy.scrollTo("stream-bottom", anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: taskId) { _, _ in
+                            isNearBottom = true
+                            DispatchQueue.main.async {
+                                proxy.scrollTo("stream-bottom", anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: timeline.count) { _, _ in
+                            guard isNearBottom else { return }
+                            withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("stream-bottom", anchor: .bottom) }
+                        }
+                        .onChange(of: liveText.count) { _, _ in
+                            guard isNearBottom else { return }
                             proxy.scrollTo("stream-bottom", anchor: .bottom)
                         }
-                    }
-                    .onChange(of: taskId) { _, _ in
-                        DispatchQueue.main.async {
-                            proxy.scrollTo("stream-bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: timeline.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("stream-bottom", anchor: .bottom) }
-                    }
-                    .onChange(of: liveText.count) { _, _ in
-                        proxy.scrollTo("stream-bottom", anchor: .bottom)
-                    }
-                    .overlay(alignment: .leading) {
-                        if hasAnchorRail {
-                            StreamAnchorRailView(anchors: anchors) { targetId in
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    proxy.scrollTo(targetId, anchor: .top)
-                                }
-                                highlightedEntryId = targetId
-                                Task {
-                                    try? await Task.sleep(nanoseconds: 1_400_000_000)
-                                    if highlightedEntryId == targetId {
-                                        highlightedEntryId = nil
+                        .overlay(alignment: .leading) {
+                            if hasAnchorRail {
+                                StreamAnchorRailView(anchors: anchors) { targetId in
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        proxy.scrollTo(targetId, anchor: .top)
+                                    }
+                                    highlightedEntryId = targetId
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                                        if highlightedEntryId == targetId {
+                                            highlightedEntryId = nil
+                                        }
                                     }
                                 }
+                                .padding(.vertical, 12)
                             }
-                            .padding(.vertical, 12)
                         }
+
+                        VStack(spacing: 8) {
+                            if !isNearBottom && hasScrollableOverflow {
+                                Button {
+                                    isNearBottom = true
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        proxy.scrollTo("stream-bottom", anchor: .bottom)
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "arrow.down")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text(L10n.t("回到底部", "Jump to bottom"))
+                                            .font(.system(size: 11.5, weight: .medium))
+                                    }
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(.regularMaterial)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                                }
+                                .buttonStyle(.plain)
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                                .help(L10n.t("一键滚动到最新对话底部", "Scroll to the bottom of the conversation"))
+                            }
+
+                            floatingComposer(taskId: taskId, status: status, hasAnchorRail: hasAnchorRail)
+                        }
+                        .animation(.easeOut(duration: 0.16), value: isNearBottom)
                     }
                 }
-
-                floatingComposer(taskId: taskId, status: status, hasAnchorRail: hasAnchorRail)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { streamPaneWidth = $0 }
             .onAppear {

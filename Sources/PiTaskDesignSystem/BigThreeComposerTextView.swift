@@ -118,9 +118,35 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
     public final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: BigThreeComposerTextView
         weak var textView: ComposerNSTextView?
+        nonisolated(unsafe) private var mouseDownMonitor: Any?
 
         init(_ parent: BigThreeComposerTextView) {
             self.parent = parent
+            super.init()
+            self.mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                guard let self,
+                      let tv = self.textView,
+                      let win = tv.window,
+                      event.window === win,
+                      win.firstResponder === tv
+                else {
+                    return event
+                }
+                let hitView = tv.enclosingScrollView ?? tv
+                let pointInComposer = hitView.convert(event.locationInWindow, from: nil)
+                if !hitView.bounds.contains(pointInComposer) {
+                    // Release NSTextView firstResponder BEFORE the click reaches SwiftUI TextSelection
+                    // so drag-selecting text in the stream content works on the very first drag.
+                    win.makeFirstResponder(nil)
+                }
+                return event
+            }
+        }
+
+        deinit {
+            if let monitor = mouseDownMonitor {
+                NSEvent.removeMonitor(monitor)
+            }
         }
 
         public func textDidChange(_ notification: Notification) {
