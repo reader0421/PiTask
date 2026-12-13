@@ -1,0 +1,35 @@
+import Testing
+@testable import PiTaskCore
+
+struct StreamTimelineRowTests {
+    private func tool(_ name: String, _ id: String, segment: Int = 1, failed: Bool = false) -> StreamTimelineEntry {
+        .toolActivity(id: id, segmentIndex: segment, toolName: name, summary: "Running…", isPiTaskTool: name.hasPrefix("pitask_"), isError: failed, images: [], timestamp: "")
+    }
+
+    @Test func groupKeepsStableIdentityAndOrder() {
+        let thought = StreamTimelineEntry.message(id: "a", segmentIndex: 1, role: "assistant", text: "", thinking: "thought", images: [], timestamp: "")
+        let chain = [thought, tool("read", "b"), tool("edit", "c"), tool("write", "d"), tool("read", "e"), tool("bash", "f")]
+        let rows = StreamTimelineRow.make(from: chain)
+        #expect(rows.count == 1)
+        #expect(rows.first?.id == StreamTimelineRow.make(from: Array(chain.prefix(2))).first?.id)
+        #expect(rows.first?.thoughts == 1)
+        #expect(rows.first?.tools == ["read": 2, "edit": 1, "write": 1, "bash": 1])
+        #expect(rows.first?.runningTool == "bash")
+        #expect(rows.flatMap { chain[$0.range] } == chain)
+    }
+
+    @Test func neverHideConversationErrorsOrAnchors() {
+        let boundaries: [StreamTimelineEntry] = [
+            .message(id: "user", segmentIndex: 1, role: "user", text: "question", thinking: "", images: [], timestamp: ""),
+            .message(id: "reply", segmentIndex: 1, role: "assistant", text: "answer", thinking: "thought", images: [], timestamp: ""),
+            .message(id: "err", segmentIndex: 1, role: "error", text: "429", thinking: "", images: [], timestamp: ""),
+            tool("bash", "failed", failed: true), tool("pitask_checkpoint", "checkpoint"), tool("other", "custom"),
+            .compactionDivider(id: "divider", segmentIndex: 1, summary: "", timestamp: "")
+        ]
+        for boundary in boundaries {
+            let entries = [tool("read", "a"), tool("bash", "b"), boundary, tool("edit", "c"), tool("write", "d"), tool("bash", "e", segment: 2)]
+            let rows = StreamTimelineRow.make(from: entries)
+            #expect(rows.map(\.range) == [0..<2, 2..<3, 3..<5, 5..<6])
+        }
+    }
+}

@@ -79,9 +79,20 @@ struct TaskStreamCenterView: View {
                                     .padding(.top, 56)
                                 }
 
-                                ForEach(Array(timeline.enumerated()), id: \.element.id) { idx, entry in
-                                    let isBeforeContextBoundary = lastContextBoundaryIndex.map { idx < $0 } ?? false
-                                    timelineEntryView(entry, taskDir: brief.taskDir)
+                                ForEach(StreamTimelineRow.make(from: timeline)) { row in
+                                    let entry = timeline[row.range.lowerBound]
+                                    let isBeforeContextBoundary = lastContextBoundaryIndex.map { row.range.lowerBound < $0 } ?? false
+                                    Group {
+                                        if row.isGroup {
+                                            ExecutionSummaryRow(row: row) {
+                                                ForEach(timeline[row.range]) { step in
+                                                    timelineEntryView(step, taskDir: brief.taskDir)
+                                                }
+                                            }
+                                        } else {
+                                            timelineEntryView(entry, taskDir: brief.taskDir)
+                                        }
+                                    }
                                         .padding(.leading, isBeforeContextBoundary ? 10 : 0)
                                         .overlay(alignment: .leading) {
                                             if isBeforeContextBoundary {
