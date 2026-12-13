@@ -53,6 +53,7 @@ struct SettingsWindowView: View {
     @State private var blockSecretDirectoryAccess: Bool = true
     @State private var sandboxEnabled: Bool = true
     @State private var sandboxProtectSsh: Bool = true
+    @State private var sandboxExtraWritablePathsText: String = ""
 
     @State private var piProbeStatus: String?
     @State private var piProbeOK: Bool = false
@@ -391,6 +392,27 @@ struct SettingsWindowView: View {
             .font(.system(size: 12))
             .disabled(!sandboxEnabled)
 
+            PiTaskFormField(
+                L10n.t("沙箱附加可写目录（每行一个路径）", "Sandbox Extra Writable Paths (one per line)"),
+                hint: L10n.t(
+                    "交互模式下放行写权限（如 MCP 工具本地状态库 ~/Library/Application Support/xxx）；受限模式下仍保持只读，重启对应任务会话生效。",
+                    "Writable in interactive mode (e.g. MCP state dirs like ~/Library/Application Support/xxx); read-only in restricted mode. Restart task session to apply."
+                )
+            ) {
+                TextEditor(text: $sandboxExtraWritablePathsText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .frame(minHeight: 56, maxHeight: 110)
+                    .padding(6)
+                    .scrollContentBackground(.hidden)
+                    .background(PiTaskTheme.surfaceElevated.opacity(0.6))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                    )
+                    .disabled(!sandboxEnabled)
+            }
+
             Toggle(
                 L10n.t(
                     "自动唤醒轮启用受限模式（无人值守时拦截绑定仓库写入、高危 Bash 与自动派发子任务）",
@@ -701,6 +723,7 @@ struct SettingsWindowView: View {
         blockSecretDirectoryAccess = cfg.blockSecretDirectoryAccess
         sandboxEnabled = cfg.sandboxEnabled
         sandboxProtectSsh = cfg.sandboxProtectSsh
+        sandboxExtraWritablePathsText = cfg.sandboxExtraWritablePaths.joined(separator: "\n")
         language = L10n.preferredLanguage
     }
 
@@ -720,6 +743,10 @@ struct SettingsWindowView: View {
         cfg.blockSecretDirectoryAccess = blockSecretDirectoryAccess
         cfg.sandboxEnabled = sandboxEnabled
         cfg.sandboxProtectSsh = sandboxProtectSsh
+        cfg.sandboxExtraWritablePaths = sandboxExtraWritablePathsText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         do {
             try cfg.save(to: appState.env.paths)
             appState.config = cfg
