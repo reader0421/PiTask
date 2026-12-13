@@ -79,6 +79,11 @@ while True:
         emit({"id": cid, "type": "response", "command": "prompt", "success": True})
         append_session("user", msg)
         emit({"type": "agent_start"})
+        if msg == "RETRY_SUCCESS":
+            emit({"type":"message_end", "message":{"role":"assistant", "content":[], "stopReason":"error", "errorMessage":"429 Too Many Requests"}})
+            emit({"type":"agent_end", "willRetry":True})
+            emit({"type":"auto_retry_start", "attempt":1, "maxAttempts":3})
+            emit({"type":"agent_start"})
         if msg == "EMPTY_ERROR":
             failure = {"role":"assistant", "model":"mock", "content":[], "stopReason":"error", "errorMessage":"400 Missing text in content of type text."}
             append_session("assistant", "", failure)
@@ -241,6 +246,19 @@ while True:
             return false
         })
         #expect(PiInvocationFailure.diagnostic("429 secret payload") == "429 Too Many Requests")
+
+        _ = try await session.prompt("RETRY_SUCCESS")
+        try await waitUntil {
+            await recorder.contains { event in
+                if case let .agentEnded(_, _, text, nil) = event { return text.contains("RETRY_SUCCESS") }
+                return false
+            }
+        }
+        let falseAlarm = await recorder.contains { event in
+            if case let .agentEnded(_, _, _, failure) = event { return failure?.contains("429") == true }
+            return false
+        }
+        #expect(!falseAlarm)
 
         // 3. Blocking extension_ui_request -> auto-answered by listener -> resumes and finishes
         _ = try await session.prompt("ASK_CONFIRM")
