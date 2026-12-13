@@ -59,6 +59,7 @@ const PITASK_RULES_TEXT = [
   "5. For long-running scripts/migrations whose progress the user should watch live, allocate a managed stdout port via pitask_log(action='create') and redirect script output (`> \"<file_path>\" 2>&1`) to it.",
   "6. Before modifying code or running commands inside a bound repository that lists an AGENTS.md file, read that repository's AGENTS.md once per segment.",
   "7. When starting a fresh segment or needing older details, use the Index in pitask_progress to query pitask_brief / pitask_list / pitask_todo on demand.",
+  "8. If you are unsure about an earlier detail (command output, error, decision) from a previous segment or before compaction, search with pitask_history_search and expand with pitask_history_read instead of guessing.",
 ].join("\n");
 
 function formatIdentitySection(brief: any): string {
@@ -677,7 +678,7 @@ export default function piTaskBridge(pi: any) {
           type: "array",
           items: { type: "string" },
           maxItems: 10,
-          description: "Key file paths, checkpoint IDs, or list keys to inspect next",
+          description: "Key file paths, checkpoint IDs, list keys, or history refs like `segment:2#<entry_id>` to inspect next",
         },
       },
     },
@@ -759,6 +760,86 @@ export default function piTaskBridge(pi: any) {
         return textResult(await runPiTask(["log", "delete", params.log_id]));
       }
       throw new Error(`Unsupported pitask_log action: ${params.action}`);
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_history_search",
+    label: "PiTask History Search",
+    description:
+      "Search this task's earlier conversation segments (including content compacted or relayed away). Use when you need exact details from earlier work instead of guessing.",
+    parameters: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: {
+          type: "string",
+          description: "Space-separated search terms matched with case-insensitive AND substring matching",
+        },
+        roles: {
+          type: "array",
+          items: { type: "string", enum: ["user", "assistant", "tool_call", "tool_result"] },
+          description: "Optional filter by entry role",
+        },
+        segment: { type: "number", description: "Optional segment index to restrict search" },
+        since: { type: "string", description: "Optional ISO-8601 timestamp lower bound" },
+        limit: { type: "number", description: "Max hits to return (default 10, max 30)" },
+        offset: { type: "number", description: "Pagination offset (default 0)" },
+      },
+    },
+    async execute(_id: string, params: any) {
+      const args = ["history", "search", PITASK_TASK_ID, "--query", String(params?.query || "")];
+      if (Array.isArray(params?.roles)) {
+        for (const role of params.roles) {
+          args.push("--role", String(role));
+        }
+      }
+      if (typeof params?.segment === "number" && Number.isFinite(params.segment)) {
+        args.push("--segment", String(Math.round(params.segment)));
+      }
+      if (params?.since) args.push("--since", String(params.since));
+      if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
+        args.push("--limit", String(Math.max(1, Math.min(30, Math.round(params.limit)))));
+      }
+      if (typeof params?.offset === "number" && Number.isFinite(params.offset)) {
+        args.push("--offset", String(Math.max(0, Math.round(params.offset))));
+      }
+      return textResult(await runPiTask(args));
+    },
+  });
+
+  pi.registerTool({
+    name: "pitask_history_read",
+    label: "PiTask History Read",
+    description:
+      "Expand a hit returned by pitask_history_search: read the entry and its surrounding entries in full (bounded).",
+    parameters: {
+      type: "object",
+      required: ["segment", "entry_id"],
+      properties: {
+        segment: { type: "number", description: "Segment index containing the entry" },
+        entry_id: { type: "string", description: "Entry ID from pitask_history_search" },
+        before: { type: "number", description: "Number of preceding entries to include (default 2, max 10)" },
+        after: { type: "number", description: "Number of following entries to include (default 2, max 10)" },
+      },
+    },
+    async execute(_id: string, params: any) {
+      const args = [
+        "history",
+        "read",
+        PITASK_TASK_ID,
+        "--segment",
+        String(Math.round(params.segment)),
+        "--entry",
+        String(params.entry_id),
+      ];
+      if (typeof params?.before === "number" && Number.isFinite(params.before)) {
+        args.push("--before", String(Math.max(0, Math.min(10, Math.round(params.before)))));
+      }
+      if (typeof params?.after === "number" && Number.isFinite(params.after)) {
+        args.push("--after", String(Math.max(0, Math.min(10, Math.round(params.after)))));
+      }
+      return textResult(await runPiTask(args));
     },
   });
 }

@@ -509,4 +509,280 @@ public final class StreamSegmentStore: Sendable {
             sealedAt: try row.optionalString("sealed_at")
         )
     }
+
+    // MARK: - History Search & Read Across Segments
+
+    private struct IndexedHistoryEntry {
+        let segment: Int
+        let entryId: String
+        let timestamp: String
+        let role: String        // user | assistant | tool_call | tool_result
+        let tool: String?
+        let visibleToModel: Bool
+        let content: String
+    }
+
+    public func searchHistory(
+        taskId: String,
+        query: String,
+        roles: Set<String>? = nil,
+        segment: Int? = nil,
+        since: String? = nil,
+        limit: Int = 10,
+        offset: Int = 0
+    ) throws -> HistorySearchResult {
+        let terms = query
+            .split(whereSeparator: \.isWhitespace)
+            .map { $0.lowercased() }
+            .filter { !$0.isEmpty }
+        guard !terms.isEmpty else {
+            throw PiTaskError.invalidInput("History search query cannot be empty.")
+        }
+
+        let clampedLimit = max(1, min(limit, 30))
+        let clampedOffset = max(0, offset)
+        let segments = try listSegments(taskId: taskId)
+        let activeSegIdx = segments.last(where: \.isActive)?.segmentIndex ?? segments.last?.segmentIndex ?? 0
+        let targetSegments = segment.map { target in segments.filter { $0.segmentIndex == target } } ?? segments
+
+        var allHits: [HistorySearchHit] = []
+        for seg in targetSegments {
+            let entries = loadSearchableEntries(for: seg, activeSegmentIndex: activeSegIdx)
+            for item in entries {
+                if let roles, !roles.isEmpty, !roles.contains(item.role) { continue }
+                if let since, !since.isEmpty, !item.timestamp.isEmpty, item.timestamp < since { continue }
+
+                let hay = item.content.lowercased()
+                guard terms.allSatisfy({ hay.contains($0) }) else { continue }
+
+                allHits.append(HistorySearchHit(
+                    segment: item.segment,
+                    entryId: item.entryId,
+                    timestamp: item.timestamp,
+                    role: item.role,
+                    tool: item.tool,
+                    visibleToModel: item.visibleToModel,
+                    snippet: makeSnippet(content: item.content, firstTerm: terms[0])
+                ))
+            }
+        }
+
+        // Most recent hits first
+        allHits.reverse()
+        let total = allHits.count
+        let page: [HistorySearchHit]
+        if clampedOffset < total {
+            let end = min(total, clampedOffset + clampedLimit)
+            page = Array(allHits[clampedOffset..<end])
+        } else {
+            page = []
+        }
+        return HistorySearchResult(totalHits: total, hits: page)
+    }
+
+    public func readHistoryAround(
+        taskId: String,
+        segment segmentIndex: Int,
+        entryId: String,
+        before: Int = 2,
+        after: Int = 2,
+        maxCharsPerEntry: Int = 4000
+    ) throws -> HistoryReadResult {
+        let segments = try listSegments(taskId: taskId)
+        guard let seg = segments.first(where: { $0.segmentIndex == segmentIndex }) else {
+            throw PiTaskError.notFound("Segment #\(segmentIndex) not found for task '\(taskId)'.")
+        }
+        let activeSegIdx = segments.last(where: \.isActive)?.segmentIndex ?? segments.last?.segmentIndex ?? 0
+        let entries = loadSearchableEntries(for: seg, activeSegmentIndex: activeSegIdx)
+
+        let normalizedTarget = entryId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "seg\(segmentIndex)-"
+        let strippedTarget = normalizedTarget.hasPrefix(prefix) ? String(normalizedTarget.dropFirst(prefix.count)) : normalizedTarget
+
+        guard let centerIdx = entries.firstIndex(where: {
+            $0.entryId == normalizedTarget || $0.entryId == strippedTarget
+        }) else {
+            throw PiTaskError.notFound("Entry '\(entryId)' not found in segment #\(segmentIndex).")
+        }
+
+        let clampedBefore = max(0, min(before, 10))
+        let clampedAfter = max(0, min(after, 10))
+        let lo = max(0, centerIdx - clampedBefore)
+        let hi = min(entries.count - 1, centerIdx + clampedAfter)
+
+        let slice = entries[lo...hi].map { item -> HistoryReadEntry in
+            let isTruncated = item.content.count > maxCharsPerEntry
+            let body = isTruncated
+                ? String(item.content.prefix(maxCharsPerEntry)) + "\n… [truncated]"
+                : item.content
+            return HistoryReadEntry(
+                segment: item.segment,
+                entryId: item.entryId,
+                timestamp: item.timestamp,
+                role: item.role,
+                tool: item.tool,
+                visibleToModel: item.visibleToModel,
+                content: body,
+                truncated: isTruncated
+            )
+        }
+        return HistoryReadResult(
+            segment: segmentIndex,
+            targetEntryId: entries[centerIdx].entryId,
+            entries: slice
+        )
+    }
+
+    private func loadSearchableEntries(for seg: StreamSegmentRecord, activeSegmentIndex: Int) -> [IndexedHistoryEntry] {
+        let fileURL = absoluteURL(for: seg)
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return [] }
+        let frames = ByteLineSplitter.splitAll(data)
+
+        // Locate the last compaction line inside this segment (only matters when seg is active)
+        var lastCompactionLine = -1
+        var decodedFrames: [(lineNo: Int, obj: [String: JSONValue])] = []
+        decodedFrames.reserveCapacity(frames.count)
+        for (lineNo, frame) in frames.enumerated() {
+            guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame) else { continue }
+            if case let .string(type) = obj["type"], type == "compaction" || type == "auto_compaction" {
+                lastCompactionLine = lineNo
+            }
+            decodedFrames.append((lineNo, obj))
+        }
+
+        let isCurrentSegment = (seg.segmentIndex == activeSegmentIndex)
+        var results: [IndexedHistoryEntry] = []
+
+        for (lineNo, obj) in decodedFrames {
+            guard case let .string(type) = obj["type"], type == "message",
+                  case let .object(msg) = obj["message"],
+                  case let .string(role) = msg["role"]
+            else { continue }
+
+            let ts: String = {
+                if case let .string(t) = obj["timestamp"] { return t }
+                return ""
+            }()
+            let baseId: String = {
+                if case let .string(id) = obj["id"], !id.isEmpty { return id }
+                return "line\(lineNo)"
+            }()
+            let visible = isCurrentSegment && lineNo > lastCompactionLine
+
+            if role == "user" {
+                let text = extractTextContent(from: msg["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                // Skip PiTask internal harness prompts
+                if text.hasPrefix("[PiTask Structured Relay")
+                    || text.hasPrefix("[PiTask Inbox Auto-Wake]")
+                    || text.hasPrefix("[PiTask Auto-Wake]")
+                {
+                    continue
+                }
+                results.append(IndexedHistoryEntry(
+                    segment: seg.segmentIndex,
+                    entryId: baseId,
+                    timestamp: ts,
+                    role: "user",
+                    tool: nil,
+                    visibleToModel: visible,
+                    content: text
+                ))
+            } else if role == "assistant" {
+                // Plain assistant text (skips thinking & images)
+                let text = extractTextContent(from: msg["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    results.append(IndexedHistoryEntry(
+                        segment: seg.segmentIndex,
+                        entryId: baseId,
+                        timestamp: ts,
+                        role: "assistant",
+                        tool: nil,
+                        visibleToModel: visible,
+                        content: text
+                    ))
+                }
+                // Tool call invocations inside assistant content array
+                if case let .array(blocks) = msg["content"] {
+                    for (bIdx, block) in blocks.enumerated() {
+                        guard case let .object(b) = block,
+                              case let .string(bType) = b["type"],
+                              bType == "toolCall" || bType == "tool_use"
+                        else { continue }
+                        let toolName: String = {
+                            if case let .string(n) = b["name"] { return n }
+                            return "tool"
+                        }()
+                        let callId: String = {
+                            if case let .string(cid) = b["id"], !cid.isEmpty { return "call-\(cid)" }
+                            return "\(baseId)-call\(bIdx)"
+                        }()
+                        let argsVal = b["arguments"] ?? b["input"]
+                        let argsStr: String = {
+                            guard let argsVal, let json = try? CanonicalJSON.encodeCompact(argsVal) else { return "" }
+                            return json
+                        }()
+                        let body = argsStr.isEmpty ? toolName : "\(toolName) \(argsStr)"
+                        results.append(IndexedHistoryEntry(
+                            segment: seg.segmentIndex,
+                            entryId: callId,
+                            timestamp: ts,
+                            role: "tool_call",
+                            tool: toolName,
+                            visibleToModel: visible,
+                            content: body
+                        ))
+                    }
+                }
+            } else if role == "toolResult" {
+                let text = extractTextContent(from: msg["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let toolName: String = {
+                    if case let .string(n) = msg["toolName"], !n.isEmpty { return n }
+                    return "tool"
+                }()
+                let callId: String = {
+                    if case let .string(cid) = msg["toolCallId"], !cid.isEmpty { return "tool-\(cid)" }
+                    return baseId
+                }()
+                results.append(IndexedHistoryEntry(
+                    segment: seg.segmentIndex,
+                    entryId: callId,
+                    timestamp: ts,
+                    role: "tool_result",
+                    tool: toolName,
+                    visibleToModel: visible,
+                    content: text
+                ))
+            }
+        }
+        return results
+    }
+
+    private func makeSnippet(content: String, firstTerm: String) -> String {
+        let singleLine = content.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+        let maxLen = 400
+        guard singleLine.count > maxLen else { return singleLine }
+
+        let lower = singleLine.lowercased()
+        let centerIdx: String.Index
+        if let range = lower.range(of: firstTerm) {
+            // Map offset safely
+            let offset = lower.distance(from: lower.startIndex, to: range.lowerBound)
+            centerIdx = singleLine.index(singleLine.startIndex, offsetBy: min(offset, singleLine.count - 1))
+        } else {
+            centerIdx = singleLine.startIndex
+        }
+
+        let startOffset = max(0, singleLine.distance(from: singleLine.startIndex, to: centerIdx) - 150)
+        let startIdx = singleLine.index(singleLine.startIndex, offsetBy: startOffset)
+        let endOffset = min(singleLine.count, startOffset + maxLen)
+        let endIdx = singleLine.index(singleLine.startIndex, offsetBy: endOffset)
+
+        var snippet = String(singleLine[startIdx..<endIdx]).trimmingCharacters(in: .whitespaces)
+        if startOffset > 0 { snippet = "…" + snippet }
+        if endOffset < singleLine.count { snippet += "…" }
+        return snippet
+    }
 }

@@ -524,4 +524,54 @@ struct PiTaskM0Tests {
         #expect(truncated.hasSuffix("。"))
         #expect(truncated.count <= 60)
     }
+
+    @Test("Conversation history search and around-read across segments and compaction boundaries")
+    func conversationHistorySearchAndRead() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-HIST", title: "History Search Test")
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let seg1 = try segStore.ensureActiveSegment(taskId: task.id)
+
+        let seg1Content = """
+        {"type":"message","id":"u1","timestamp":"2026-12-13T01:00:00Z","message":{"role":"user","content":"请排查一下订单表死锁报错"}}
+        {"type":"message","id":"u_internal","timestamp":"2026-12-13T01:00:05Z","message":{"role":"user","content":"[PiTask Structured Relay — Step 1/3: Flush] 死锁"}}
+        {"type":"message","id":"a1","timestamp":"2026-12-13T01:00:10Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"隐藏思考里的死锁关键词不应被搜到"},{"type":"text","text":"我先查一下最近的日志。"},{"type":"toolCall","id":"tc1","name":"bash","arguments":{"command":"grep Deadlock mysql.log"}}]}}
+        {"type":"message","id":"tr1","timestamp":"2026-12-13T01:00:15Z","message":{"role":"toolResult","toolCallId":"tc1","toolName":"bash","content":"ERROR 1213 (40001): Deadlock found when trying to get lock; 订单死锁"}}
+        """
+        try seg1Content.write(to: segStore.absoluteURL(for: seg1), atomically: true, encoding: .utf8)
+
+        let seg2 = try segStore.sealAndRotate(taskId: task.id, relayReason: "manual_relay")
+        let seg2Content = """
+        {"type":"message","id":"u2","timestamp":"2026-12-13T02:00:00Z","message":{"role":"user","content":"压缩前的问题：死锁重试参数"}}
+        {"type":"compaction","id":"cmp1","timestamp":"2026-12-13T02:05:00Z","summary":"Compacted"}
+        {"type":"message","id":"u3","timestamp":"2026-12-13T02:10:00Z","message":{"role":"user","content":"压缩后的新消息：死锁已修复"}}
+        """
+        try seg2Content.write(to: segStore.absoluteURL(for: seg2), atomically: true, encoding: .utf8)
+
+        // Multi-term Chinese + English AND search
+        let errHits = try segStore.searchHistory(taskId: task.id, query: "Deadlock 1213")
+        #expect(errHits.totalHits == 1)
+        #expect(errHits.hits.first?.segment == 1)
+        #expect(errHits.hits.first?.role == "tool_result")
+        #expect(errHits.hits.first?.tool == "bash")
+        #expect(errHits.hits.first?.visibleToModel == false)
+
+        // Thinking and PiTask internal relay prompt must be skipped; compaction boundary controls visible_to_model
+        let cnHits = try segStore.searchHistory(taskId: task.id, query: "死锁")
+        #expect(cnHits.totalHits == 4) // u3 (seg2 visible), u2 (seg2 compacted), tr1 (seg1), u1 (seg1)
+        let byId = Dictionary(uniqueKeysWithValues: cnHits.hits.map { ($0.entryId, $0) })
+        #expect(byId["u3"]?.visibleToModel == true)
+        #expect(byId["u2"]?.visibleToModel == false)
+        #expect(byId["u1"]?.visibleToModel == false)
+        #expect(byId["u_internal"] == nil)
+        #expect(byId["a1"] == nil)
+
+        // Read surrounding context around tool result in segment 1
+        let expanded = try segStore.readHistoryAround(taskId: task.id, segment: 1, entryId: "tool-tc1", before: 2, after: 1)
+        #expect(expanded.targetEntryId == "tool-tc1")
+        #expect(expanded.entries.count == 3) // a1, call-tc1, tool-tc1
+        #expect(expanded.entries.contains(where: { $0.role == "tool_call" && $0.content.contains("Deadlock") }))
+    }
 }

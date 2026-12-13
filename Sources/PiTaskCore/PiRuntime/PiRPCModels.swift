@@ -231,6 +231,72 @@ public enum StreamTimelineEntry: Sendable, Equatable, Identifiable {
     }
 }
 
+// MARK: - Conversation History Search & Read Models
+
+public struct HistorySearchHit: Codable, Sendable, Equatable {
+    public var segment: Int
+    public var entryId: String
+    public var timestamp: String
+    public var role: String
+    public var tool: String?
+    public var visibleToModel: Bool
+    public var snippet: String
+
+    enum CodingKeys: String, CodingKey {
+        case segment
+        case entryId = "entry_id"
+        case timestamp
+        case role
+        case tool
+        case visibleToModel = "visible_to_model"
+        case snippet
+    }
+}
+
+public struct HistorySearchResult: Codable, Sendable, Equatable {
+    public var totalHits: Int
+    public var hits: [HistorySearchHit]
+
+    enum CodingKeys: String, CodingKey {
+        case totalHits = "total_hits"
+        case hits
+    }
+}
+
+public struct HistoryReadEntry: Codable, Sendable, Equatable {
+    public var segment: Int
+    public var entryId: String
+    public var timestamp: String
+    public var role: String
+    public var tool: String?
+    public var visibleToModel: Bool
+    public var content: String
+    public var truncated: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case segment
+        case entryId = "entry_id"
+        case timestamp
+        case role
+        case tool
+        case visibleToModel = "visible_to_model"
+        case content
+        case truncated
+    }
+}
+
+public struct HistoryReadResult: Codable, Sendable, Equatable {
+    public var segment: Int
+    public var targetEntryId: String
+    public var entries: [HistoryReadEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case segment
+        case targetEntryId = "target_entry_id"
+        case entries
+    }
+}
+
 // MARK: - Extension UI Request & Response
 
 public struct ExtensionUIRequest: Codable, Sendable, Equatable, Identifiable {

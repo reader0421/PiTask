@@ -60,6 +60,8 @@ struct PiTaskCLI {
             try handleList(parsed)
         case "log":
             try handleLog(parsed)
+        case "history":
+            try handleHistory(parsed)
         case "secret":
             try handleSecret(parsed)
         case "job":
@@ -910,6 +912,78 @@ struct PiTaskCLI {
         }
     }
 
+    // MARK: - Conversation History Search & Read
+
+    private static func handleHistory(_ parsed: ParsedArgs) throws {
+        let sub = try parsed.requirePositional(1, label: "subcommand")
+        let env = try makeEnvironment(parsed)
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+
+        switch sub {
+        case "search":
+            let taskId = try parsed.option("task") ?? parsed.requirePositional(2, label: "task-id")
+            let query = try parsed.requireOption("query")
+            let roleList = parsed.optionList("role").flatMap { raw in
+                raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            }
+            let roles: Set<String>? = roleList.isEmpty ? nil : Set(roleList)
+            let segment = parsed.option("segment").flatMap(Int.init)
+            let since = parsed.option("since")
+            let limit = parsed.option("limit").flatMap(Int.init) ?? 10
+            let offset = parsed.option("offset").flatMap(Int.init) ?? 0
+
+            let result = try segStore.searchHistory(
+                taskId: taskId,
+                query: query,
+                roles: roles,
+                segment: segment,
+                since: since,
+                limit: limit,
+                offset: offset
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(result)
+            } else if result.hits.isEmpty {
+                print("No history matches for '\(query)' in \(taskId).")
+            } else {
+                print("Total hits: \(result.totalHits)")
+                for h in result.hits {
+                    let vis = h.visibleToModel ? "visible" : "archived"
+                    let toolTag = h.tool.map { "/\($0)" } ?? ""
+                    print("[seg \(h.segment)#\(h.entryId)] (\(h.role)\(toolTag), \(vis)) \(h.snippet)")
+                }
+            }
+
+        case "read":
+            let taskId = try parsed.option("task") ?? parsed.requirePositional(2, label: "task-id")
+            guard let segStr = parsed.option("segment"), let segment = Int(segStr) else {
+                throw PiTaskError.invalidInput("Missing required integer --segment <n>.")
+            }
+            let entryId = try parsed.requireOption("entry")
+            let before = parsed.option("before").flatMap(Int.init) ?? 2
+            let after = parsed.option("after").flatMap(Int.init) ?? 2
+
+            let result = try segStore.readHistoryAround(
+                taskId: taskId,
+                segment: segment,
+                entryId: entryId,
+                before: before,
+                after: after
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(result)
+            } else {
+                for e in result.entries {
+                    let marker = e.entryId == result.targetEntryId ? ">>>" : "   "
+                    print("\(marker) [seg \(e.segment)#\(e.entryId)] \(e.role): \(e.content)")
+                }
+            }
+
+        default:
+            throw PiTaskError.invalidInput("Unknown `history` subcommand '\(sub)'.")
+        }
+    }
+
     // MARK: - List & Secret Delegations
 
     private static func handleList(_ parsed: ParsedArgs) throws {
@@ -1017,6 +1091,14 @@ struct PiTaskCLI {
               pitask log tail <log-id> [--lines <n>] [--json]
               pitask log update <log-id> [--status active|finished|failed|archived] [--pid <n>] [--title "..."] [--note "..."] [--json]
               pitask log delete <log-id> [--json]
+            """)
+        case ("history", _):
+            print("""
+            pitask history — Search & read earlier task conversation segments
+
+            Subcommands:
+              pitask history search <task-id> --query "..." [--role user|assistant|tool_call|tool_result] [--segment <n>] [--since <iso>] [--limit <n>] [--offset <n>] [--json]
+              pitask history read <task-id> --segment <n> --entry <entry-id> [--before <n>] [--after <n>] [--json]
             """)
         case ("milestone", _):
             print("""

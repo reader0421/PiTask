@@ -676,6 +676,8 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_list": return "tablecells"
         case "pitask_handoff": return "bolt.horizontal.circle"
         case "pitask_log": return "terminal.fill"
+        case "pitask_history_search": return "magnifyingglass.circle"
+        case "pitask_history_read": return "doc.text.magnifyingglass"
         case "pitask_job_list", "pitask_job_create", "pitask_job_manage": return "clock.arrow.2.circlepath"
         case "pitask_secret_request", "pitask_secret_exec": return "key.fill"
         default: return "sparkles"
@@ -695,6 +697,8 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_list": return L10n.t("结构化清单", "Structured List")
         case "pitask_handoff": return L10n.t("结构化交接", "Structured Handoff")
         case "pitask_log": return L10n.t("实时输出", "Live Output")
+        case "pitask_history_search": return L10n.t("检索历史对话", "History Search")
+        case "pitask_history_read": return L10n.t("展开历史片段", "History Read")
         case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")
         case "pitask_job_create": return L10n.t("创建定时任务", "Create Job")
         case "pitask_job_manage": return L10n.t("管理定时任务", "Manage Job")
@@ -774,6 +778,19 @@ public struct PiTaskToolCapsuleView: View {
                 if !parts.isEmpty {
                     return parts.joined(separator: " · ")
                 }
+            }
+            if toolName == "pitask_history_search" {
+                let total = (json["total_hits"] as? Int) ?? 0
+                let hits = (json["hits"] as? [[String: Any]]) ?? []
+                if let firstSnippet = hits.first?["snippet"] as? String, !firstSnippet.isEmpty {
+                    return L10n.t("命中 \(total) 条 · \(firstSnippet)", "\(total) hit(s) · \(firstSnippet)")
+                }
+                return L10n.t("命中 \(total) 条", "\(total) hit(s)")
+            }
+            if toolName == "pitask_history_read" {
+                let seg = (json["segment"] as? Int) ?? 1
+                let entries = (json["entries"] as? [Any]) ?? []
+                return L10n.t("分段 #\(seg) · \(entries.count) 条上下文", "Seg #\(seg) · \(entries.count) entries")
             }
             if toolName == "pitask_handoff" {
                 let note = (json["handoff_note"] as? String) ?? ""
@@ -960,8 +977,8 @@ public struct RelayDividerView: View {
                             .foregroundStyle(Color.accentColor)
                         Text(
                             L10n.t(
-                                "结构化接力 #\(segmentIndex) · 以上内容模型已不可见 · 现持有：任务简报 + 交接说明",
-                                "Structured Relay #\(segmentIndex) · Content above is no longer visible to the model"
+                                "结构化接力 #\(segmentIndex) · 以上内容模型已不可见（可通过历史检索找回）",
+                                "Structured Relay #\(segmentIndex) · Content above is hidden from model (searchable via history)"
                             )
                         )
                         .font(.system(size: 11, weight: .medium))
