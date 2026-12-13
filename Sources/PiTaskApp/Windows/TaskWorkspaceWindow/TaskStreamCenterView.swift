@@ -5,8 +5,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private struct ScrollBottomState: Equatable {
-    var isNearBottom: Bool
-    var hasOverflow: Bool
+    let offset: CGFloat
+    let bottom: CGFloat
+    var remaining: CGFloat { bottom - offset }
+    var hasOverflow: Bool { bottom > 2 }
 }
 
 struct TaskStreamCenterView: View {
@@ -39,7 +41,10 @@ struct TaskStreamCenterView: View {
     @State private var showUsagePopover = false
     @State private var highlightedEntryId: String?
     @State private var streamPaneWidth: CGFloat = 820
-    @State private var isNearBottom: Bool = true
+    @State private var follow = StreamFollowPolicy()
+    @State private var pendingScrollTaskId: String?
+    @Environment(\.controlActiveState) private var windowActivity
+    @State private var sendRevision = 0
     @State private var hasScrollableOverflow: Bool = false
 
     private let readingColumnMaxWidth: CGFloat = 780
@@ -176,26 +181,31 @@ struct TaskStreamCenterView: View {
                             .padding(.top, 20)
                             .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .defaultScrollAnchor(.bottom)
+                        .defaultScrollAnchor(.bottom, for: .initialOffset)
+                        .defaultScrollAnchor(.bottom, for: .alignment)
+                        .onScrollPhaseChange { _, phase in
+                            let interacting = phase == .tracking || phase == .interacting || phase == .decelerating
+                            follow.setInteracting(interacting)
+                            if phase == .idle && follow.following { scheduleBottom(proxy, taskId) }
+                        }
                         .onScrollGeometryChange(for: ScrollBottomState.self) { geo in
-                            let overflow = geo.contentSize.height > geo.containerSize.height + 40
-                            let distanceToBottom = geo.contentSize.height - (geo.contentOffset.y + geo.containerSize.height)
-                            return ScrollBottomState(isNearBottom: distanceToBottom <= 96, hasOverflow: overflow)
-                        } action: { _, newState in
-                            if isNearBottom != newState.isNearBottom {
-                                isNearBottom = newState.isNearBottom
-                            }
-                            if hasScrollableOverflow != newState.hasOverflow {
-                                hasScrollableOverflow = newState.hasOverflow
-                            }
+                            ScrollBottomState(
+                                offset: geo.contentOffset.y + geo.contentInsets.top,
+                                bottom: geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height
+                            )
+                        } action: { old, next in
+                            guard appState.selectedTaskId == taskId else { return }
+                            follow.moved(by: next.offset - old.offset, remaining: next.remaining, hasOverflow: next.hasOverflow)
+                            if hasScrollableOverflow != next.hasOverflow { hasScrollableOverflow = next.hasOverflow }
+                            if next.remaining > 1 && old.bottom != next.bottom { scheduleBottom(proxy, taskId) }
                         }
                         .id("stream-scroll-\(taskId)")
-                        .onAppear {
-                            isNearBottom = true
-                            DispatchQueue.main.async {
-                                proxy.scrollTo("stream-bottom", anchor: .bottom)
-                            }
+                        .onAppear { resumeFollow(proxy, taskId) }
+                        .onDisappear {
+                            if appState.followingTaskId == taskId { appState.followingTaskId = nil }
                         }
+                        .onChange(of: windowActivity) { _, _ in syncAttention(taskId) }
+                        .onChange(of: follow.following) { _, _ in syncAttention(taskId) }
                         .onChange(of: taskId) { oldTaskId, newTaskId in
                             // Persist current task's unsent draft & attachments and restore target task's draft
                             draftTextByTask[oldTaskId] = composerText
@@ -203,22 +213,14 @@ struct TaskStreamCenterView: View {
                             composerText = draftTextByTask[newTaskId] ?? ""
                             attachedPaths = draftAttachmentsByTask[newTaskId] ?? []
                             isComposerIMEComposing = false
-                            isNearBottom = true
-                            DispatchQueue.main.async {
-                                proxy.scrollTo("stream-bottom", anchor: .bottom)
-                            }
+                            resumeFollow(proxy, newTaskId)
                         }
-                        .onChange(of: timeline.count) { _, _ in
-                            guard isNearBottom else { return }
-                            withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("stream-bottom", anchor: .bottom) }
-                        }
-                        .onChange(of: liveText.count) { _, _ in
-                            guard isNearBottom else { return }
-                            proxy.scrollTo("stream-bottom", anchor: .bottom)
-                        }
+                        .onChange(of: sendRevision) { _, _ in resumeFollow(proxy, taskId) }
+                        .onChange(of: timeline.count) { _, _ in scheduleBottom(proxy, taskId) }
                         .overlay(alignment: .leading) {
                             if hasAnchorRail {
                                 StreamAnchorRailView(anchors: anchors) { targetId in
+                                    follow.browseHistory()
                                     withAnimation(.easeInOut(duration: 0.25)) {
                                         proxy.scrollTo(targetId, anchor: .top)
                                     }
@@ -235,12 +237,9 @@ struct TaskStreamCenterView: View {
                         }
 
                         VStack(spacing: 8) {
-                            if !isNearBottom && hasScrollableOverflow {
+                            if !follow.following && hasScrollableOverflow {
                                 Button {
-                                    isNearBottom = true
-                                    withAnimation(.easeOut(duration: 0.22)) {
-                                        proxy.scrollTo("stream-bottom", anchor: .bottom)
-                                    }
+                                    resumeFollow(proxy, taskId)
                                 } label: {
                                     HStack(spacing: 5) {
                                         Image(systemName: "arrow.down")
@@ -263,7 +262,7 @@ struct TaskStreamCenterView: View {
 
                             floatingComposer(taskId: taskId, status: status, hasAnchorRail: hasAnchorRail)
                         }
-                        .animation(.easeOut(duration: 0.16), value: isNearBottom)
+                        .animation(.easeOut(duration: 0.16), value: follow.following)
                     }
                 }
             }
@@ -879,7 +878,32 @@ struct TaskStreamCenterView: View {
         return (combined, images)
     }
 
+    private func syncAttention(_ taskId: String) {
+        guard appState.selectedTaskId == taskId else { return }
+        let viewing = follow.following && windowActivity == .key
+        appState.followingTaskId = viewing ? taskId : nil
+        if viewing && NSApp.isActive { appState.acknowledgeReply(taskId) }
+    }
+
+    private func resumeFollow(_ proxy: ScrollViewProxy, _ taskId: String) {
+        follow.jumpToLatest()
+        syncAttention(taskId)
+        scheduleBottom(proxy, taskId)
+    }
+
+    private func scheduleBottom(_ proxy: ScrollViewProxy, _ taskId: String) {
+        guard follow.following, !follow.interacting, pendingScrollTaskId != taskId else { return }
+        pendingScrollTaskId = taskId
+        DispatchQueue.main.async {
+            guard pendingScrollTaskId == taskId else { return }
+            pendingScrollTaskId = nil
+            guard follow.following, !follow.interacting, appState.selectedTaskId == taskId else { return }
+            proxy.scrollTo("stream-bottom", anchor: .bottom)
+        }
+    }
+
     private func clearComposer() {
+        sendRevision &+= 1
         composerText = ""
         attachedPaths = []
         composerHeight = 36

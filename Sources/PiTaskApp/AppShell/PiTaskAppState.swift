@@ -69,11 +69,7 @@ public final class PiTaskAppState {
     public var selectedTaskId: String? {
         didSet {
             if selectedTaskId != oldValue {
-                if let newId = selectedTaskId,
-                   taskAttentionByTask[newId] == .completed || taskAttentionByTask[newId] == .errored
-                {
-                    taskAttentionByTask.removeValue(forKey: newId)
-                }
+                if let newId = selectedTaskId, NSApp.isActive { acknowledgeReply(newId) }
                 reloadSelectedTaskContext()
             }
         }
@@ -87,6 +83,17 @@ public final class PiTaskAppState {
     var retryProgressByTask: [String: String] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
     public var taskAttentionByTask: [String: TaskAttentionState] = [:]
+    var followingTaskId: String?
+
+    func acknowledgeReply(_ taskId: String) {
+        if taskAttentionByTask[taskId] == .completed || taskAttentionByTask[taskId] == .errored {
+            taskAttentionByTask.removeValue(forKey: taskId)
+        }
+    }
+
+    private func isViewingLatest(_ taskId: String) -> Bool {
+        selectedTaskId == taskId && followingTaskId == taskId && NSApp.isActive
+    }
     public var isAwayModeEnabled: Bool = false {
         didSet {
             if isAwayModeEnabled != oldValue {
@@ -537,6 +544,7 @@ public final class PiTaskAppState {
     public func sendPrompt(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
+        acknowledgeReply(taskId)
 
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
         timelineByTask[taskId, default: []].append(
@@ -802,6 +810,7 @@ public final class PiTaskAppState {
     public func sendSteer(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
+        acknowledgeReply(taskId)
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
         timelineByTask[taskId, default: []].append(
             .message(
@@ -826,6 +835,7 @@ public final class PiTaskAppState {
     public func sendFollowUp(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
+        acknowledgeReply(taskId)
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
         timelineByTask[taskId, default: []].append(
             .message(
@@ -1421,7 +1431,7 @@ public final class PiTaskAppState {
             let taskName = taskTitle(for: taskId)
             let hasPendingBlock = !(pendingUIRequestsByTask[taskId]?.isEmpty ?? true)
                 || taskAttentionByTask[taskId] == .secretRequested
-            if !hasPendingBlock && (taskId != selectedTaskId || !NSApp.isActive) {
+            if !hasPendingBlock && !isViewingLatest(taskId) {
                 taskAttentionByTask[taskId] = .completed
                 let notifExcerpt = lastExcerpt.isEmpty
                     ? "任务已回复，点击查看详情"
@@ -1463,7 +1473,8 @@ public final class PiTaskAppState {
     }
 
     private func markInvocationFailed(_ taskId: String, _ diagnostic: String) {
-        guard taskId != selectedTaskId || !NSApp.isActive else { return }
+        guard !isViewingLatest(taskId), taskAttentionByTask[taskId] != .needsInput,
+              taskAttentionByTask[taskId] != .secretRequested else { return }
         taskAttentionByTask[taskId] = .errored
         postSystemNotification(identifier: "model-error-\(taskId)", title: "PiTask · \(taskTitle(for: taskId))", body: diagnostic, taskId: taskId)
     }
