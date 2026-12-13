@@ -79,7 +79,8 @@
 
 1. **命令响应**：`{"id":"req-1","type":"response","command":"prompt","success":true,"data":{...}}`
 2. **轮次生命周期**：
-   - `agent_start` / `agent_end`：更新任务流的运行态指示灯（`idle` <-> `running`）；
+   - `agent_start` 清空上一轮回复并进入运行态；`agent_end` 仅结束一次底层运行，Pi 1.9 的 `agent_settled` 才结束自动重试及排队处理。只有本轮成功且有新文本时才发回复通知；
+   - `message_end` 的 `stopReason: error` 即使正文为空，也在实时对话和历史回放中显示安全错误摘要；`auto_retry_start` 显示重试进度，取消不报成功；
    - `turn_start` / `turn_end`：**每次 `turn_end` 触发内部总线通知**，驱动已打开的「独立综合代码窗口」自动刷新对应项目代码库的 Git 状态，并触发外部 `pi.turn_ended` Hook。
 3. **流式消息增量（`message_start` / `message_update` / `message_end`）**：
    - 解析 `assistantMessageEvent` 中的 `text_delta`（正文流）、`thinking_delta`（可折叠思考过程流）以及 `usage`（实时上下文 Token 水位，用于提示用户何时适合点“原地接力”）。

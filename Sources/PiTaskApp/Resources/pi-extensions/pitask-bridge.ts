@@ -458,6 +458,21 @@ export default function piTaskBridge(pi: any) {
   let boundRepoPaths: string[] = [];
   const ephemeralDir = PITASK_APP_SUPPORT_DIR ? join(PITASK_APP_SUPPORT_DIR, "ephemeral-configs") : "";
 
+  // Image-only RPC prompts can contain an empty text block rejected by some
+  // providers. Normalize only the request copy, including prior image turns.
+  pi.on("context_with_system", (event: any) => {
+    let changed = false;
+    const messages = event.messages.map((message: any) => {
+      const blocks = message.content;
+      if (message.role !== "user" || !Array.isArray(blocks) || !blocks.some(b => b?.type === "image")) return message;
+      const content = blocks.filter(b => b?.type !== "text" || (typeof b.text === "string" && b.text.trim() !== ""));
+      if (content.length === blocks.length) return message;
+      changed = true;
+      return { ...message, content };
+    });
+    if (changed) return { messages };
+  });
+
   pi.on("before_agent_start", async (event: any) => {
     const promptText = typeof event?.prompt === "string" ? event.prompt : "";
     autoWakeRun =
