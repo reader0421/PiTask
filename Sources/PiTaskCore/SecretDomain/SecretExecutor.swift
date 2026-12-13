@@ -110,6 +110,9 @@ public final class SecretExecutor: Sendable {
         yamlFileVar: String? = nil,
         fileVar: String? = nil,
         redactOutput: Bool = true,
+        sandboxProfilePath: String? = nil,
+        auditTaskId: String? = nil,
+        auditSandboxMode: String? = nil,
         now: Date = Date()
     ) throws -> SecretExecResult {
         guard !command.isEmpty else {
@@ -161,8 +164,13 @@ public final class SecretExecutor: Sendable {
         }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = command
+        if let sandboxProfilePath, !sandboxProfilePath.isEmpty, SandboxProfileBuilder.isAvailable {
+            process.executableURL = URL(fileURLWithPath: SandboxProfileBuilder.sandboxExecPath)
+            process.arguments = ["-f", sandboxProfilePath, "/usr/bin/env"] + command
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = command
+        }
         process.environment = env
         if let workingDirectory, !workingDirectory.isEmpty {
             process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory, isDirectory: true)
@@ -219,12 +227,53 @@ public final class SecretExecutor: Sendable {
             redactedCount = outRes.count + errRes.count
         }
 
-        return SecretExecResult(
+        let finalResult = SecretExecResult(
             exitCode: process.terminationStatus,
             stdout: stdoutText,
             stderr: stderrText,
             redactedCount: redactedCount
         )
+        appendAuditRecord(
+            taskId: auditTaskId ?? slot.taskId ?? "",
+            slotId: slotId,
+            sandboxMode: auditSandboxMode ?? (sandboxProfilePath != nil ? "sandboxed" : "direct"),
+            command: command,
+            exitCode: finalResult.exitCode,
+            redactedCount: finalResult.redactedCount
+        )
+        return finalResult
+    }
+
+    private func appendAuditRecord(
+        taskId: String,
+        slotId: String,
+        sandboxMode: String,
+        command: [String],
+        exitCode: Int32,
+        redactedCount: Int
+    ) {
+        let auditURL = paths.appSupportDir.appendingPathComponent("secret-exec-audit.jsonl", isDirectory: false)
+        let record: [String: JSONValue] = [
+            "timestamp": .string(ISO8601Clock.nowString()),
+            "task_id": .string(taskId),
+            "slot_id": .string(slotId),
+            "sandbox_mode": .string(sandboxMode),
+            "command": .string(command.joined(separator: " ")),
+            "exit_code": .number(Double(exitCode)),
+            "redacted_count": .number(Double(redactedCount)),
+        ]
+        guard let line = try? CanonicalJSON.encodeCompact(record) + "\n",
+              let data = line.data(using: .utf8)
+        else { return }
+        if FileManager.default.fileExists(atPath: auditURL.path),
+           let handle = try? FileHandle(forWritingTo: auditURL)
+        {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: auditURL, options: .atomic)
+        }
     }
 
     private func writeEphemeralTempFile(content: String, ext: String) throws -> URL {

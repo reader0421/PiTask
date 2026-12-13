@@ -626,4 +626,86 @@ struct PiTaskM0Tests {
         let unread = try env.tasks.listInbox(taskId: task.id, state: .unread)
         #expect(unread.contains(where: { $0.ref.hasPrefix("budget:global:") && $0.level == .warn }))
     }
+
+    @Test("Seatbelt sandbox self-check matrix and delegated secret.exec over UnixSocketIPC")
+    func seatbeltSandboxAndSecretBroker() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Real macOS Seatbelt self-check matrix (interactive vs restricted)
+        let checks = SandboxProfileBuilder.runSelfCheck(paths: env.paths)
+        #expect(checks.count == 6)
+        for c in checks {
+            #expect(c.passed, "Sandbox check failed: \(c.mode) / \(c.check) -> \(c.detail)")
+        }
+
+        // 2. Default Layer-2 rule table file is generated on workspace init
+        let rulesURL = env.paths.appSupportDir.appendingPathComponent("sandbox-rules.json")
+        #expect(FileManager.default.fileExists(atPath: rulesURL.path))
+
+        // 3. Delegated secret.exec over UnixSocketIPC (broker executes in sandbox and redacts output)
+        let slot = try env.secrets.requestSlot(
+            id: "broker-test",
+            title: "Broker Test",
+            kind: .env,
+            scope: .global,
+            fields: [EphemeralConfigField(key: "API_KEY", label: "API Key", sensitive: true, required: true)]
+        )
+        _ = try env.secrets.saveHumanInput(id: slot.id, values: ["API_KEY": "SUPER_SECRET_99999"])
+
+        let shortSock = FileManager.default.temporaryDirectory.appendingPathComponent("pt-broker-\(UUID().uuidString.prefix(6)).sock")
+        defer { try? FileManager.default.removeItem(at: shortSock) }
+
+        let server = UnixSocketIPCServer(
+            socketURL: shortSock,
+            onFrame: { _ in },
+            onSecretExec: { req in
+                do {
+                    let profile = try SandboxProfileBuilder.writeProfile(
+                        taskId: "T-BROKER",
+                        mode: .interactive,
+                        taskDir: env.paths.dataDir.path,
+                        paths: env.paths,
+                        boundRepoPaths: []
+                    )
+                    let res = try env.secretExecutor.execute(
+                        slotId: req.slotId,
+                        command: req.command,
+                        workingDirectory: req.workingDirectory,
+                        redactOutput: req.redactOutput,
+                        sandboxProfilePath: profile.path,
+                        auditTaskId: "T-BROKER",
+                        auditSandboxMode: "broker:interactive"
+                    )
+                    return SecretExecIPCResponse(ok: true, result: res)
+                } catch {
+                    return SecretExecIPCResponse(ok: false, error: error.localizedDescription)
+                }
+            }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let delegated = try UnixSocketIPCClient.requestSecretExec(
+            socketURL: shortSock,
+            request: SecretExecIPCRequest(
+                slotId: "broker-test",
+                taskId: "T-BROKER",
+                sandboxMode: "interactive",
+                command: ["/bin/sh", "-c", "echo key=$API_KEY"],
+                workingDirectory: env.paths.dataDir.path,
+                redactOutput: true
+            )
+        )
+        #expect(delegated.exitCode == 0)
+        #expect(!delegated.stdout.contains("SUPER_SECRET_99999"))
+        #expect(delegated.stdout.contains("[REDACTED:API_KEY]"))
+        #expect(delegated.redactedCount >= 1)
+
+        // Audit log written
+        let auditURL = env.paths.appSupportDir.appendingPathComponent("secret-exec-audit.jsonl")
+        let auditContent = try String(contentsOf: auditURL, encoding: .utf8)
+        #expect(auditContent.contains("broker-test"))
+        #expect(auditContent.contains("broker:interactive"))
+    }
 }

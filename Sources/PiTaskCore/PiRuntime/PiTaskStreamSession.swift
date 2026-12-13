@@ -13,6 +13,10 @@ public actor PiTaskStreamSession {
     private let bridgeExtensionPath: String?
     private let pitaskBinPath: String?
     private let launchOverride: PiLaunchOverride?
+    private let boundRepoPaths: [String]
+    private let extraWritablePaths: [String]
+    private let protectSsh: Bool
+    private var sandboxMode: SandboxMode
     private let eventHandler: @Sendable (PiRuntimeEvent) async -> Void
 
     private var process: Process?
@@ -53,6 +57,10 @@ public actor PiTaskStreamSession {
         bridgeExtensionPath: String? = nil,
         pitaskBinPath: String? = nil,
         launchOverride: PiLaunchOverride? = nil,
+        boundRepoPaths: [String] = [],
+        sandboxMode: SandboxMode = .interactive,
+        extraWritablePaths: [String] = [],
+        protectSsh: Bool = true,
         eventHandler: @escaping @Sendable (PiRuntimeEvent) async -> Void
     ) {
         self.taskId = taskId
@@ -64,7 +72,29 @@ public actor PiTaskStreamSession {
         self.bridgeExtensionPath = bridgeExtensionPath
         self.pitaskBinPath = pitaskBinPath
         self.launchOverride = launchOverride
+        self.boundRepoPaths = boundRepoPaths
+        self.sandboxMode = sandboxMode
+        self.extraWritablePaths = extraWritablePaths
+        self.protectSsh = protectSsh
         self.eventHandler = eventHandler
+    }
+
+    public func currentSandboxMode() -> SandboxMode {
+        sandboxMode
+    }
+
+    /// Switches sandbox mode by cleanly restarting the Pi RPC process onto the same active segment
+    /// when idle (or updating the mode before next start if stopped).
+    public func switchSandboxMode(to newMode: SandboxMode) async throws {
+        guard newMode != sandboxMode else { return }
+        if process == nil || !(process?.isRunning ?? false) {
+            sandboxMode = newMode
+            return
+        }
+        guard status == .idle else { return }
+        await stop()
+        sandboxMode = newMode
+        try await startProcess()
     }
 
     // MARK: - Lifecycle
@@ -101,6 +131,7 @@ public actor PiTaskStreamSession {
             "PITASK_APP_SUPPORT_DIR": paths.appSupportDir.path,
             "PITASK_TASK_ID": taskId,
             "PITASK_ACTOR": "pi:\(taskId):seg-\(segment.segmentIndex)",
+            "PITASK_SANDBOX_MODE": sandboxMode.rawValue,
         ]
         if !projectId.isEmpty {
             envOverrides["PITASK_PROJECT_ID"] = projectId
@@ -117,12 +148,26 @@ public actor PiTaskStreamSession {
             guard let resolvedPi = ShellEnvironmentResolver.shared.resolveExecutable(piBinary, additionalPathDirs: extraPathDirs) else {
                 throw PiTaskError.notFound("Could not locate `\(piBinary)` executable in login shell PATH.")
             }
-            proc.executableURL = URL(fileURLWithPath: resolvedPi)
-            var args = ["--mode", "rpc", "--session", sessionFileURL.path]
+            var piArgs = ["--mode", "rpc", "--session", sessionFileURL.path]
             if let bridgeExtensionPath, FileManager.default.fileExists(atPath: bridgeExtensionPath) {
-                args.append(contentsOf: ["-e", bridgeExtensionPath])
+                piArgs.append(contentsOf: ["-e", bridgeExtensionPath])
             }
-            proc.arguments = args
+            if sandboxMode != .disabled, SandboxProfileBuilder.isAvailable {
+                let profileURL = try SandboxProfileBuilder.writeProfile(
+                    taskId: taskId,
+                    mode: sandboxMode,
+                    taskDir: taskWorkingDirectory.path,
+                    paths: paths,
+                    boundRepoPaths: boundRepoPaths,
+                    extraWritablePaths: extraWritablePaths,
+                    protectSsh: protectSsh
+                )
+                proc.executableURL = URL(fileURLWithPath: SandboxProfileBuilder.sandboxExecPath)
+                proc.arguments = ["-f", profileURL.path, resolvedPi] + piArgs
+            } else {
+                proc.executableURL = URL(fileURLWithPath: resolvedPi)
+                proc.arguments = piArgs
+            }
         }
 
         let inPipe = Pipe()

@@ -51,6 +51,8 @@ struct SettingsWindowView: View {
     @State private var autoWakeMaxTurnsText: String = "30"
     @State private var autoWakeRestrictedMode: Bool = true
     @State private var blockSecretDirectoryAccess: Bool = true
+    @State private var sandboxEnabled: Bool = true
+    @State private var sandboxProtectSsh: Bool = true
 
     @State private var piProbeStatus: String?
     @State private var piProbeOK: Bool = false
@@ -372,6 +374,25 @@ struct SettingsWindowView: View {
 
             Toggle(
                 L10n.t(
+                    "启用 macOS Seatbelt 进程级沙箱（硬边界：禁读凭据目录，受限模式仓库只读）",
+                    "Enable macOS Seatbelt OS Sandbox (hard boundary: block secret dirs, read-only repos in restricted mode)"
+                ),
+                isOn: $sandboxEnabled
+            )
+            .font(.system(size: 12))
+
+            Toggle(
+                L10n.t(
+                    "沙箱内禁止读取 ~/.ssh 目录（如依赖 ssh-agent 则不影响 git 推拉）",
+                    "Deny reading ~/.ssh inside sandbox (git works normally via ssh-agent)"
+                ),
+                isOn: $sandboxProtectSsh
+            )
+            .font(.system(size: 12))
+            .disabled(!sandboxEnabled)
+
+            Toggle(
+                L10n.t(
                     "自动唤醒轮启用受限模式（无人值守时拦截绑定仓库写入、高危 Bash 与自动派发子任务）",
                     "Enable restricted mode during Auto-Wake runs (block repo writes, risky bash, and auto-started subtasks when unattended)"
                 ),
@@ -678,6 +699,8 @@ struct SettingsWindowView: View {
         autoWakeMaxTurnsText = "\(cfg.autoWakeMaxTurns)"
         autoWakeRestrictedMode = cfg.autoWakeRestrictedMode
         blockSecretDirectoryAccess = cfg.blockSecretDirectoryAccess
+        sandboxEnabled = cfg.sandboxEnabled
+        sandboxProtectSsh = cfg.sandboxProtectSsh
         language = L10n.preferredLanguage
     }
 
@@ -695,6 +718,8 @@ struct SettingsWindowView: View {
         cfg.autoWakeMaxTurns = max(0, Int(autoWakeMaxTurnsText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 30)
         cfg.autoWakeRestrictedMode = autoWakeRestrictedMode
         cfg.blockSecretDirectoryAccess = blockSecretDirectoryAccess
+        cfg.sandboxEnabled = sandboxEnabled
+        cfg.sandboxProtectSsh = sandboxProtectSsh
         do {
             try cfg.save(to: appState.env.paths)
             appState.config = cfg

@@ -26,7 +26,7 @@
 5. **Pure Native macOS Multi-Window & Zero-Plugin Open Interop（纯原生多窗口 + 降低泄露的临时凭据槽 + 标准协议互联）**
    - 纯 Swift 6 + SwiftUI 原生多窗口外壳（非 Electron 整壳应用），常驻内存轻量，专为多显示器并行工作流设计：任务主工作台窗保持纯原生零 WebView 开销；**独立综合代码窗口**按需挂载**本地离线 Monaco（`WKURLSchemeHandler`）**提供专业级全文语法高亮与完整上下文 Side-by-Side / Inline Diff 检视，关窗即释放进程。
    - **内置降低误泄露的「临时环境变量 / 凭据注入槽（`pitask secret`）」**：AI 按字段声明申请配置槽 -> 自动唤起原生 SwiftUI 掩码表单供人工填写（支持一键粘贴 `.env` / JSON / YAML，`0700`/`0600` 权限落盘，默认 24h TTL 到期自动销毁） -> AI 通过 `pitask secret exec <slot> -- <cmd>` 注入子进程执行并对输出做反向脱敏，**在正常使用路径下避免明文进入对话上下文、`.jsonl` 会话日志或代码仓**。
-     - **威胁模型说明**：该机制旨在防范日常研发中的**误泄露**（如在聊天框粘贴密钥、脚本报错堆栈意外打印密钥），**不构成对抗性安全沙箱**——由于 `pi` 进程具备本机 `bash` 执行权限，它无法阻止模型主动越权读取本机文件。
+     - **威胁模型说明**：开启内置 **macOS Seatbelt 进程级沙箱**（默认开启）时，`pi` 及所有子进程在 OS 层无法读取 `ephemeral-configs` 凭据目录，凭据执行由沙箱外的 `PiTask.app` 通过 `pitask.sock` 代为运行并脱敏返回；关闭沙箱时，该机制仅防范日常研发中的**误泄露**（如在聊天框粘贴密钥、脚本报错堆栈意外打印密钥）。
    - 零配置直接复用本机 `~/.pi` 原生环境（Provider / Auth / Skills / MCP）。
    - 不设封闭 UI 插件沙盒：通过原生 `pitask` CLI（`--json`）、内置 `pitask mcp`、领域与运行时 `Hooks`、`pitask://` URL Scheme 与任何外部自研软件或脚本双向解耦协作。
 

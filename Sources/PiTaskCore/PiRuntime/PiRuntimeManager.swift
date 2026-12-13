@@ -93,6 +93,13 @@ public actor PiRuntimeManager {
         let task = try env.tasks.requireTask(taskId)
         let config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
         let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let repoPaths: [String]
+        if !task.projectId.isEmpty, let proj = try? env.projects.find(task.projectId) {
+            repoPaths = proj.repositories.map(\.path)
+        } else {
+            repoPaths = []
+        }
+        let initialSandboxMode = config.resolveSandboxMode(projectId: task.projectId, restricted: false)
 
         let session = PiTaskStreamSession(
             taskId: task.id,
@@ -103,7 +110,11 @@ public actor PiRuntimeManager {
             piBinary: config.piBinaryPath,
             bridgeExtensionPath: bridgeExtensionPath,
             pitaskBinPath: pitaskBinPath,
-            launchOverride: launchOverride
+            launchOverride: launchOverride,
+            boundRepoPaths: repoPaths,
+            sandboxMode: initialSandboxMode,
+            extraWritablePaths: config.sandboxExtraWritablePaths,
+            protectSsh: config.sandboxProtectSsh
         ) { [weak self] event in
             await self?.emit(event)
         }

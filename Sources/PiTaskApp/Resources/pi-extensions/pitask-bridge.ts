@@ -10,11 +10,120 @@ const PITASK_TASK_ID = process.env.PITASK_TASK_ID || "";
 const PITASK_PROJECT_ID = process.env.PITASK_PROJECT_ID || "";
 const PITASK_DATA_DIR = process.env.PITASK_DATA_DIR || "";
 const PITASK_APP_SUPPORT_DIR = process.env.PITASK_APP_SUPPORT_DIR || "";
+const PITASK_SANDBOX_MODE = (process.env.PITASK_SANDBOX_MODE || "interactive").toLowerCase();
 
 interface GuardConfig {
   auto_wake_max_turns: number;
   auto_wake_restricted_mode: boolean;
   block_secret_directory_access: boolean;
+}
+
+interface SandboxRuleEntry {
+  id: string;
+  tools: string[];
+  pattern?: string;
+  check?: string;
+  when_auto_start?: boolean;
+  interactive: "allow" | "confirm" | "block" | "block_once";
+  restricted: "allow" | "confirm" | "block" | "block_once";
+  reason?: string;
+}
+
+const DEFAULT_SANDBOX_RULES: SandboxRuleEntry[] = [
+  {
+    id: "git-remote-write",
+    tools: ["bash"],
+    pattern: "\\bgit\\s+(push|reset\\s+--hard|rebase|filter-branch)\\b",
+    interactive: "confirm",
+    restricted: "block",
+    reason: "Git push or history-rewriting command requires confirmation.",
+  },
+  {
+    id: "remote-shell",
+    tools: ["bash"],
+    pattern: "\\b(ssh|scp|rsync)\\b",
+    interactive: "confirm",
+    restricted: "block",
+    reason: "Remote host access (ssh/scp/rsync) requires confirmation.",
+  },
+  {
+    id: "infra",
+    tools: ["bash"],
+    pattern: "\\b(kubectl|helm|terraform|aliyun|docker\\s+(push|rm|rmi))\\b",
+    interactive: "confirm",
+    restricted: "block",
+    reason: "Infrastructure / container mutation command requires confirmation.",
+  },
+  {
+    id: "db-write",
+    tools: ["bash"],
+    pattern: "\\b(mysql|psql|redis-cli|mongosh)\\b.*\\b(insert|update|delete|drop|alter|truncate|set|del|flush)\\b",
+    interactive: "confirm",
+    restricted: "block",
+    reason: "Database mutating CLI command requires confirmation.",
+  },
+  {
+    id: "http-write",
+    tools: ["bash"],
+    pattern: "\\b(curl|wget)\\b.*(-X\\s*(POST|PUT|DELETE|PATCH)|--request\\s+(POST|PUT|DELETE|PATCH)|--data\\b|\\s-d\\s|\\s-F\\s)",
+    interactive: "confirm",
+    restricted: "block",
+    reason: "HTTP mutating request requires confirmation.",
+  },
+  {
+    id: "destructive",
+    tools: ["bash"],
+    pattern: "\\brm\\s+-[a-z]*r[a-z]*f|\\brm\\s+-[a-z]*f[a-z]*r|\\bsudo\\b|chmod\\s+-R\\s+777",
+    interactive: "confirm",
+    restricted: "block",
+    reason: "Destructive filesystem or privileged command requires confirmation.",
+  },
+  {
+    id: "secret-bypass-bash",
+    tools: ["bash"],
+    pattern: "ephemeral-configs|\\bpitask\\s+secret\\s+(set|exec)\\b",
+    interactive: "block",
+    restricted: "block",
+    reason: "Direct access to ephemeral-configs or `pitask secret set/exec` via bash is blocked. Use `pitask_secret_exec` tool instead.",
+  },
+  {
+    id: "secret-bypass-fs",
+    tools: ["read", "grep", "find", "ls"],
+    check: "secret_dir_path",
+    interactive: "block",
+    restricted: "block",
+    reason: "Direct inspection of ephemeral-configs is blocked. Use `pitask_secret_exec` tool instead.",
+  },
+  {
+    id: "subtask-autostart",
+    tools: ["pitask_subtask_spawn"],
+    when_auto_start: true,
+    interactive: "allow",
+    restricted: "block",
+    reason: "Spawning auto-started subtasks is blocked in restricted mode.",
+  },
+  {
+    id: "repo-agents-first",
+    tools: ["write", "edit"],
+    check: "repo_agents_md_read",
+    interactive: "block_once",
+    restricted: "block_once",
+    reason: "Read the repository's AGENTS.md before editing files in this bound repository.",
+  },
+];
+
+function loadSandboxRules(): SandboxRuleEntry[] {
+  if (!PITASK_APP_SUPPORT_DIR) return DEFAULT_SANDBOX_RULES;
+  try {
+    const raw = readFileSync(join(PITASK_APP_SUPPORT_DIR, "sandbox-rules.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // fall back to built-in defaults
+  }
+  return DEFAULT_SANDBOX_RULES;
 }
 
 function loadGuardConfig(): GuardConfig {
@@ -56,86 +165,108 @@ function isUserUnattended(hasUI: boolean): boolean {
   }
 }
 
-interface RiskVerdict {
-  hardBlock?: boolean; // Always block (never prompt), e.g. secret directory protection
+interface RuleEvaluation {
   ruleId: string;
+  action: "allow" | "confirm" | "block" | "block_once";
   summary: string;
+  blockOnceKey?: string;
 }
 
-const DANGEROUS_BASH_PATTERNS: Array<{ id: string; regex: RegExp; label: string }> = [
-  { id: "git_write", regex: /\bgit\s+(push|commit|reset|rebase|checkout|clean)\b/i, label: "git write/history mutation" },
-  { id: "rm_rf", regex: /\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r/i, label: "recursive force delete (rm -rf)" },
-  { id: "remote_exec", regex: /\b(ssh|scp|rsync)\b/i, label: "remote host access (ssh/scp/rsync)" },
-  { id: "cluster_ops", regex: /\b(kubectl|docker|helm)\b/i, label: "container/cluster command" },
-  {
-    id: "db_cli_write",
-    regex: /\b(mysql|psql|redis-cli)\b.*\b(insert|update|delete|drop|alter|truncate|set|del|flush)\b/i,
-    label: "database write command",
-  },
-  {
-    id: "http_write",
-    regex: /\b(curl|wget)\b.*(-X\s*(POST|PUT|DELETE|PATCH)|--request\s+(POST|PUT|DELETE|PATCH)|--data\b|\s-d\s|\s-F\s)/i,
-    label: "HTTP mutating request",
-  },
-  { id: "secret_cli_write", regex: /\bpitask\s+secret\s+set\b/i, label: "pitask secret set" },
-];
-
-function classifyToolRisk(
+function evaluateSandboxRules(
   toolName: string,
   input: any,
   opts: {
-    autoWakeRun: boolean;
+    effectiveRestricted: boolean;
     boundRepoPaths: string[];
+    readRepoAgentsSet: Set<string>;
     ephemeralDir: string;
     config: GuardConfig;
+    rules: SandboxRuleEntry[];
   }
-): RiskVerdict | null {
+): RuleEvaluation | null {
   const args = (input && typeof input === "object") ? input : {};
+  const ephemeralNorm = opts.ephemeralDir ? resolve(opts.ephemeralDir) : "";
 
-  // Rule Group 1 (§6.2): Ephemeral secret directory & direct CLI access protection (applies to ALL runs)
-  if (opts.config.block_secret_directory_access) {
-    const ephemeralNorm = opts.ephemeralDir ? resolve(opts.ephemeralDir) : "";
-    if (["read", "grep", "find", "ls"].includes(toolName)) {
+  for (const rule of opts.rules) {
+    if (!Array.isArray(rule.tools) || !rule.tools.includes(toolName)) continue;
+
+    // Respect legacy toggle for secret directory rules
+    if ((rule.id === "secret-bypass-bash" || rule.id === "secret-bypass-fs") && !opts.config.block_secret_directory_access) {
+      continue;
+    }
+
+    const action = opts.effectiveRestricted ? rule.restricted : rule.interactive;
+    if (!action || action === "allow") continue;
+
+    if (rule.check === "secret_dir_path") {
       const targetPath = String(args.path || args.file_path || args.directory || "").trim();
-      if (targetPath) {
-        const resolved = resolve(targetPath);
-        if (
-          resolved.includes("ephemeral-configs") ||
-          (ephemeralNorm && (resolved === ephemeralNorm || resolved.startsWith(ephemeralNorm + "/")))
-        ) {
-          return {
-            hardBlock: true,
-            ruleId: "secret_dir_read",
-            summary: `Direct inspection of ephemeral-configs (${targetPath}) is blocked. Use pitask_secret_exec instead.`,
-          };
+      if (!targetPath) continue;
+      const resolved = resolve(targetPath);
+      if (
+        resolved.includes("ephemeral-configs") ||
+        (ephemeralNorm && (resolved === ephemeralNorm || resolved.startsWith(ephemeralNorm + "/")))
+      ) {
+        return {
+          ruleId: rule.id,
+          action,
+          summary: rule.reason || `Direct inspection of ephemeral-configs (${targetPath}) is blocked.`,
+        };
+      }
+      continue;
+    }
+
+    if (rule.check === "repo_agents_md_read") {
+      const targetPath = String(args.path || args.file_path || "").trim();
+      if (!targetPath) continue;
+      const resolved = resolve(targetPath);
+      for (const repoPath of opts.boundRepoPaths) {
+        const normRepo = resolve(repoPath);
+        if (resolved === normRepo || resolved.startsWith(normRepo + "/")) {
+          const agentsPath = join(normRepo, "AGENTS.md");
+          if (existsSync(agentsPath) && !opts.readRepoAgentsSet.has(normRepo)) {
+            return {
+              ruleId: rule.id,
+              action,
+              summary: `Please read ${agentsPath} before modifying files in ${normRepo}.`,
+              blockOnceKey: `repo_agents:${normRepo}`,
+            };
+          }
         }
       }
+      continue;
     }
-    if (toolName === "bash") {
+
+    if (rule.when_auto_start === true) {
+      if (Boolean(args.auto_start)) {
+        return {
+          ruleId: rule.id,
+          action,
+          summary: rule.reason || `Spawning auto-started subtask "${String(args.title || "")}" is restricted.`,
+        };
+      }
+      continue;
+    }
+
+    if (rule.pattern) {
       const cmd = String(args.command || "");
-      if (cmd.includes("ephemeral-configs") || /\bpitask\s+secret\s+set\b/i.test(cmd)) {
-        return {
-          hardBlock: true,
-          ruleId: "secret_bash_access",
-          summary: "Direct bash access to ephemeral-configs or `pitask secret set` is blocked.",
-        };
-      }
-      if (/\bpitask\s+secret\s+exec\b/i.test(cmd)) {
-        return {
-          hardBlock: true,
-          ruleId: "secret_exec_via_bash",
-          summary: "Call the `pitask_secret_exec` tool directly instead of invoking `pitask secret exec` via bash.",
-        };
+      try {
+        const re = new RegExp(rule.pattern, "i");
+        if (re.test(cmd)) {
+          const preview = cmd.replace(/\s+/g, " ").trim().slice(0, 140);
+          return {
+            ruleId: rule.id,
+            action,
+            summary: `${rule.reason || rule.id}: ${preview}`,
+          };
+        }
+      } catch {
+        // ignore invalid user regex
       }
     }
   }
 
-  // Rule Group 2 (§2.3): Restricted mode during Auto-Wake runs
-  if (!opts.autoWakeRun || !opts.config.auto_wake_restricted_mode) {
-    return null;
-  }
-
-  if (toolName === "write" || toolName === "edit") {
+  // In restricted mode, also block direct write/edit to bound repositories at Layer-2 for clear error messaging
+  if (opts.effectiveRestricted && (toolName === "write" || toolName === "edit")) {
     const targetPath = String(args.path || args.file_path || "").trim();
     if (targetPath) {
       const resolved = resolve(targetPath);
@@ -143,32 +274,13 @@ function classifyToolRisk(
         const normRepo = resolve(repoPath);
         if (resolved === normRepo || resolved.startsWith(normRepo + "/")) {
           return {
-            ruleId: "auto_wake_repo_write",
-            summary: `${toolName} inside bound repository: ${resolved}`,
+            ruleId: "restricted-repo-write",
+            action: "block",
+            summary: `Write/edit inside bound repository (${resolved}) is blocked in restricted mode.`,
           };
         }
       }
     }
-  }
-
-  if (toolName === "bash") {
-    const cmd = String(args.command || "");
-    for (const pat of DANGEROUS_BASH_PATTERNS) {
-      if (pat.regex.test(cmd)) {
-        const preview = cmd.replace(/\s+/g, " ").trim().slice(0, 140);
-        return {
-          ruleId: `auto_wake_${pat.id}`,
-          summary: `Bash (${pat.label}): ${preview}`,
-        };
-      }
-    }
-  }
-
-  if (toolName === "pitask_subtask_spawn" && Boolean(args.auto_start)) {
-    return {
-      ruleId: "auto_wake_subtask_autostart",
-      summary: `Spawning auto-started subtask "${String(args.title || "")}" during auto-wake run`,
-    };
   }
 
   return null;
@@ -225,6 +337,7 @@ const PITASK_RULES_TEXT = [
   "6. Before modifying code or running commands inside a bound repository that lists an AGENTS.md file, read that repository's AGENTS.md once per segment.",
   "7. When starting a fresh segment or needing older details, use the Index in pitask_progress to query pitask_brief / pitask_list / pitask_todo on demand.",
   "8. If you are unsure about an earlier detail (command output, error, decision) from a previous segment or before compaction, search with pitask_history_search and expand with pitask_history_read instead of guessing.",
+  "9. When running SwiftPM commands inside PiTask's macOS Seatbelt sandbox, pass `--disable-sandbox` (e.g. `swift build --disable-sandbox`, `swift test --disable-sandbox`) to avoid nested sandbox conflicts.",
 ].join("\n");
 
 function formatIdentitySection(brief: any): string {
@@ -327,6 +440,8 @@ export default function piTaskBridge(pi: any) {
   let autoWakeTurnCount = 0;
   let autoWakeLimitNotified = false;
   let boundRepoPaths: string[] = [];
+  const readRepoAgentsSet = new Set<string>();
+  const blockedOnceKeys = new Set<string>();
   const ephemeralDir = PITASK_APP_SUPPORT_DIR ? join(PITASK_APP_SUPPORT_DIR, "ephemeral-configs") : "";
 
   pi.on("before_agent_start", async (event: any) => {
@@ -378,6 +493,23 @@ export default function piTaskBridge(pi: any) {
   });
 
   pi.on("tool_call", async (event: any, ctx: any) => {
+    const toolName = String(event?.toolName || "");
+    const input = event?.input || {};
+
+    // Track when model reads a bound repository's AGENTS.md so `repo-agents-first` passes afterwards
+    if (toolName === "read") {
+      const readPath = String(input.path || input.file_path || "").trim();
+      if (readPath) {
+        const resolved = resolve(readPath);
+        for (const repoPath of boundRepoPaths) {
+          const normRepo = resolve(repoPath);
+          if (resolved === join(normRepo, "AGENTS.md")) {
+            readRepoAgentsSet.add(normRepo);
+          }
+        }
+      }
+    }
+
     const config = loadGuardConfig();
 
     // §2.4 Auto-wake max turn guard
@@ -411,52 +543,82 @@ export default function piTaskBridge(pi: any) {
       };
     }
 
-    const verdict = classifyToolRisk(String(event?.toolName || ""), event?.input, {
-      autoWakeRun,
+    const effectiveRestricted =
+      PITASK_SANDBOX_MODE === "restricted" || (autoWakeRun && config.auto_wake_restricted_mode);
+    const rules = loadSandboxRules();
+    const verdict = evaluateSandboxRules(toolName, input, {
+      effectiveRestricted,
       boundRepoPaths,
+      readRepoAgentsSet,
       ephemeralDir,
       config,
+      rules,
     });
     if (!verdict) return;
 
-    if (verdict.hardBlock) {
+    if (verdict.action === "block_once") {
+      const key = verdict.blockOnceKey || verdict.ruleId;
+      if (blockedOnceKeys.has(key)) return;
+      blockedOnceKeys.add(key);
       return { block: true, reason: verdict.summary };
     }
 
-    // Attended user with UI: ask confirmation before running risky operation in auto-wake run
-    if (ctx?.hasUI && ctx?.ui?.confirm && !isUserUnattended(Boolean(ctx.hasUI))) {
-      const approved = await ctx.ui.confirm(
-        "自动唤醒轮请求执行高风险操作",
-        `${verdict.summary}\n\n允许继续执行吗？`
-      );
-      if (approved) return;
+    if (verdict.action === "confirm") {
+      if (ctx?.hasUI && ctx?.ui?.confirm && !isUserUnattended(Boolean(ctx.hasUI))) {
+        const approved = await ctx.ui.confirm(
+          "PiTask 安全护栏：高风险操作确认",
+          `${verdict.summary}\n\n允许继续执行吗？`
+        );
+        if (approved) return;
+      }
     }
 
-    // Unattended or rejected: block and queue warn inbox item for human review
-    const callId = String(event?.toolCallId || Date.now());
-    try {
-      await runPiTask([
-        "inbox",
-        "send",
-        "--to",
-        PITASK_TASK_ID,
-        "--from",
-        "pitask:guard",
-        "--kind",
-        "alert",
-        "--level",
-        "warn",
-        "--ref",
-        `blocked:${callId}`,
-        "--summary",
-        `自动唤醒风控拦截 (${verdict.ruleId})：${verdict.summary}`,
-      ]);
-    } catch {
-      // best-effort inbox alert
+    // Block (or confirm rejected / unattended): queue warn inbox item in restricted mode
+    if (effectiveRestricted) {
+      const callId = String(event?.toolCallId || Date.now());
+      try {
+        await runPiTask([
+          "inbox",
+          "send",
+          "--to",
+          PITASK_TASK_ID,
+          "--from",
+          "pitask:guard",
+          "--kind",
+          "alert",
+          "--level",
+          "warn",
+          "--ref",
+          `blocked:${callId}`,
+          "--summary",
+          `沙箱规则拦截 (${verdict.ruleId})：${verdict.summary}`,
+        ]);
+      } catch {
+        // best-effort inbox alert
+      }
     }
     return {
       block: true,
-      reason: `Auto-wake restricted mode blocked (${verdict.ruleId}): ${verdict.summary}. Queued for human review in Task Inbox.`,
+      reason: `Blocked by PiTask guard (${verdict.ruleId}): ${verdict.summary}`,
+    };
+  });
+
+  // §15.1 Observability: append clear sandbox hint when a tool hits OS-level EPERM
+  pi.on("tool_result", async (event: any) => {
+    if (PITASK_SANDBOX_MODE === "disabled") return;
+    const content = Array.isArray(event?.content) ? event.content : [];
+    const hasEperm = content.some(
+      (c: any) => c?.type === "text" && typeof c.text === "string" && c.text.includes("Operation not permitted")
+    );
+    if (!hasEperm) return;
+    return {
+      content: [
+        ...content,
+        {
+          type: "text",
+          text: `\n[PiTask Sandbox (${PITASK_SANDBOX_MODE})] Operation blocked by macOS Seatbelt sandbox. Do not retry with workarounds; ask the user or adjust sandbox settings if write access is required.`,
+        },
+      ],
     };
   });
 

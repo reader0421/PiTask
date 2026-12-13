@@ -62,6 +62,10 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var autoWakeRestrictedMode: Bool
     public var unattendedIdleMinutes: Int
     public var blockSecretDirectoryAccess: Bool
+    public var sandboxEnabled: Bool
+    public var sandboxDisabledProjects: [String]
+    public var sandboxExtraWritablePaths: [String]
+    public var sandboxProtectSsh: Bool
     public var defaultOpenerId: String
     public var openers: [OpenerDefinition]
 
@@ -79,6 +83,10 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case autoWakeRestrictedMode = "auto_wake_restricted_mode"
         case unattendedIdleMinutes = "unattended_idle_minutes"
         case blockSecretDirectoryAccess = "block_secret_directory_access"
+        case sandboxEnabled = "sandbox_enabled"
+        case sandboxDisabledProjects = "sandbox_disabled_projects"
+        case sandboxExtraWritablePaths = "sandbox_extra_writable_paths"
+        case sandboxProtectSsh = "sandbox_protect_ssh"
         case defaultOpenerId = "default_opener_id"
         case openers
     }
@@ -97,6 +105,10 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         autoWakeRestrictedMode: Bool = true,
         unattendedIdleMinutes: Int = 10,
         blockSecretDirectoryAccess: Bool = true,
+        sandboxEnabled: Bool = true,
+        sandboxDisabledProjects: [String] = [],
+        sandboxExtraWritablePaths: [String] = [],
+        sandboxProtectSsh: Bool = true,
         defaultOpenerId: String = "zed",
         openers: [OpenerDefinition] = PiTaskConfig.defaultOpeners
     ) {
@@ -113,8 +125,20 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.autoWakeRestrictedMode = autoWakeRestrictedMode
         self.unattendedIdleMinutes = unattendedIdleMinutes
         self.blockSecretDirectoryAccess = blockSecretDirectoryAccess
+        self.sandboxEnabled = sandboxEnabled
+        self.sandboxDisabledProjects = sandboxDisabledProjects
+        self.sandboxExtraWritablePaths = sandboxExtraWritablePaths
+        self.sandboxProtectSsh = sandboxProtectSsh
         self.defaultOpenerId = defaultOpenerId
         self.openers = openers
+    }
+
+    public func resolveSandboxMode(projectId: String, restricted: Bool = false) -> SandboxMode {
+        guard sandboxEnabled else { return .disabled }
+        if !projectId.isEmpty, sandboxDisabledProjects.contains(projectId) {
+            return .disabled
+        }
+        return restricted ? .restricted : .interactive
     }
 
     public init(from decoder: Decoder) throws {
@@ -132,6 +156,10 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         autoWakeRestrictedMode = (try? c.decode(Bool.self, forKey: .autoWakeRestrictedMode)) ?? true
         unattendedIdleMinutes = (try? c.decode(Int.self, forKey: .unattendedIdleMinutes)) ?? 10
         blockSecretDirectoryAccess = (try? c.decode(Bool.self, forKey: .blockSecretDirectoryAccess)) ?? true
+        sandboxEnabled = (try? c.decode(Bool.self, forKey: .sandboxEnabled)) ?? true
+        sandboxDisabledProjects = (try? c.decode([String].self, forKey: .sandboxDisabledProjects)) ?? []
+        sandboxExtraWritablePaths = (try? c.decode([String].self, forKey: .sandboxExtraWritablePaths)) ?? []
+        sandboxProtectSsh = (try? c.decode(Bool.self, forKey: .sandboxProtectSsh)) ?? true
         defaultOpenerId = (try? c.decode(String.self, forKey: .defaultOpenerId)) ?? "zed"
         openers = (try? c.decode([OpenerDefinition].self, forKey: .openers)) ?? Self.defaultOpeners
     }
