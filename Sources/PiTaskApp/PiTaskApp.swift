@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
     private var windowObservers: [NSObjectProtocol] = []
+    private var isStoppingRemoteBridge = false
     weak var appState: PiTaskAppState?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -28,10 +29,21 @@ final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let active = appState?.liveActiveTasks, !active.isEmpty else {
-            return .terminateNow
+        guard !isStoppingRemoteBridge else { return .terminateLater }
+        if let active = appState?.liveActiveTasks, !active.isEmpty, !confirmQuitting(active) {
+            return .terminateCancel
         }
+        guard let bridge = appState?.remoteReplyBridge,
+              bridge.enabled || bridge.status == .stopping else { return .terminateNow }
+        isStoppingRemoteBridge = true
+        Task {
+            await bridge.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
+    private func confirmQuitting(_ active: [(id: String, title: String, status: TaskStreamStatus)]) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.t(
@@ -47,7 +59,7 @@ final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         alert.addButton(withTitle: L10n.t("仍要退出", "Quit Anyway"))
 
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     private func applyOverlayScrollbarsToAllWindows() {

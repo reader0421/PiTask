@@ -1,6 +1,20 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Remote Reply Bridge" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "远程回复桥" } } } },
+    "Reconnect" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重连" } } } },
+    "Enable remote replies" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "启用远程回复" } } } },
+    "Allow remote confirmations" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "允许远程审批" } } } },
+    "Only enable a trusted executable. Remote confirmations apply only to pending yes/no prompts, never to text fields or secrets." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅启用受信任的可执行文件。远程审批仅能处理待确认的是/否请求，不能填写文本或凭据。" } } } },
+    "Bridge off" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "远程回复桥已关闭" } } } },
+    "No bridge configuration" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未配置远程回复桥" } } } },
+    "Connecting bridge…" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在连接…" } } } },
+    "Bridge connected" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已连接" } } } },
+    "Stopping bridge…" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在停止…" } } } },
+    "Invalid bridge configuration" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "远程回复桥配置无效" } } } },
+    "Bridge could not start" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法启动远程回复桥" } } } },
+    "Bridge connection lost or timed out" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "远程回复桥断开或连接超时" } } } },
+    "Bridge exited" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "远程回复桥已退出" } } } },
     "All Projects" : {
       "localizations" : {
         "zh-Hans" : {

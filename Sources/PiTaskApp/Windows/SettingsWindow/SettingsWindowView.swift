@@ -496,6 +496,78 @@ struct SettingsWindowView: View {
 
     // MARK: - 4. Interop & Hooks
 
+    private var remoteReplySettings: some View {
+        let bridge = appState.remoteReplyBridge
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                PiTaskSectionLabel(remoteReplyText("Remote Reply Bridge"))
+                Spacer()
+                PiTaskStatusBadge(remoteReplyStatus(bridge.status), tone: bridge.status == .connected ? .ok : .neutral)
+                Button {
+                    bridge.reconnect()
+                } label: {
+                    Label(remoteReplyText("Reconnect"), systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .disabled(!bridge.enabled || bridge.status == .starting || bridge.status == .stopping)
+            }
+            Toggle(remoteReplyText("Enable remote replies"), isOn: Binding(
+                get: { bridge.enabled }, set: { appState.setRemoteReplyEnabled($0) }
+            ))
+            Toggle(remoteReplyText("Allow remote confirmations"), isOn: Binding(
+                get: { bridge.approvalsEnabled }, set: { appState.setRemoteApprovalsEnabled($0) }
+            ))
+            Text(remoteReplyText("Only enable a trusted executable. Remote confirmations apply only to pending yes/no prompts, never to text fields or secrets."))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            Text(bridge.configurationURL.path)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Text(verbatim: #"{"executable":"/absolute/path/to/bridge","args":[]}"#)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .pitaskCard(padding: 14)
+    }
+
+    // SwiftPM copies the app's Resources directory verbatim (it does not compile this catalog).
+    private static let remoteReplyTranslations: [String: String] = {
+        struct Catalog: Decodable {
+            struct Entry: Decodable {
+                struct Localization: Decodable {
+                    struct Unit: Decodable { let value: String }
+                    let stringUnit: Unit?
+                }
+                let localizations: [String: Localization]?
+            }
+            let strings: [String: Entry]
+        }
+        guard let url = Bundle.module.url(forResource: "Localizable", withExtension: "xcstrings", subdirectory: "Resources"),
+              let data = try? Data(contentsOf: url),
+              let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { return [:] }
+        return catalog.strings.compactMapValues { $0.localizations?["zh-Hans"]?.stringUnit?.value }
+    }()
+
+    private func remoteReplyText(_ key: String) -> String {
+        L10n.isChinese ? Self.remoteReplyTranslations[key] ?? key : key
+    }
+
+    private func remoteReplyStatus(_ status: RemoteReplyBridgeStatus) -> String {
+        switch status {
+        case .disabled: remoteReplyText("Bridge off")
+        case .unconfigured: remoteReplyText("No bridge configuration")
+        case .starting: remoteReplyText("Connecting bridge…")
+        case .connected: remoteReplyText("Bridge connected")
+        case .stopping: remoteReplyText("Stopping bridge…")
+        case .invalidConfiguration: remoteReplyText("Invalid bridge configuration")
+        case .launchFailed: remoteReplyText("Bridge could not start")
+        case .connectionFailed: remoteReplyText("Bridge connection lost or timed out")
+        case let .exited(code): "\(remoteReplyText("Bridge exited")) (\(code))"
+        }
+    }
+
     @ViewBuilder
     private var interopSection: some View {
         let cliPath = ShellEnvironmentResolver.shared.resolveExecutable("pitask") ?? "~/.local/bin/pitask"
@@ -514,6 +586,8 @@ struct SettingsWindowView: View {
             title: L10n.t("外部协议与互联", "Interop & Hooks"),
             subtitle: L10n.t("通过 CLI、MCP Server、Event Hooks 与 pitask:// URL Scheme 与任意外部工具无插件互联", "Connect PiTask with external tools via CLI, MCP, Hooks, and URL Scheme")
         )
+
+        remoteReplySettings
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {

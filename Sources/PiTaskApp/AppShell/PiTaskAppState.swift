@@ -37,6 +37,14 @@ public final class PiTaskAppState {
     public let scheduler: SchedulerEngine
     public let git = GitService()
     private var ipcServer: UnixSocketIPCServer?
+    private static let remoteReplyEnabledKey = "PiTask.RemoteReplyEnabled"
+    private static let remoteApprovalsEnabledKey = "PiTask.RemoteApprovalsEnabled"
+    @ObservationIgnored public private(set) lazy var remoteReplyBridge = RemoteReplyBridge(
+        configurationURL: env.paths.dataDir.appendingPathComponent("hooks/remote-reply.json"),
+        environmentOverrides: ["PITASK_DATA_DIR": env.paths.dataDir.path]
+    ) { [weak self] action in
+        self?.handleRemoteReply(action) ?? .unavailable
+    }
     private var runtimeEventTask: Task<Void, Never>?
     private var presenceTask: Task<Void, Never>?
     private var isScreenLocked: Bool = false
@@ -146,6 +154,8 @@ public final class PiTaskAppState {
         setupSystemNotifications()
         Task { await self.scheduler.startTicker() }
         reloadAll()
+        remoteReplyBridge.setApprovalsEnabled(UserDefaults.standard.bool(forKey: Self.remoteApprovalsEnabledKey))
+        remoteReplyBridge.setEnabled(UserDefaults.standard.bool(forKey: Self.remoteReplyEnabledKey))
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -154,6 +164,7 @@ public final class PiTaskAppState {
         ) { [weak self] _ in
             guard let self else { return }
             MainActor.assumeIsolated {
+                self.remoteReplyBridge.setEnabled(false)
                 self.ipcServer?.stop()
                 self.presenceTask?.cancel()
                 self.cleanupEphemeralPromptInspectFiles()
@@ -1121,10 +1132,56 @@ public final class PiTaskAppState {
         reloadAll()
     }
 
+    // MARK: - Managed Remote Replies
+
+    func setRemoteReplyEnabled(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.remoteReplyEnabledKey)
+        remoteReplyBridge.setEnabled(enabled)
+    }
+
+    func setRemoteApprovalsEnabled(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.remoteApprovalsEnabledKey)
+        remoteReplyBridge.setApprovalsEnabled(enabled)
+    }
+
+    private func handleRemoteReply(_ action: RemoteReplyAction) -> RemoteReplyResult {
+        func isActive(_ taskId: String) -> Bool {
+            (try? env.tasks.getTask(taskId))?.status == .active
+        }
+
+        switch action {
+        case let .send(taskId, message, mode):
+            guard isActive(taskId) else { return .unavailable }
+            let status = streamStatusByTask[taskId] ?? .stopped
+            switch (mode, status) {
+            case (_, .waitingInput), (_, .relaying): return .unavailable
+            case (.auto, .running), (.steer, .running): sendSteer(taskId: taskId, message: message)
+            case (.followUp, .running): sendFollowUp(taskId: taskId, message: message)
+            case (.auto, _), (.prompt, .idle), (.prompt, .stopped), (.prompt, .error):
+                sendPrompt(taskId: taskId, message: message)
+            default: return .unavailable
+            }
+        case let .abort(taskId):
+            guard isActive(taskId), let status = streamStatusByTask[taskId],
+                  status == .running || status == .waitingInput else { return .unavailable }
+            abortStream(taskId: taskId)
+        case let .respond(taskId, requestId, approved):
+            guard isActive(taskId), streamStatusByTask[taskId] == .waitingInput else { return .unavailable }
+            guard RemoteReplyAction.permitsConfirmation(
+                approvalsEnabled: remoteReplyBridge.approvalsEnabled,
+                requestId: requestId,
+                pending: pendingUIRequestsByTask[taskId] ?? []
+            ) else { return .forbidden }
+            respondToUIRequest(taskId: taskId, response: .init(id: requestId, confirmed: approved))
+        }
+        return .accepted
+    }
+
     // MARK: - Runtime & IPC Listeners
 
     private func startIPCServer() {
         let server = UnixSocketIPCServer(socketURL: env.paths.socketFile) { [weak self] frame in
+            guard !RemoteReplyAction.isRemoteEvent(frame.event) else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if frame.event == "secret_requested", let slotId = frame.slotId {
@@ -1147,30 +1204,6 @@ public final class PiTaskAppState {
                 }
                 if frame.event == "secret_updated", let tid = frame.taskId, self.taskAttentionByTask[tid] == .secretRequested {
                     self.taskAttentionByTask.removeValue(forKey: tid)
-                }
-                if frame.event == "remote.task_send", let tid = frame.taskId, let msg = frame.message, !msg.isEmpty {
-                    let mode = (frame.mode ?? "auto").lowercased()
-                    let status = self.streamStatusByTask[tid] ?? .stopped
-                    if mode == "steer" || (mode == "auto" && status == .running) {
-                        self.sendSteer(taskId: tid, message: msg)
-                    } else if mode == "follow_up" || mode == "follow-up" {
-                        self.sendFollowUp(taskId: tid, message: msg)
-                    } else {
-                        self.sendPrompt(taskId: tid, message: msg)
-                    }
-                }
-                if frame.event == "remote.task_abort", let tid = frame.taskId {
-                    self.abortStream(taskId: tid)
-                }
-                if frame.event == "remote.ui_respond", let tid = frame.taskId, let reqId = frame.requestId {
-                    let approved = frame.approved ?? true
-                    let response = ExtensionUIResponse(
-                        id: reqId,
-                        value: frame.value,
-                        confirmed: approved,
-                        cancelled: !approved
-                    )
-                    self.respondToUIRequest(taskId: tid, response: response)
                 }
                 if frame.event == "inbox_received", let tid = frame.taskId {
                     self.hooks.dispatch(event: "inbox.received", taskId: tid)
