@@ -35,6 +35,9 @@ public actor PiTaskStreamSession {
     public private(set) var pendingUIRequests: [String: ExtensionUIRequest] = [:]
     public private(set) var lastUsage: PiUsageSnapshot?
     public private(set) var lastAssistantText: String = ""
+    private var invocationFailure: String?
+    private var invocationAborted = false
+    private var awaitingSettlement = false
     public private(set) var lastProvider: String = ""
     public private(set) var lastModelId: String = ""
 
@@ -645,13 +648,36 @@ public actor PiTaskStreamSession {
             handleResponseEvent(obj)
 
         case "agent_start":
+            awaitingSettlement = true
+            lastAssistantText = ""
+            invocationFailure = nil
+            invocationAborted = false
             if status != .relaying {
                 await setStatus(.running)
             }
 
         case "agent_end":
+            // Pi may still retry or continue queued work. Never notify from a low-level run.
             await coalescer?.flushNow()
-            let finalText = lastAssistantText
+
+        case "auto_retry_start":
+            if case let .number(attempt) = obj["attempt"], case let .number(maximum) = obj["maxAttempts"] {
+                await eventHandler(.retrying(taskId: taskId, attempt: Int(attempt), maximum: Int(maximum)))
+            }
+
+        case "auto_retry_end":
+            if case .bool(false) = obj["success"], invocationFailure == nil {
+                invocationFailure = PiInvocationFailure.diagnostic(stringField(obj, "finalError") ?? "")
+                await eventHandler(.messageCompleted(taskId: taskId, role: "error", text: invocationFailure ?? "", thinking: "", usage: nil))
+            }
+
+        case "agent_settled":
+            guard awaitingSettlement else { return }
+            awaitingSettlement = false
+            if case .bool(true) = obj["aborted"] { invocationAborted = true }
+            let failure = invocationAborted ? nil : invocationFailure
+            let finalText = invocationAborted || failure != nil ? "" : lastAssistantText
+            await coalescer?.flushNow()
             let waiters = agentEndWaiters
             agentEndWaiters.removeAll()
             for waiter in waiters {
@@ -659,7 +685,7 @@ public actor PiTaskStreamSession {
             }
             if status != .relaying {
                 await setStatus(.idle)
-                await eventHandler(.agentEnded(taskId: taskId, projectId: projectId, finalText: finalText))
+                await eventHandler(.agentEnded(taskId: taskId, projectId: projectId, finalText: finalText, failure: failure))
             }
 
         case "turn_start":
@@ -703,8 +729,10 @@ public actor PiTaskStreamSession {
                     lastUsage = usage
                 }
             }
-            if currentMessageRole == "assistant" && !finalText.isEmpty {
-                lastAssistantText = finalText
+            if currentMessageRole == "assistant", case let .object(msg) = obj["message"] {
+                invocationFailure = PiInvocationFailure.summary(msg)
+                if case .string("aborted") = msg["stopReason"] { invocationAborted = true }
+                lastAssistantText = invocationFailure == nil && !invocationAborted ? finalText : ""
             }
             if currentMessageRole == "user" || currentMessageRole == "assistant" {
                 await eventHandler(.messageCompleted(
@@ -714,6 +742,9 @@ public actor PiTaskStreamSession {
                     thinking: finalThinking,
                     usage: usage
                 ))
+            }
+            if currentMessageRole == "assistant", let invocationFailure {
+                await eventHandler(.messageCompleted(taskId: taskId, role: "error", text: invocationFailure, thinking: "", usage: nil))
             }
             currentMessageText = ""
             currentMessageThinking = ""

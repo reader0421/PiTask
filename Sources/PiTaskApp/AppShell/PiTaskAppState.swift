@@ -76,6 +76,7 @@ public final class PiTaskAppState {
     public var activeTaskCheckpoints: [CheckpointRecord] = []
     public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
     public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
+    var retryProgressByTask: [String: String] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
     public var taskAttentionByTask: [String: TaskAttentionState] = [:]
     public var isAwayModeEnabled: Bool = false {
@@ -544,7 +545,9 @@ public final class PiTaskAppState {
                 _ = try await runtime.prompt(taskId: taskId, message: trimmed, images: images)
                 await refreshLiveModelLabel(for: taskId)
             } catch {
-                self.errorBanner = error.localizedDescription
+                let diagnostic = PiInvocationFailure.diagnostic(error.localizedDescription)
+                timelineByTask[taskId, default: []].append(.message(id: UUID().uuidString, segmentIndex: segIdx, role: "error", text: diagnostic, thinking: "", images: [], timestamp: ISO8601Clock.nowString()))
+                markInvocationFailed(taskId, diagnostic)
             }
         }
     }
@@ -1210,8 +1213,11 @@ public final class PiTaskAppState {
                 streamingThinkingByTask[taskId, default: ""] += batch.thinkingDelta
             }
 
+        case let .retrying(taskId, attempt, maximum):
+            retryProgressByTask[taskId] = "\(attempt)/\(maximum)"
+
         case let .messageCompleted(taskId, role, text, thinking, usage):
-            guard role == "user" || role == "assistant" else { return }
+            guard role == "user" || role == "assistant" || role == "error" else { return }
             if role == "assistant" {
                 streamingTextByTask[taskId] = ""
                 streamingThinkingByTask[taskId] = ""
@@ -1338,29 +1344,14 @@ public final class PiTaskAppState {
             refreshPromptInspectState(for: taskId)
             refreshSessionStats(for: taskId)
 
-        case let .agentEnded(taskId, projectId, finalText):
-            let taskName = taskTitle(for: taskId)
+        case let .agentEnded(taskId, projectId, finalText, failure):
+            retryProgressByTask[taskId] = nil
             let cleanedFinal = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lastExcerpt = cleanedFinal.isEmpty ? latestAssistantExcerpt(for: taskId, maxChars: 600) : String(cleanedFinal.prefix(600))
-            let hasPendingBlock = !(pendingUIRequestsByTask[taskId]?.isEmpty ?? true)
-                || taskAttentionByTask[taskId] == .secretRequested
-            if !hasPendingBlock && (taskId != selectedTaskId || !NSApp.isActive) {
-                taskAttentionByTask[taskId] = .completed
-                let notifExcerpt = lastExcerpt.isEmpty
-                    ? "任务已回复，点击查看详情"
-                    : String(lastExcerpt.prefix(120))
-                postSystemNotification(
-                    identifier: "agent-\(taskId)-\(Int(Date().timeIntervalSince1970))",
-                    title: "PiTask · \(taskName)",
-                    body: notifExcerpt,
-                    taskId: taskId
-                )
+            if let failure {
+                markInvocationFailed(taskId, failure)
+            } else if !cleanedFinal.isEmpty {
+                notifyReply(taskId: taskId, projectId: projectId, lastExcerpt: String(cleanedFinal.prefix(600)))
             }
-            hooks.dispatch(event: "pi.agent_ended", projectId: projectId, taskId: taskId, payload: [
-                "task_title": .string(taskName),
-                "last_assistant_excerpt": .string(lastExcerpt),
-                "unattended": .bool(isCurrentlyUnattended),
-            ])
             reloadAll()
             refreshPromptInspectState(for: taskId)
             let pendingBaseline = wakeCostBaselineByTask.removeValue(forKey: taskId)
@@ -1386,6 +1377,37 @@ public final class PiTaskAppState {
             wakeCostBaselineByTask[taskId] = currentCost
 
         case let .processExited(taskId, exitCode):
+            retryProgressByTask[taskId] = nil
+            handleProcessExit(taskId: taskId, exitCode: exitCode)
+        case .wakeCircuitBreakerTripped, .stderrLine:
+            break
+        }
+    }
+
+    private func notifyReply(taskId: String, projectId: String, lastExcerpt: String) {
+            let taskName = taskTitle(for: taskId)
+            let hasPendingBlock = !(pendingUIRequestsByTask[taskId]?.isEmpty ?? true)
+                || taskAttentionByTask[taskId] == .secretRequested
+            if !hasPendingBlock && (taskId != selectedTaskId || !NSApp.isActive) {
+                taskAttentionByTask[taskId] = .completed
+                let notifExcerpt = lastExcerpt.isEmpty
+                    ? "任务已回复，点击查看详情"
+                    : String(lastExcerpt.prefix(120))
+                postSystemNotification(
+                    identifier: "agent-\(taskId)-\(Int(Date().timeIntervalSince1970))",
+                    title: "PiTask · \(taskName)",
+                    body: notifExcerpt,
+                    taskId: taskId
+                )
+            }
+            hooks.dispatch(event: "pi.agent_ended", projectId: projectId, taskId: taskId, payload: [
+                "task_title": .string(taskName),
+                "last_assistant_excerpt": .string(lastExcerpt),
+                "unattended": .bool(isCurrentlyUnattended),
+            ])
+    }
+
+    private func handleProcessExit(taskId: String, exitCode: Int32) {
             if exitCode != 0 {
                 taskAttentionByTask[taskId] = .errored
                 let taskName = taskTitle(for: taskId)
@@ -1401,27 +1423,16 @@ public final class PiTaskAppState {
                     "unattended": .bool(isCurrentlyUnattended),
                 ])
             }
-
-        case .wakeCircuitBreakerTripped, .stderrLine:
-            break
-        }
     }
 
     private func taskTitle(for taskId: String) -> String {
         allTasks.first(where: { $0.id == taskId })?.title ?? taskId
     }
 
-    private func latestAssistantExcerpt(for taskId: String, maxChars: Int) -> String {
-        guard let timeline = timelineByTask[taskId] else { return "" }
-        for entry in timeline.reversed() {
-            if case let .message(_, _, role, text, _, _, _) = entry, role == "assistant" {
-                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty {
-                    return String(clean.prefix(maxChars))
-                }
-            }
-        }
-        return ""
+    private func markInvocationFailed(_ taskId: String, _ diagnostic: String) {
+        guard taskId != selectedTaskId || !NSApp.isActive else { return }
+        taskAttentionByTask[taskId] = .errored
+        postSystemNotification(identifier: "model-error-\(taskId)", title: "PiTask · \(taskTitle(for: taskId))", body: diagnostic, taskId: taskId)
     }
 
     private func setupSystemNotifications() {

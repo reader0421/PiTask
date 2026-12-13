@@ -23,6 +23,16 @@ struct TaskStreamCenterView: View {
     @State private var isComposerDropTargeted = false
     @State private var showModelPopover = false
     @State private var showThinkingPopover = false
+
+    private func failureHint(_ text: String) -> String {
+        if text.contains("Missing text") {
+            return L10n.t("请求中的文本块缺少内容。请检查消息和附件，或切换模型后再试。", "A text block is missing content. Check the message and attachments or try another model.")
+        }
+        if text.contains("429") || text.contains("Rate limit") {
+            return L10n.t("请求受到限流，请稍后再试或切换模型。", "Rate limited. Wait before retrying or switch models.")
+        }
+        return L10n.t("请检查模型配置和网络。重试前请核对已执行的操作。", "Check the model and network. Review completed actions before retrying.")
+    }
     @State private var showCommandsPopover = false
     @State private var showSessionActionsPopover = false
     @State private var showPromptInspectorSheet = false
@@ -113,7 +123,7 @@ struct TaskStreamCenterView: View {
                                                 ProgressView()
                                                     .controlSize(.mini)
                                                 Text(liveText.isEmpty
-                                                     ? L10n.t("正在思考…", "Thinking…")
+                                                     ? (appState.retryProgressByTask[taskId].map { L10n.t("Pi 正在自动重试 \($0)…", "Pi retrying \($0)…") } ?? L10n.t("正在思考…", "Thinking…"))
                                                      : L10n.t("正在生成…", "Generating…"))
                                                     .font(.system(size: 11.5))
                                                     .foregroundStyle(.secondary)
@@ -436,6 +446,16 @@ struct TaskStreamCenterView: View {
                 UserMessageBubble(text: text, images: images, timestamp: timestamp) { item in
                     previewImageItem = item
                 }
+            } else if role == "error" {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(L10n.t("Pi 调用失败", "Pi request failed"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline).foregroundStyle(PiTaskTheme.errorColor)
+                    Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
+                    Text(failureHint(text)).font(.callout).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(PiTaskTheme.errorColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             } else {
                 AssistantMessageView(
                     text: text,

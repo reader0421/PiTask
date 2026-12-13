@@ -30,7 +30,7 @@ def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
-def append_session(role, text):
+def append_session(role, text, message=None):
     if not session_path:
         return
     os.makedirs(os.path.dirname(session_path), exist_ok=True)
@@ -39,7 +39,7 @@ def append_session(role, text):
             "type": "message",
             "id": f"m-{int(time.time()*1000000)}",
             "timestamp": "2026-12-11T10:00:00Z",
-            "message": {"role": role, "content": [{"type": "text", "text": text}]}
+            "message": message or {"role": role, "content": [{"type": "text", "text": text}]}
         }, ensure_ascii=False) + "\n")
 
 while True:
@@ -79,6 +79,13 @@ while True:
         emit({"id": cid, "type": "response", "command": "prompt", "success": True})
         append_session("user", msg)
         emit({"type": "agent_start"})
+        if msg == "EMPTY_ERROR":
+            failure = {"role":"assistant", "model":"mock", "content":[], "stopReason":"error", "errorMessage":"400 Missing text in content of type text."}
+            append_session("assistant", "", failure)
+            emit({"type":"message_end", "message":failure})
+            emit({"type":"agent_end"})
+            emit({"type":"agent_settled", "aborted":False})
+            continue
         emit({"type": "turn_start"})
 
         if "ASK_CONFIRM" in msg:
@@ -120,6 +127,7 @@ while True:
         append_session("assistant", reply)
         emit({"type": "turn_end"})
         emit({"type": "agent_end"})
+        emit({"type": "agent_settled", "aborted":False})
 """#
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         return scriptURL
@@ -216,6 +224,23 @@ while True:
         let echoed = await session.lastAssistantText
         #expect(echoed.contains("\u{2028}"))
         #expect(echoed.contains("\u{2029}"))
+
+        _ = try await session.prompt("EMPTY_ERROR")
+        try await waitUntil {
+            await recorder.contains { event in
+                if case let .agentEnded(_, _, text, failure) = event {
+                    return text.isEmpty && failure?.contains("400 Missing text") == true
+                }
+                return false
+            }
+        }
+        #expect(await session.lastAssistantText == "")
+        let history = try runtime.segmentStore.loadSplicedTimeline(taskId: task.id)
+        #expect(history.contains { entry in
+            if case let .message(_, _, "error", text, _, _, _) = entry { return text.contains("400 Missing text") }
+            return false
+        })
+        #expect(PiInvocationFailure.diagnostic("429 secret payload") == "429 Too Many Requests")
 
         // 3. Blocking extension_ui_request -> auto-answered by listener -> resumes and finishes
         _ = try await session.prompt("ASK_CONFIRM")

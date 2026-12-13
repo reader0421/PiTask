@@ -446,7 +446,8 @@ public final class StreamSegmentStore: Sendable {
             }
         }
 
-        let rawText = textParts.joined()
+        let failure = role == "assistant" ? PiInvocationFailure.summary(msg) : nil
+        let rawText = (textParts + [failure].compactMap { $0 }).joined(separator: failure == nil ? "" : "\n")
         let text: String = {
             guard role == "user", !images.isEmpty else { return rawText }
             let filtered = rawText.components(separatedBy: .newlines).filter { line in
@@ -474,7 +475,7 @@ public final class StreamSegmentStore: Sendable {
         return .message(
             id: entryId,
             segmentIndex: segmentIndex,
-            role: role,
+            role: failure == nil ? role : "error",
             text: text,
             thinking: thinking,
             images: images,
