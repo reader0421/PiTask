@@ -55,6 +55,13 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var defaultWakePolicy: WakePolicy
     public var wakeDebounceMs: Int
     public var maxAutoWakesPerHour: Int
+    public var quietHours: String
+    public var autoWakeBudgetUsdPerDay: Double
+    public var autoWakeBudgetUsdPerTaskPerDay: Double
+    public var autoWakeMaxTurns: Int
+    public var autoWakeRestrictedMode: Bool
+    public var unattendedIdleMinutes: Int
+    public var blockSecretDirectoryAccess: Bool
     public var defaultOpenerId: String
     public var openers: [OpenerDefinition]
 
@@ -65,6 +72,13 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case defaultWakePolicy = "default_wake_policy"
         case wakeDebounceMs = "wake_debounce_ms"
         case maxAutoWakesPerHour = "max_auto_wakes_per_hour"
+        case quietHours = "quiet_hours"
+        case autoWakeBudgetUsdPerDay = "auto_wake_budget_usd_per_day"
+        case autoWakeBudgetUsdPerTaskPerDay = "auto_wake_budget_usd_per_task_per_day"
+        case autoWakeMaxTurns = "auto_wake_max_turns"
+        case autoWakeRestrictedMode = "auto_wake_restricted_mode"
+        case unattendedIdleMinutes = "unattended_idle_minutes"
+        case blockSecretDirectoryAccess = "block_secret_directory_access"
         case defaultOpenerId = "default_opener_id"
         case openers
     }
@@ -76,6 +90,13 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         defaultWakePolicy: WakePolicy = .onAttention,
         wakeDebounceMs: Int = 3000,
         maxAutoWakesPerHour: Int = 20,
+        quietHours: String = "",
+        autoWakeBudgetUsdPerDay: Double = 5.0,
+        autoWakeBudgetUsdPerTaskPerDay: Double = 2.0,
+        autoWakeMaxTurns: Int = 30,
+        autoWakeRestrictedMode: Bool = true,
+        unattendedIdleMinutes: Int = 10,
+        blockSecretDirectoryAccess: Bool = true,
         defaultOpenerId: String = "zed",
         openers: [OpenerDefinition] = PiTaskConfig.defaultOpeners
     ) {
@@ -85,6 +106,13 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.defaultWakePolicy = defaultWakePolicy
         self.wakeDebounceMs = wakeDebounceMs
         self.maxAutoWakesPerHour = maxAutoWakesPerHour
+        self.quietHours = quietHours
+        self.autoWakeBudgetUsdPerDay = autoWakeBudgetUsdPerDay
+        self.autoWakeBudgetUsdPerTaskPerDay = autoWakeBudgetUsdPerTaskPerDay
+        self.autoWakeMaxTurns = autoWakeMaxTurns
+        self.autoWakeRestrictedMode = autoWakeRestrictedMode
+        self.unattendedIdleMinutes = unattendedIdleMinutes
+        self.blockSecretDirectoryAccess = blockSecretDirectoryAccess
         self.defaultOpenerId = defaultOpenerId
         self.openers = openers
     }
@@ -97,6 +125,13 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         defaultWakePolicy = (try? c.decode(WakePolicy.self, forKey: .defaultWakePolicy)) ?? .onAttention
         wakeDebounceMs = (try? c.decode(Int.self, forKey: .wakeDebounceMs)) ?? 3000
         maxAutoWakesPerHour = (try? c.decode(Int.self, forKey: .maxAutoWakesPerHour)) ?? 20
+        quietHours = (try? c.decode(String.self, forKey: .quietHours)) ?? ""
+        autoWakeBudgetUsdPerDay = (try? c.decode(Double.self, forKey: .autoWakeBudgetUsdPerDay)) ?? 5.0
+        autoWakeBudgetUsdPerTaskPerDay = (try? c.decode(Double.self, forKey: .autoWakeBudgetUsdPerTaskPerDay)) ?? 2.0
+        autoWakeMaxTurns = (try? c.decode(Int.self, forKey: .autoWakeMaxTurns)) ?? 30
+        autoWakeRestrictedMode = (try? c.decode(Bool.self, forKey: .autoWakeRestrictedMode)) ?? true
+        unattendedIdleMinutes = (try? c.decode(Int.self, forKey: .unattendedIdleMinutes)) ?? 10
+        blockSecretDirectoryAccess = (try? c.decode(Bool.self, forKey: .blockSecretDirectoryAccess)) ?? true
         defaultOpenerId = (try? c.decode(String.self, forKey: .defaultOpenerId)) ?? "zed"
         openers = (try? c.decode([OpenerDefinition].self, forKey: .openers)) ?? Self.defaultOpeners
     }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 3
+    public static let currentVersion: Int32 = 4
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -33,6 +33,17 @@ public enum PiTaskSchema {
                 try db.execute("PRAGMA user_version = 3;")
             }
             current = 3
+        }
+        if current < 4 {
+            try db.inTransaction {
+                let cols = try db.query("PRAGMA table_info(task_wake_events);")
+                let existingNames = Set(cols.compactMap { try? $0.string("name") })
+                if !existingNames.contains("cost_usd") {
+                    try db.execute("ALTER TABLE task_wake_events ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0;")
+                }
+                try db.execute("PRAGMA user_version = 4;")
+            }
+            current = 4
         }
     }
 

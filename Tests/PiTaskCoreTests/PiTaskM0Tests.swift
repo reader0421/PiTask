@@ -574,4 +574,56 @@ struct PiTaskM0Tests {
         #expect(expanded.entries.count == 3) // a1, call-tc1, tool-tc1
         #expect(expanded.entries.contains(where: { $0.role == "tool_call" && $0.content.contains("Deadlock") }))
     }
+
+    @Test("Schema v3->v4 migration, quiet hours schedule, and daily USD budget circuit breaker")
+    func quietHoursAndBudgetGuard() async throws {
+        // 1. Quiet hours schedule parsing (same-day and midnight-spanning)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let h0200 = cal.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 2, minute: 0))!
+        let h1000 = cal.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 10, minute: 0))!
+        let h2330 = cal.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 23, minute: 30))!
+
+        #expect(QuietHoursSchedule.isInQuietHours("00:00-08:00", at: h0200, calendar: cal) == true)
+        #expect(QuietHoursSchedule.isInQuietHours("00:00-08:00", at: h1000, calendar: cal) == false)
+        #expect(QuietHoursSchedule.isInQuietHours("23:00-07:00", at: h2330, calendar: cal) == true)
+        #expect(QuietHoursSchedule.isInQuietHours("23:00-07:00", at: h0200, calendar: cal) == true)
+        #expect(QuietHoursSchedule.isInQuietHours("23:00-07:00", at: h1000, calendar: cal) == false)
+        #expect(QuietHoursSchedule.isInQuietHours("", at: h0200, calendar: cal) == false)
+
+        // 2. Schema v3 -> v4 migration adds `cost_usd` on `task_wake_events`
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(try env.db.userVersion() == PiTaskSchema.currentVersion)
+
+        let task = try env.tasks.createTask(id: "T-BUDGET", title: "Budget Guard Task", wakePolicy: .always)
+        let runtime = PiRuntimeManager(env: env)
+        let coordinator = InboxWakeCoordinator(
+            env: env,
+            runtime: runtime,
+            debounceOverrideMs: 20
+        )
+
+        // Set daily budget to $1.00 and seed a wake event that already spent $1.25 today
+        var cfg = PiTaskConfig()
+        cfg.autoWakeBudgetUsdPerDay = 1.0
+        cfg.autoWakeBudgetUsdPerTaskPerDay = 1.0
+        try cfg.save(to: env.paths)
+
+        let nowStr = ISO8601Clock.nowString()
+        try env.db.execute(
+            "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd) VALUES (?, 'seed', ?, 1.25);",
+            bindings: [.text(task.id), .text(nowStr)]
+        )
+        #expect(await coordinator.dailyWakeCost(taskId: task.id) >= 1.25)
+
+        // Trigger inbox arrival — budget guard must suppress wake and post a warn alert
+        let arrival = try env.tasks.sendInbox(toTaskId: task.id, kind: .alert, summary: "Trigger check", level: .warn)
+        let scheduled = try await coordinator.handleInboxArrival(arrival)
+        #expect(scheduled == true)
+        try await Task.sleep(for: .milliseconds(120))
+
+        let unread = try env.tasks.listInbox(taskId: task.id, state: .unread)
+        #expect(unread.contains(where: { $0.ref.hasPrefix("budget:global:") && $0.level == .warn }))
+    }
 }

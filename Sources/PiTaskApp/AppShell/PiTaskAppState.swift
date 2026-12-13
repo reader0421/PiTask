@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
@@ -29,6 +30,9 @@ public final class PiTaskAppState {
     public let git = GitService()
     private var ipcServer: UnixSocketIPCServer?
     private var runtimeEventTask: Task<Void, Never>?
+    private var presenceTask: Task<Void, Never>?
+    private var isScreenLocked: Bool = false
+    private var wakeCostBaselineByTask: [String: Double] = [:]
 
     public var turnEndedCounter: Int = 0
 
@@ -111,6 +115,7 @@ public final class PiTaskAppState {
 
         startIPCServer()
         startRuntimeEventListener()
+        startPresenceMonitor()
         Task { await self.scheduler.startTicker() }
         reloadAll()
 
@@ -122,6 +127,7 @@ public final class PiTaskAppState {
             guard let self else { return }
             MainActor.assumeIsolated {
                 self.ipcServer?.stop()
+                self.presenceTask?.cancel()
             }
             Task {
                 await self.scheduler.stopTicker()
@@ -1241,11 +1247,71 @@ public final class PiTaskAppState {
             turnEndedCounter += 1
             hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
             reloadAll()
-            refreshSessionStats(for: taskId)
+            let pendingBaseline = wakeCostBaselineByTask.removeValue(forKey: taskId)
+            if let pendingBaseline {
+                Task { [weak self] in
+                    guard let self else { return }
+                    if let sess = await self.runtime.existingSession(for: taskId),
+                       let stats = try? await sess.getSessionStats()
+                    {
+                        let delta = max(0, stats.cost - pendingBaseline)
+                        if delta > 0 {
+                            await self.wakeCoordinator.recordWakeCost(taskId: taskId, deltaUsd: delta)
+                        }
+                    }
+                    self.refreshSessionStats(for: taskId)
+                }
+            } else {
+                refreshSessionStats(for: taskId)
+            }
 
-        case .wakeDispatched, .wakeCircuitBreakerTripped, .processExited, .stderrLine:
+        case let .wakeDispatched(taskId, _, _):
+            let currentCost = sessionStatsByTask[taskId]?.cost ?? 0
+            wakeCostBaselineByTask[taskId] = currentCost
+
+        case .wakeCircuitBreakerTripped, .processExited, .stderrLine:
             break
         }
+    }
+
+    private func startPresenceMonitor() {
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isScreenLocked = true
+                self?.writePresenceSnapshot()
+            }
+        }
+        dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isScreenLocked = false
+                self?.writePresenceSnapshot()
+            }
+        }
+
+        writePresenceSnapshot()
+        presenceTask?.cancel()
+        presenceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { break }
+                self?.writePresenceSnapshot()
+            }
+        }
+    }
+
+    private func writePresenceSnapshot() {
+        let idleSeconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+        let thresholdSeconds = Double(max(1, config.unattendedIdleMinutes)) * 60.0
+        let unattended = isScreenLocked || (idleSeconds.isFinite && idleSeconds >= thresholdSeconds)
+        let payload: [String: JSONValue] = [
+            "screen_locked": .bool(isScreenLocked),
+            "idle_seconds": .number(idleSeconds.isFinite ? idleSeconds : 0),
+            "unattended": .bool(unattended),
+            "updated_at": .string(ISO8601Clock.nowString()),
+        ]
+        let url = env.paths.appSupportDir.appendingPathComponent("presence.json", isDirectory: false)
+        try? CanonicalJSON.atomicWrite(payload, to: url)
     }
 
     private static func stripPiImageDimensionNotes(_ raw: String) -> String {

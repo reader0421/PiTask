@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -8,6 +8,171 @@ const execFileAsync = promisify(execFile);
 const PITASK_BIN = process.env.PITASK_BIN || "pitask";
 const PITASK_TASK_ID = process.env.PITASK_TASK_ID || "";
 const PITASK_PROJECT_ID = process.env.PITASK_PROJECT_ID || "";
+const PITASK_DATA_DIR = process.env.PITASK_DATA_DIR || "";
+const PITASK_APP_SUPPORT_DIR = process.env.PITASK_APP_SUPPORT_DIR || "";
+
+interface GuardConfig {
+  auto_wake_max_turns: number;
+  auto_wake_restricted_mode: boolean;
+  block_secret_directory_access: boolean;
+}
+
+function loadGuardConfig(): GuardConfig {
+  const defaults: GuardConfig = {
+    auto_wake_max_turns: 30,
+    auto_wake_restricted_mode: true,
+    block_secret_directory_access: true,
+  };
+  if (!PITASK_DATA_DIR) return defaults;
+  try {
+    const raw = readFileSync(join(PITASK_DATA_DIR, "pitask.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return {
+      auto_wake_max_turns:
+        typeof parsed.auto_wake_max_turns === "number" ? parsed.auto_wake_max_turns : defaults.auto_wake_max_turns,
+      auto_wake_restricted_mode:
+        typeof parsed.auto_wake_restricted_mode === "boolean"
+          ? parsed.auto_wake_restricted_mode
+          : defaults.auto_wake_restricted_mode,
+      block_secret_directory_access:
+        typeof parsed.block_secret_directory_access === "boolean"
+          ? parsed.block_secret_directory_access
+          : defaults.block_secret_directory_access,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function isUserUnattended(hasUI: boolean): boolean {
+  if (!hasUI) return true;
+  if (!PITASK_APP_SUPPORT_DIR) return false;
+  try {
+    const raw = readFileSync(join(PITASK_APP_SUPPORT_DIR, "presence.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed.unattended || parsed.screen_locked);
+  } catch {
+    return false;
+  }
+}
+
+interface RiskVerdict {
+  hardBlock?: boolean; // Always block (never prompt), e.g. secret directory protection
+  ruleId: string;
+  summary: string;
+}
+
+const DANGEROUS_BASH_PATTERNS: Array<{ id: string; regex: RegExp; label: string }> = [
+  { id: "git_write", regex: /\bgit\s+(push|commit|reset|rebase|checkout|clean)\b/i, label: "git write/history mutation" },
+  { id: "rm_rf", regex: /\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r/i, label: "recursive force delete (rm -rf)" },
+  { id: "remote_exec", regex: /\b(ssh|scp|rsync)\b/i, label: "remote host access (ssh/scp/rsync)" },
+  { id: "cluster_ops", regex: /\b(kubectl|docker|helm)\b/i, label: "container/cluster command" },
+  {
+    id: "db_cli_write",
+    regex: /\b(mysql|psql|redis-cli)\b.*\b(insert|update|delete|drop|alter|truncate|set|del|flush)\b/i,
+    label: "database write command",
+  },
+  {
+    id: "http_write",
+    regex: /\b(curl|wget)\b.*(-X\s*(POST|PUT|DELETE|PATCH)|--request\s+(POST|PUT|DELETE|PATCH)|--data\b|\s-d\s|\s-F\s)/i,
+    label: "HTTP mutating request",
+  },
+  { id: "secret_cli_write", regex: /\bpitask\s+secret\s+set\b/i, label: "pitask secret set" },
+];
+
+function classifyToolRisk(
+  toolName: string,
+  input: any,
+  opts: {
+    autoWakeRun: boolean;
+    boundRepoPaths: string[];
+    ephemeralDir: string;
+    config: GuardConfig;
+  }
+): RiskVerdict | null {
+  const args = (input && typeof input === "object") ? input : {};
+
+  // Rule Group 1 (§6.2): Ephemeral secret directory & direct CLI access protection (applies to ALL runs)
+  if (opts.config.block_secret_directory_access) {
+    const ephemeralNorm = opts.ephemeralDir ? resolve(opts.ephemeralDir) : "";
+    if (["read", "grep", "find", "ls"].includes(toolName)) {
+      const targetPath = String(args.path || args.file_path || args.directory || "").trim();
+      if (targetPath) {
+        const resolved = resolve(targetPath);
+        if (
+          resolved.includes("ephemeral-configs") ||
+          (ephemeralNorm && (resolved === ephemeralNorm || resolved.startsWith(ephemeralNorm + "/")))
+        ) {
+          return {
+            hardBlock: true,
+            ruleId: "secret_dir_read",
+            summary: `Direct inspection of ephemeral-configs (${targetPath}) is blocked. Use pitask_secret_exec instead.`,
+          };
+        }
+      }
+    }
+    if (toolName === "bash") {
+      const cmd = String(args.command || "");
+      if (cmd.includes("ephemeral-configs") || /\bpitask\s+secret\s+set\b/i.test(cmd)) {
+        return {
+          hardBlock: true,
+          ruleId: "secret_bash_access",
+          summary: "Direct bash access to ephemeral-configs or `pitask secret set` is blocked.",
+        };
+      }
+      if (/\bpitask\s+secret\s+exec\b/i.test(cmd)) {
+        return {
+          hardBlock: true,
+          ruleId: "secret_exec_via_bash",
+          summary: "Call the `pitask_secret_exec` tool directly instead of invoking `pitask secret exec` via bash.",
+        };
+      }
+    }
+  }
+
+  // Rule Group 2 (§2.3): Restricted mode during Auto-Wake runs
+  if (!opts.autoWakeRun || !opts.config.auto_wake_restricted_mode) {
+    return null;
+  }
+
+  if (toolName === "write" || toolName === "edit") {
+    const targetPath = String(args.path || args.file_path || "").trim();
+    if (targetPath) {
+      const resolved = resolve(targetPath);
+      for (const repoPath of opts.boundRepoPaths) {
+        const normRepo = resolve(repoPath);
+        if (resolved === normRepo || resolved.startsWith(normRepo + "/")) {
+          return {
+            ruleId: "auto_wake_repo_write",
+            summary: `${toolName} inside bound repository: ${resolved}`,
+          };
+        }
+      }
+    }
+  }
+
+  if (toolName === "bash") {
+    const cmd = String(args.command || "");
+    for (const pat of DANGEROUS_BASH_PATTERNS) {
+      if (pat.regex.test(cmd)) {
+        const preview = cmd.replace(/\s+/g, " ").trim().slice(0, 140);
+        return {
+          ruleId: `auto_wake_${pat.id}`,
+          summary: `Bash (${pat.label}): ${preview}`,
+        };
+      }
+    }
+  }
+
+  if (toolName === "pitask_subtask_spawn" && Boolean(args.auto_start)) {
+    return {
+      ruleId: "auto_wake_subtask_autostart",
+      summary: `Spawning auto-started subtask "${String(args.title || "")}" during auto-wake run`,
+    };
+  }
+
+  return null;
+}
 
 async function runPiTask(args: string[]): Promise<any> {
   const sepIdx = args.indexOf("--");
@@ -158,9 +323,26 @@ function formatHandoffSection(brief: any): string | null {
 export default function piTaskBridge(pi: any) {
   if (!PITASK_TASK_ID) return;
 
+  let autoWakeRun = false;
+  let autoWakeTurnCount = 0;
+  let autoWakeLimitNotified = false;
+  let boundRepoPaths: string[] = [];
+  const ephemeralDir = PITASK_APP_SUPPORT_DIR ? join(PITASK_APP_SUPPORT_DIR, "ephemeral-configs") : "";
+
   pi.on("before_agent_start", async (event: any) => {
+    const promptText = typeof event?.prompt === "string" ? event.prompt : "";
+    autoWakeRun =
+      event?.messageType === "user" &&
+      (promptText.startsWith("[PiTask Inbox Auto-Wake]") || promptText.startsWith("[PiTask Auto-Wake]"));
+    autoWakeTurnCount = 0;
+    autoWakeLimitNotified = false;
+
     try {
       const brief = await runPiTask(["task", "brief", PITASK_TASK_ID]);
+      boundRepoPaths = (brief.project?.repositories || [])
+        .map((r: any) => String(r.path || "").trim())
+        .filter(Boolean);
+
       const identity = formatIdentitySection(brief);
       const handoff = formatHandoffSection(brief);
       const progress = formatProgressSection(brief);
@@ -187,6 +369,95 @@ export default function piTaskBridge(pi: any) {
     } catch {
       return {};
     }
+  });
+
+  pi.on("turn_end", async () => {
+    if (autoWakeRun) {
+      autoWakeTurnCount += 1;
+    }
+  });
+
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    const config = loadGuardConfig();
+
+    // §2.4 Auto-wake max turn guard
+    if (autoWakeRun && config.auto_wake_max_turns > 0 && autoWakeTurnCount >= config.auto_wake_max_turns) {
+      if (!autoWakeLimitNotified) {
+        autoWakeLimitNotified = true;
+        try {
+          await runPiTask([
+            "inbox",
+            "send",
+            "--to",
+            PITASK_TASK_ID,
+            "--from",
+            "pitask:guard",
+            "--kind",
+            "alert",
+            "--level",
+            "warn",
+            "--ref",
+            `autowake:maxturns:${PITASK_TASK_ID}`,
+            "--summary",
+            `自动唤醒轮已达最大步数上限 (${config.auto_wake_max_turns} 轮)，已中止后续工具调用，等待人工检视。`,
+          ]);
+        } catch {
+          // best-effort inbox alert
+        }
+      }
+      return {
+        block: true,
+        reason: `Auto-wake turn limit reached (${config.auto_wake_max_turns} turns). Summarize current findings and stop.`,
+      };
+    }
+
+    const verdict = classifyToolRisk(String(event?.toolName || ""), event?.input, {
+      autoWakeRun,
+      boundRepoPaths,
+      ephemeralDir,
+      config,
+    });
+    if (!verdict) return;
+
+    if (verdict.hardBlock) {
+      return { block: true, reason: verdict.summary };
+    }
+
+    // Attended user with UI: ask confirmation before running risky operation in auto-wake run
+    if (ctx?.hasUI && ctx?.ui?.confirm && !isUserUnattended(Boolean(ctx.hasUI))) {
+      const approved = await ctx.ui.confirm(
+        "自动唤醒轮请求执行高风险操作",
+        `${verdict.summary}\n\n允许继续执行吗？`
+      );
+      if (approved) return;
+    }
+
+    // Unattended or rejected: block and queue warn inbox item for human review
+    const callId = String(event?.toolCallId || Date.now());
+    try {
+      await runPiTask([
+        "inbox",
+        "send",
+        "--to",
+        PITASK_TASK_ID,
+        "--from",
+        "pitask:guard",
+        "--kind",
+        "alert",
+        "--level",
+        "warn",
+        "--ref",
+        `blocked:${callId}`,
+        "--summary",
+        `自动唤醒风控拦截 (${verdict.ruleId})：${verdict.summary}`,
+      ]);
+    } catch {
+      // best-effort inbox alert
+    }
+    return {
+      block: true,
+      reason: `Auto-wake restricted mode blocked (${verdict.ruleId}): ${verdict.summary}. Queued for human review in Task Inbox.`,
+    };
   });
 
   pi.registerTool({

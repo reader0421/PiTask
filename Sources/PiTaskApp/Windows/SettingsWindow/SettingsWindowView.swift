@@ -45,6 +45,12 @@ struct SettingsWindowView: View {
     @State private var defaultWakePolicy: WakePolicy = .onAttention
     @State private var wakeDebounceText: String = "3000"
     @State private var maxWakesText: String = "20"
+    @State private var quietHoursText: String = ""
+    @State private var globalBudgetText: String = "5.0"
+    @State private var taskBudgetText: String = "2.0"
+    @State private var autoWakeMaxTurnsText: String = "30"
+    @State private var autoWakeRestrictedMode: Bool = true
+    @State private var blockSecretDirectoryAccess: Bool = true
 
     @State private var piProbeStatus: String?
     @State private var piProbeOK: Bool = false
@@ -330,6 +336,58 @@ struct SettingsWindowView: View {
                 }
             }
 
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+            PiTaskSectionLabel(L10n.t("无人值守防护与安全护栏", "Unattended Guardrails & Safety"))
+
+            HStack(spacing: 12) {
+                PiTaskFormField(
+                    L10n.t("免打扰时段（HH:mm-HH:mm）", "Quiet Hours (HH:mm-HH:mm)"),
+                    hint: L10n.t("如 00:00-08:00；留空表示关闭", "e.g. 00:00-08:00; leave blank to disable")
+                ) {
+                    PiTaskTextField("00:00-08:00", text: $quietHoursText, monospaced: true)
+                }
+                PiTaskFormField(
+                    L10n.t("自动唤醒单轮步数上限", "Auto-Wake Max Turns"),
+                    hint: L10n.t("0 表示不限制", "0 = unlimited")
+                ) {
+                    PiTaskTextField("30", text: $autoWakeMaxTurnsText, monospaced: true)
+                }
+            }
+
+            HStack(spacing: 12) {
+                PiTaskFormField(
+                    L10n.t("全局每日唤醒预算（USD）", "Global Daily Wake Budget (USD)"),
+                    hint: L10n.t("超出自动降级为手动", "Downgrades to manual when exceeded")
+                ) {
+                    PiTaskTextField("5.0", text: $globalBudgetText, monospaced: true)
+                }
+                PiTaskFormField(
+                    L10n.t("单任务每日唤醒预算（USD）", "Per-Task Daily Budget (USD)"),
+                    hint: L10n.t("0 表示不限制", "0 = unlimited")
+                ) {
+                    PiTaskTextField("2.0", text: $taskBudgetText, monospaced: true)
+                }
+            }
+
+            Toggle(
+                L10n.t(
+                    "自动唤醒轮启用受限模式（无人值守时拦截绑定仓库写入、高危 Bash 与自动派发子任务）",
+                    "Enable restricted mode during Auto-Wake runs (block repo writes, risky bash, and auto-started subtasks when unattended)"
+                ),
+                isOn: $autoWakeRestrictedMode
+            )
+            .font(.system(size: 12))
+
+            Toggle(
+                L10n.t(
+                    "拦截直接读取 ephemeral-configs 凭据目录或通过 bash 调用 pitask secret",
+                    "Block direct access to ephemeral-configs directory or invoking pitask secret via bash"
+                ),
+                isOn: $blockSecretDirectoryAccess
+            )
+            .font(.system(size: 12))
+
             HStack {
                 Spacer()
                 Button {
@@ -614,6 +672,12 @@ struct SettingsWindowView: View {
         defaultWakePolicy = cfg.defaultWakePolicy
         wakeDebounceText = "\(cfg.wakeDebounceMs)"
         maxWakesText = "\(cfg.maxAutoWakesPerHour)"
+        quietHoursText = cfg.quietHours
+        globalBudgetText = String(format: "%.2f", cfg.autoWakeBudgetUsdPerDay)
+        taskBudgetText = String(format: "%.2f", cfg.autoWakeBudgetUsdPerTaskPerDay)
+        autoWakeMaxTurnsText = "\(cfg.autoWakeMaxTurns)"
+        autoWakeRestrictedMode = cfg.autoWakeRestrictedMode
+        blockSecretDirectoryAccess = cfg.blockSecretDirectoryAccess
         language = L10n.preferredLanguage
     }
 
@@ -625,6 +689,12 @@ struct SettingsWindowView: View {
         cfg.defaultWakePolicy = defaultWakePolicy
         cfg.wakeDebounceMs = max(200, Int(wakeDebounceText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 3000)
         cfg.maxAutoWakesPerHour = max(1, Int(maxWakesText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 20)
+        cfg.quietHours = quietHoursText.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.autoWakeBudgetUsdPerDay = max(0, Double(globalBudgetText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 5.0)
+        cfg.autoWakeBudgetUsdPerTaskPerDay = max(0, Double(taskBudgetText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 2.0)
+        cfg.autoWakeMaxTurns = max(0, Int(autoWakeMaxTurnsText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 30)
+        cfg.autoWakeRestrictedMode = autoWakeRestrictedMode
+        cfg.blockSecretDirectoryAccess = blockSecretDirectoryAccess
         do {
             try cfg.save(to: appState.env.paths)
             appState.config = cfg
