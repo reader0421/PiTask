@@ -58,6 +58,7 @@ public final class PiTaskAppState {
 
     // Selected Task Detail & Stream State
     public var activeBrief: TaskBrief?
+    public var activeTaskCheckpoints: [CheckpointRecord] = []
     public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
     public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
@@ -253,12 +254,14 @@ public final class PiTaskAppState {
     public func reloadSelectedTaskContext() {
         guard let taskId = selectedTaskId else {
             activeBrief = nil
+            activeTaskCheckpoints = []
             activeListsRecords = [:]
             return
         }
         do {
             let brief = try env.briefBuilder.build(taskId: taskId)
             activeBrief = brief
+            activeTaskCheckpoints = (try? env.tasks.listCheckpoints(taskId: taskId, limit: 500)) ?? brief.recentCheckpoints
             var recordsMap: [Int64: [ListRecordItem]] = [:]
             for list in brief.activeLists {
                 recordsMap[list.id] = (try? env.lists.listItems(listId: list.id)) ?? []

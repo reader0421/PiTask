@@ -225,7 +225,7 @@ struct TaskInspectorPaneView: View {
         case .milestones:
             return brief.milestones.isEmpty ? nil : "\(brief.milestones.count)"
         case .checkpoints:
-            return brief.recentCheckpoints.isEmpty ? nil : "\(brief.recentCheckpoints.count)"
+            return appState.activeTaskCheckpoints.isEmpty ? nil : "\(appState.activeTaskCheckpoints.count)"
         case .inbox:
             return brief.unreadInbox.isEmpty ? nil : "\(brief.unreadInbox.count)"
         case .todos:
@@ -522,15 +522,15 @@ struct TaskInspectorPaneView: View {
 
             overviewSummaryTile(
                 title: L10n.t("检查点", "Checkpoints"),
-                value: "\(brief.recentCheckpoints.count)",
-                subtitle: brief.recentCheckpoints.first.map { ISO8601Clock.formatLocalShort($0.createdAt) } ?? L10n.t("暂无记录", "None"),
+                value: "\(appState.activeTaskCheckpoints.count)",
+                subtitle: appState.activeTaskCheckpoints.first.map { ISO8601Clock.formatLocalShort($0.createdAt) } ?? L10n.t("暂无记录", "None"),
                 icon: "waveform.path.ecg",
                 accent: PiTaskTheme.okColor
             ) { tab = .checkpoints }
         }
 
         // Latest Checkpoint Highlight Card
-        if let latest = brief.recentCheckpoints.first {
+        if let latest = appState.activeTaskCheckpoints.first {
             latestCheckpointCard(latest)
                 .contentShape(Rectangle())
                 .onTapGesture { tab = .checkpoints }
@@ -903,9 +903,10 @@ struct TaskInspectorPaneView: View {
 
     @ViewBuilder
     private func checkpointsTab(_ brief: TaskBrief) -> some View {
-        let totalCount = brief.recentCheckpoints.count
+        let allCheckpoints = appState.activeTaskCheckpoints
+        let totalCount = allCheckpoints.count
         let visibleCount = min(checkpointVisibleLimit, totalCount)
-        let visibleItems = Array(brief.recentCheckpoints.prefix(visibleCount))
+        let visibleItems = Array(allCheckpoints.prefix(visibleCount))
         let remainingCount = max(0, totalCount - visibleCount)
 
         // Quick Add Checkpoint
@@ -932,7 +933,7 @@ struct TaskInspectorPaneView: View {
             }
         }
 
-        if brief.recentCheckpoints.isEmpty {
+        if allCheckpoints.isEmpty {
             PiTaskEmptyState(
                 icon: "checkmark.seal",
                 title: L10n.t("暂无检查点记录", "No Checkpoints Yet"),
