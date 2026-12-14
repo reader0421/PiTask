@@ -96,6 +96,7 @@ struct PiTaskApp: App {
     var body: some Scene {
         Window("PiTask", id: "task-workspace") {
             TaskWorkspaceWindowView(appState: appState)
+                .modifier(TemporarySessionHotKeyHost(appState: appState))
                 .pitaskWindowChrome()
                 .onAppear {
                     appDelegate.appState = appState

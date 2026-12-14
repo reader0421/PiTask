@@ -43,6 +43,7 @@ public actor PiRuntimeManager {
     private let launchOverride: PiLaunchOverride?
 
     private var sessions: [String: PiTaskStreamSession] = [:]
+    private var closingSessions = Set<String>()
     private var subscribers: [UUID: AsyncStream<PiRuntimeEvent>.Continuation] = [:]
 
     public init(
@@ -87,16 +88,16 @@ public actor PiRuntimeManager {
     }
 
     public func session(for taskId: String) throws -> PiTaskStreamSession {
-        if let existing = sessions[taskId] {
-            return existing
-        }
-        let task = try env.tasks.requireTask(taskId)
+        guard !closingSessions.contains(taskId) else { throw PiTaskError.conflict("Session is being closed") }
+        if let existing = sessions[taskId] { return existing }
+        let owner = try env.streamOwner(taskId)
         let config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
-        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let taskDir = env.paths.resolveRelativeDataPath(owner.path)
 
         let session = PiTaskStreamSession(
-            taskId: task.id,
-            projectId: task.projectId,
+            taskId: taskId,
+            projectId: owner.primaryProject,
+            isTemporary: owner.isTemporary,
             taskWorkingDirectory: taskDir,
             paths: env.paths,
             segmentStore: segmentStore,
@@ -107,7 +108,7 @@ public actor PiRuntimeManager {
         ) { [weak self] event in
             await self?.emit(event)
         }
-        sessions[task.id] = session
+        sessions[taskId] = session
         return session
     }
 
@@ -163,6 +164,26 @@ public actor PiRuntimeManager {
     ) async throws -> StreamSegmentRecord {
         let session = try session(for: taskId)
         return try await session.performFlushThenRelay(reason: reason, skipFlushPrompt: skipFlushPrompt)
+    }
+
+    /// Reserve the owner across awaits so UI refreshes cannot respawn its process
+    /// while the transcript is being moved. Recheck the actor's state, not just the UI.
+    public func closeTemporarySession(_ id: String, action: TemporarySessionAction) async throws -> TaskRecord? {
+        guard try env.sessions.contains(id), closingSessions.insert(id).inserted else {
+            throw PiTaskError.conflict("Temporary session is not available")
+        }
+        defer { closingSessions.remove(id) }
+        if let current = sessions[id] {
+            try await current.retireTemporarySession()
+            sessions.removeValue(forKey: id)
+        }
+        switch action {
+        case .promote(let title, let projectId, let projectIds):
+            return try env.sessions.promote(id, title: title, projectId: projectId, projectIds: projectIds, useConfirmedReferences: true)
+        case .discard: try env.sessions.discard(id)
+        case .expire(let days): _ = try env.sessions.discardIfExpired(id, days: days)
+        }
+        return nil
     }
 
     public func stopSession(taskId: String) async {

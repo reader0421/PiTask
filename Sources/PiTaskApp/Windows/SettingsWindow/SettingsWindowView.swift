@@ -247,6 +247,9 @@ struct SettingsWindowView: View {
 
         VStack(alignment: .leading, spacing: 10) {
             PiTaskSectionLabel(L10n.catalog("Temporary Session"))
+            Toggle(L10n.t("全局快捷键 ⌃⌥⌘N 新建临时会话（PiTask 运行时）", "Global shortcut ⌃⌥⌘N for a new temporary session while PiTask is running"), isOn: Binding(
+                get: { appState.sessionHotKeyEnabled }, set: { appState.setSessionHotKey($0) }
+            ))
             Stepper(value: $appState.sessionRetentionDays, in: 0...365) {
                 LabeledContent(L10n.catalog("Delete after inactive days"), value: appState.sessionRetentionDays == 0
                     ? L10n.catalog("Never") : String(appState.sessionRetentionDays))

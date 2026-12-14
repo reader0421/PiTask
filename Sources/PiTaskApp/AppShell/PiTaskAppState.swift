@@ -52,6 +52,18 @@ public final class PiTaskAppState {
 
     // Workspace & Navigation
     public var projects: [ProjectDefinition] = []
+    var temporarySessions: [TemporarySessionRecord] = []
+    let sessionHotKey = TemporarySessionHotKey()
+    var sessionHotKeyEnabled = false
+    var recentProjectIds = UserDefaults.standard.stringArray(forKey: "PiTask.recentProjects") ?? []
+    var referencedProjectIds: [String] = []
+    var promotionRequestId: String?
+    var pendingSessionPromotions = Set<String>()
+    var changingSessions = Set<String>()
+    var pendingTemporaryPrompts = Set<String>()
+    var sessionRetentionDays = UserDefaults.standard.object(forKey: "PiTask.sessionRetentionDays") as? Int ?? 7 {
+        didSet { UserDefaults.standard.set(max(0, sessionRetentionDays), forKey: "PiTask.sessionRetentionDays") }
+    }
     public var taskTree: [TaskTreeNode] = []
     public var allTaskTree: [TaskTreeNode] = []
     public var allTasks: [TaskRecord] = []
@@ -65,8 +77,13 @@ public final class PiTaskAppState {
     public var selectedTaskId: String? {
         didSet {
             if selectedTaskId != oldValue {
-                if let newId = selectedTaskId, NSApp.isActive { acknowledgeReply(newId) }
+                if let newId = selectedTaskId {
+                    if NSApp.isActive { acknowledgeReply(newId) }
+                    if isTemporarySession(newId) { touchTemporarySession(newId, message: nil) }
+                }
                 reloadSelectedTaskContext()
+                rememberProjects(referencedProjectIds)
+                presentPendingPromotion()
             }
         }
     }
@@ -75,7 +92,7 @@ public final class PiTaskAppState {
     public var activeBrief: TaskBrief?
     public var activeTaskCheckpoints: [CheckpointRecord] = []
     public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
-    public private(set) var timelineByTask = StreamTimelineCache()
+    public internal(set) var timelineByTask = StreamTimelineCache()
     var retryProgressByTask: [String: String] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
     public var taskAttentionByTask: [String: TaskAttentionState] = [:]
@@ -152,6 +169,11 @@ public final class PiTaskAppState {
         setupSystemNotifications()
         Task { await self.scheduler.startTicker() }
         reloadAll()
+        do { try env.sessions.resumePendingCleanup() } catch { errorBanner = error.localizedDescription }
+        cleanExpiredSessions()
+        NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.cleanExpiredSessions() }
+        }
         remoteReplyBridge.setApprovalsEnabled(UserDefaults.standard.bool(forKey: Self.remoteApprovalsEnabledKey))
         remoteReplyBridge.setEnabled(UserDefaults.standard.bool(forKey: Self.remoteReplyEnabledKey))
 
@@ -162,6 +184,7 @@ public final class PiTaskAppState {
         ) { [weak self] _ in
             guard let self else { return }
             MainActor.assumeIsolated {
+                self.sessionHotKey.disable()
                 self.remoteReplyBridge.setEnabled(false)
                 self.ipcServer?.stop()
                 self.cleanupEphemeralPromptInspectFiles()
@@ -200,7 +223,7 @@ public final class PiTaskAppState {
         collect(taskTree)
 
         return activePairs.map { (id, status) in
-            let title = titleMap[id] ?? (try? env.tasks.getTask(id)?.title) ?? id
+            let title = titleMap[id] ?? temporarySessions.first(where: { $0.id == id })?.title ?? (try? env.tasks.getTask(id)?.title) ?? id
             return (id: id, title: title, status: status)
         }
     }
@@ -248,6 +271,7 @@ public final class PiTaskAppState {
         do {
             config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
             projects = try env.projects.list(includeArchived: true)
+            temporarySessions = try env.sessions.list()
             let projectIdFilter: String?
             switch projectFilter {
             case .all: projectIdFilter = nil
@@ -281,7 +305,7 @@ public final class PiTaskAppState {
         if activeBrief?.task.id == taskId {
             return activeBrief
         }
-        return try? env.briefBuilder.build(taskId: taskId)
+        return try? env.workspaceBrief(taskId)
     }
 
     private func loadTimelineIfNeeded(_ taskId: String) {
@@ -295,6 +319,7 @@ public final class PiTaskAppState {
     }
 
     public func reloadSelectedTaskContext() {
+        referencedProjectIds = []
         guard let taskId = selectedTaskId else {
             activeBrief = nil
             activeTaskCheckpoints = []
@@ -302,9 +327,11 @@ public final class PiTaskAppState {
             return
         }
         do {
-            let brief = try env.briefBuilder.build(taskId: taskId)
+            let brief = try env.workspaceBrief(taskId)
             activeBrief = brief
-            activeTaskCheckpoints = (try? env.tasks.listCheckpoints(taskId: taskId, limit: 500)) ?? brief.recentCheckpoints
+            let extra = try env.sessions.projectIds(for: taskId)
+            referencedProjectIds = (brief.task.projectId.isEmpty ? [] : [brief.task.projectId]) + extra.filter { $0 != brief.task.projectId }
+            activeTaskCheckpoints = isTemporarySession(taskId) ? [] : (try? env.tasks.listCheckpoints(taskId: taskId, limit: 500)) ?? brief.recentCheckpoints
             var recordsMap: [Int64: [ListRecordItem]] = [:]
             for list in brief.activeLists {
                 recordsMap[list.id] = (try? env.lists.listItems(listId: list.id)) ?? []
@@ -312,6 +339,7 @@ public final class PiTaskAppState {
             activeListsRecords = recordsMap
             loadTimelineIfNeeded(taskId)
         } catch {
+            if activeBrief?.task.id != taskId { activeBrief = nil }
             errorBanner = error.localizedDescription
         }
     }
@@ -540,6 +568,7 @@ public final class PiTaskAppState {
     // MARK: - Stream & Pi RPC Actions
 
     public func sendPrompt(taskId: String, message: String, images: [PiImageContent] = []) {
+        guard !changingSessions.contains(taskId) else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
         acknowledgeReply(taskId)
@@ -557,7 +586,15 @@ public final class PiTaskAppState {
             )
         )
 
+        if isTemporarySession(taskId) {
+            pendingTemporaryPrompts.insert(taskId)
+            touchTemporarySession(taskId, message: trimmed)
+        }
         Task {
+            defer {
+                pendingTemporaryPrompts.remove(taskId)
+                presentPendingPromotion()
+            }
             do {
                 _ = try await runtime.prompt(taskId: taskId, message: trimmed, images: images)
                 await refreshLiveModelLabel(for: taskId)
@@ -711,8 +748,8 @@ public final class PiTaskAppState {
     }
 
     public func copyAttachmentToTaskArtifacts(taskId: String, sourceURL: URL) -> String? {
-        guard let task = try? env.tasks.requireTask(taskId) else { return nil }
-        let artifactsDir = env.paths.resolveRelativeDataPath(task.path).appendingPathComponent("artifacts", isDirectory: true)
+        guard let owner = try? env.streamOwner(taskId) else { return nil }
+        let artifactsDir = env.paths.resolveRelativeDataPath(owner.path).appendingPathComponent("artifacts", isDirectory: true)
         try? FileManager.default.createDirectory(at: artifactsDir, withIntermediateDirectories: true)
         let dest = uniqueArtifactURL(in: artifactsDir, preferredName: sourceURL.lastPathComponent)
         do {
@@ -1198,6 +1235,18 @@ public final class PiTaskAppState {
             guard !RemoteReplyAction.isRemoteEvent(frame.event) else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if frame.event == "session_references", let id = frame.taskId {
+                    let previous = self.referencedProjectIds
+                    self.reloadAll()
+                    if self.selectedTaskId == id { self.rememberProjects(self.referencedProjectIds.filter { !previous.contains($0) }) }
+                    return
+                }
+                if frame.event == "session_promote_requested", let id = frame.taskId, (try? self.env.sessions.contains(id)) == true {
+                    self.pendingSessionPromotions.insert(id)
+                    self.reloadAll()
+                    self.presentPendingPromotion()
+                    return
+                }
                 if frame.event == "secret_requested", let slotId = frame.slotId {
                     self.dismissedSecretSlotIds.remove(slotId)
                     if let tid = frame.taskId, !tid.isEmpty {
@@ -1209,7 +1258,7 @@ public final class PiTaskAppState {
                             body: "「\(title)」正在等待你填写临时凭据槽（\(slotId)）",
                             taskId: tid
                         )
-                        self.hooks.dispatch(event: "secret.requested", taskId: tid, payload: [
+                        self.dispatchWorkspaceHook(event: "secret.requested", taskId: tid, payload: [
                             "slot_id": .string(slotId),
                             "task_title": .string(title),
                         ])
@@ -1228,6 +1277,7 @@ public final class PiTaskAppState {
                     }
                 }
                 self.reloadAll()
+                self.presentPendingPromotion()
             }
         }
         try? server.start()
@@ -1344,7 +1394,7 @@ public final class PiTaskAppState {
                     body: summary.isEmpty ? "「\(taskName)」正在等待你确认操作" : "「\(taskName)」\(summary)",
                     taskId: taskId
                 )
-                hooks.dispatch(event: "pi.waiting_input", taskId: taskId, payload: [
+                dispatchWorkspaceHook(event: "pi.waiting_input", taskId: taskId, payload: [
                     "request_id": .string(req.id),
                     "method": .string(req.method),
                     "task_title": .string(taskName),
@@ -1380,13 +1430,17 @@ public final class PiTaskAppState {
 
         case let .turnEnded(taskId, projectId):
             turnEndedCounter += 1
-            hooks.dispatch(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
+            dispatchWorkspaceHook(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
             reloadAll()
             refreshPromptInspectState(for: taskId)
             refreshSessionStats(for: taskId)
 
         case let .agentEnded(taskId, projectId, finalText, failure):
             retryProgressByTask[taskId] = nil
+            if isTemporarySession(taskId) {
+                touchTemporarySession(taskId, message: nil)
+                presentPendingPromotion()
+            }
             let cleanedFinal = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
             if let failure {
                 markInvocationFailed(taskId, failure)
@@ -1441,7 +1495,7 @@ public final class PiTaskAppState {
                     taskId: taskId
                 )
             }
-            hooks.dispatch(event: "pi.agent_ended", projectId: projectId, taskId: taskId, payload: [
+            dispatchWorkspaceHook(event: "pi.agent_ended", projectId: projectId, taskId: taskId, payload: [
                 "task_title": .string(taskName),
                 "last_assistant_excerpt": .string(lastExcerpt),
             ])
@@ -1457,7 +1511,7 @@ public final class PiTaskAppState {
                     body: "「\(taskName)」退出码 \(exitCode)，点击查看详情",
                     taskId: taskId
                 )
-                hooks.dispatch(event: "pi.process_exited", taskId: taskId, payload: [
+                dispatchWorkspaceHook(event: "pi.process_exited", taskId: taskId, payload: [
                     "task_title": .string(taskName),
                     "exit_code": .number(Double(exitCode)),
                 ])
@@ -1465,7 +1519,7 @@ public final class PiTaskAppState {
     }
 
     private func taskTitle(for taskId: String) -> String {
-        allTasks.first(where: { $0.id == taskId })?.title ?? taskId
+        allTasks.first(where: { $0.id == taskId })?.title ?? temporarySessions.first(where: { $0.id == taskId })?.title ?? taskId
     }
 
     private func markInvocationFailed(_ taskId: String, _ diagnostic: String) {

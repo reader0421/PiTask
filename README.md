@@ -105,6 +105,16 @@ open ~/Applications/PiTask.app
 
 ---
 
+## Temporary Sessions & Project Discovery（临时会话与项目发现）
+
+按 **⌘⇧N** 直接提问，无需选项目或填写标题。会话有自己的工作目录，不计入任务；**⌘N** 仍新建正式任务。设置中可选启用全局 **⌃⌥⌘N**（需 PiTask 正在运行）。
+
+- 直接提及已登记的项目名、别名或 slug。AI 先看到精简索引，再按需查询仓库和规范。额外引用不改变任务主项目，也不授予额外权限。
+- 要持续跟进时按 **⌘⇧P**，确认标题、主项目和保留的项目引用。历史、附件及工作文件随会话转入任务。CLI 和 AI 只能请求确认。
+- 关闭窗口不会删除会话。默认 7 天未使用后自动清理，可固定保留，或在设置中将天数设为 0 关闭。**临时不等于沙盒：丢弃不会撤销仓库修改或其他外部操作。**
+
+其他工具也可直接使用 `pitask project index --json`、`pitask project search <query> --json`、`pitask project context <ref> --json` 和 `pitask project path <project>/<repo> --json`，或通过 `pitask mcp` 使用对应的 `pitask_project_list/search/context/path` 工具。详见 [M5 接入说明](docs/05-分阶段实施路线与开发指南.md)。
+
 ## Requirements & License
 
 - **OS**: macOS 15.0+ (Sequoia)

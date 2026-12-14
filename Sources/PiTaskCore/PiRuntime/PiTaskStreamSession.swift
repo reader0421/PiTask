@@ -5,6 +5,8 @@ import Foundation
 public actor PiTaskStreamSession {
     public let taskId: String
     public let projectId: String
+    public let isTemporary: Bool
+    private var retired = false
     public let taskWorkingDirectory: URL
     public let paths: PiTaskPaths
     public let segmentStore: StreamSegmentStore
@@ -49,6 +51,7 @@ public actor PiTaskStreamSession {
     public init(
         taskId: String,
         projectId: String,
+        isTemporary: Bool = false,
         taskWorkingDirectory: URL,
         paths: PiTaskPaths,
         segmentStore: StreamSegmentStore,
@@ -60,6 +63,7 @@ public actor PiTaskStreamSession {
     ) {
         self.taskId = taskId
         self.projectId = projectId
+        self.isTemporary = isTemporary
         self.taskWorkingDirectory = taskWorkingDirectory
         self.paths = paths
         self.segmentStore = segmentStore
@@ -72,7 +76,17 @@ public actor PiTaskStreamSession {
 
     // MARK: - Lifecycle
 
+    func retireTemporarySession() async throws {
+        guard isTemporary, !status.isBusy, !awaitingSettlement, pendingUIRequests.isEmpty,
+              pendingRequests.isEmpty else {
+            throw PiTaskError.conflict("Session still has work in progress")
+        }
+        retired = true
+        await stop()
+    }
+
     public func startIfNeeded() async throws {
+        guard !retired else { throw PiTaskError.conflict("Session has closed") }
         if let process, process.isRunning {
             return
         }
@@ -102,7 +116,7 @@ public actor PiTaskStreamSession {
             "PITASK_BIN": resolvedPitaskBin,
             "PITASK_DATA_DIR": paths.dataDir.path,
             "PITASK_APP_SUPPORT_DIR": paths.appSupportDir.path,
-            "PITASK_TASK_ID": taskId,
+            isTemporary ? "PITASK_SESSION_ID" : "PITASK_TASK_ID": taskId,
             "PITASK_ACTOR": "pi:\(taskId):seg-\(segment.segmentIndex)",
         ]
         if !projectId.isEmpty {
@@ -112,6 +126,10 @@ public actor PiTaskStreamSession {
             overrides: envOverrides,
             additionalPathDirs: extraPathDirs
         )
+
+        // A nested launch must not inherit a different owner's bridge identity.
+        proc.environment?.removeValue(forKey: isTemporary ? "PITASK_TASK_ID" : "PITASK_SESSION_ID")
+        if projectId.isEmpty { proc.environment?.removeValue(forKey: "PITASK_PROJECT_ID") }
 
         if let launchOverride {
             proc.executableURL = URL(fileURLWithPath: launchOverride.executablePath)
@@ -238,6 +256,7 @@ public actor PiTaskStreamSession {
         stdoutPipe = nil
         stderrPipe = nil
         pendingUIRequests.removeAll()
+        awaitingSettlement = false
         failAllWaiters(with: PiTaskError.processError("Pi RPC session stopped."))
         await setStatus(.stopped)
     }
@@ -481,6 +500,7 @@ public actor PiTaskStreamSession {
         reason: String = "manual_relay",
         skipFlushPrompt: Bool = false
     ) async throws -> StreamSegmentRecord {
+        guard !isTemporary else { throw PiTaskError.conflict("Promote the session before structured relay") }
         guard status == .idle || status == .stopped else {
             throw PiTaskError.conflict("Flush-then-Relay can only run when task stream is idle (current: \(status)).")
         }
@@ -664,6 +684,7 @@ public actor PiTaskStreamSession {
 
     private func handleProcessTerminated(_ terminated: Process, exitCode: Int32) async {
         guard process === terminated else { return }
+        awaitingSettlement = false
         let previous = coalescer
         await previous?.flushNow()
         await previous?.cancel()

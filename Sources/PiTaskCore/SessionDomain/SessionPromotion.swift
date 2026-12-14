@@ -37,6 +37,18 @@ extension SessionStore {
         return result
     }
 
+    /// Resume only committed retirements, never select live sessions for deletion.
+    public func resumePendingCleanup() throws {
+        let pending = try db.query("SELECT id FROM session_cleanup").map { try $0.string("id") }
+        guard !pending.isEmpty else { return }
+        try exportTasks()
+        var failure: Error?
+        for id in pending {
+            do { try clean(id) } catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
     private func transferSegments(_ session: TemporarySessionRecord, to task: TaskRecord) throws {
         let streams = StreamSegmentStore(db: db, paths: tasks.paths)
         let segments = try streams.listSegments(taskId: session.id)

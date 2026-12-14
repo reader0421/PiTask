@@ -110,7 +110,20 @@ struct ProjectReferenceBar: View {
         let projects = appState.projects.filter { !$0.archived }
         HStack(spacing: 8) {
             Menu {
-                ForEach(projects.filter { !ids.contains($0.id) }) { project in
+                let recent = appState.recentProjectIds.compactMap { id in
+                    projects.first { $0.id == id && !ids.contains(id) }
+                }
+                if !recent.isEmpty {
+                    Section(L10n.t("最近使用", "Recent")) {
+                        ForEach(recent) { project in
+                            Button(projectLabel(project)) {
+                                appState.setReferencedProjects(taskId, projectIds: ids + [project.id])
+                            }
+                        }
+                    }
+                    Divider()
+                }
+                ForEach(projects.filter { !ids.contains($0.id) && !appState.recentProjectIds.contains($0.id) }) { project in
                     Button(projectLabel(project)) {
                         appState.setReferencedProjects(taskId, projectIds: ids + [project.id])
                     }

@@ -110,6 +110,8 @@ struct TaskInspectorPaneView: View {
                             PiTaskSegmentedBar(
                                 selection: temporary ? $sessionTab : $tab,
                                 items: temporary ? [
+                                    PiTaskSegmentedItem(InspectorTab.overview, title: InspectorTab.overview.label),
+                                    PiTaskSegmentedItem(InspectorTab.logs, title: InspectorTab.logs.label),
                                     PiTaskSegmentedItem(InspectorTab.files, title: InspectorTab.files.label),
                                     PiTaskSegmentedItem(InspectorTab.lists, title: L10n.catalog("Secrets"))
                                 ] : InspectorTab.allCases.map { item in
@@ -144,6 +146,9 @@ struct TaskInspectorPaneView: View {
                         .fill(PiTaskTheme.subtleBorder)
                         .frame(height: 1)
                     standaloneFilesSplitTab(brief)
+                } else if temporary && (visibleTab == .logs || visibleTab == .overview) {
+                    TemporarySessionInspector(appState: appState, brief: brief, output: visibleTab == .logs)
+                        .id(brief.task.id + visibleTab.rawValue)
                 } else if visibleTab == .logs {
                     Rectangle()
                         .fill(PiTaskTheme.subtleBorder)

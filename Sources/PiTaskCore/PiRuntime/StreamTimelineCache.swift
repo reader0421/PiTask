@@ -12,6 +12,8 @@ public struct StreamTimelineCache: Sendable {
         loaded[taskId] = try read()
     }
 
+    public mutating func evict(_ id: String) { loaded.removeValue(forKey: id) }
+
     public mutating func append(to taskId: String, _ entry: StreamTimelineEntry) {
         loaded[taskId]?.append(entry)
     }

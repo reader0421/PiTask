@@ -46,6 +46,8 @@ struct PiTaskCLI {
             try handleRebuild(parsed)
         case "project":
             try handleProject(parsed)
+        case "session":
+            try SessionCommands.handle(parsed, env: makeEnvironment(parsed))
         case "task":
             try handleTask(parsed)
         case "milestone":
@@ -1105,6 +1107,8 @@ struct PiTaskCLI {
 
     private static func printSubcommandHelp(command: String, subcommand: String?) {
         switch (command, subcommand) {
+        case ("session", _):
+            print(SessionCommands.help)
         case ("job", "add"):
             print("""
             pitask job add — Create a 0-Token deterministic shell scheduled job
@@ -1334,6 +1338,7 @@ struct PiTaskCLI {
           pitask project list|index|search|show|context|path|add|update|archive [--json]
           pitask project repo add|remove <project-slug> ... [--json]
 
+          pitask session list|create|show|references|reference|promote [--json]
           pitask task list|tree|show|brief|create|update|archive [--json]
           pitask milestone list|add|update|dep-add|dep-remove [--json]
           pitask checkpoint list|add <task-id> --summary "..." [--level ok|warn|error] [--pct 0..100] [--json]

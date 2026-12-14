@@ -63,6 +63,7 @@ while True:
             "data": {
                 "cwd": os.getcwd(),
                 "task_id": os.environ.get("PITASK_TASK_ID", ""),
+                "session_id": os.environ.get("PITASK_SESSION_ID", ""),
                 "session_path": session_path,
                 "model": model
             }
@@ -190,6 +191,52 @@ while True:
         #expect(batches[0].textDelta.hasPrefix("t0-t1-"))
         #expect(batches[0].textDelta.hasSuffix("t19-"))
         #expect(batches[0].thinkingDelta.hasPrefix("k0-k1-"))
+    }
+
+    @Test("Temporary RPC owner uses isolated identity and promotes in place without a relay")
+    func temporaryOwnerLifecycle() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = try writeMockPiScript(in: root)
+        let override = PiLaunchOverride(executablePath: "/usr/bin/python3") { path, _ in ["-u", script.path, "--session", path] }
+        let runtime = PiRuntimeManager(env: env, launchOverride: override)
+        let record = try env.sessions.create()
+        let workspace = try env.workspaceBrief(record.id)
+        #expect(try env.tasks.listTasks().isEmpty)
+        #expect(workspace.task.id == record.id && workspace.milestones.isEmpty)
+        let session = try await runtime.session(for: record.id)
+        guard case let .object(state) = try await session.getState().data else { throw PiTaskError.notReady("mock") }
+        #expect(state["task_id"] == .string(""))
+        #expect(state["session_id"] == .string(record.id))
+        guard case let .string(cwd) = state["cwd"] else { throw PiTaskError.notReady("mock cwd") }
+        #expect(URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path == URL(fileURLWithPath: workspace.taskDir).resolvingSymlinksInPath().path)
+        try await session.prompt("ASK_CONFIRM")
+        try await waitUntil { await session.status == .waitingInput }
+        do {
+            _ = try await runtime.closeTemporarySession(record.id, action: .discard)
+            Issue.record("Discarded a session awaiting input")
+        } catch { #expect(try env.sessions.contains(record.id)) }
+        let request = await session.pendingUIRequests.keys.first
+        try await session.respondToUIRequest(.init(id: try #require(request), confirmed: true))
+        try await waitUntil { await session.status == .idle }
+        let task = try await runtime.closeTemporarySession(record.id, action: .promote(title: "Recovered", projectId: "", projectIds: []))
+        let id = try #require(task?.id)
+        #expect(try env.tasks.listTasks().count == 1)
+        #expect(try !env.sessions.contains(record.id))
+        let history = try runtime.segmentStore.loadSplicedTimeline(taskId: id)
+        #expect(history.count == 2)
+        let promoted = try await runtime.session(for: id)
+        guard case let .object(next) = try await promoted.getState().data else { throw PiTaskError.notReady("mock") }
+        #expect(next["task_id"] == .string(id))
+        #expect(next["session_id"] == .string(""))
+        try await promoted.prompt("Continue")
+        try await waitUntil {
+            let status = await promoted.status
+            let text = await promoted.lastAssistantText
+            return status == .idle && text.contains("Continue")
+        }
+        #expect(try runtime.segmentStore.loadSplicedTimeline(taskId: id).count == 4)
+        await runtime.shutdownAll()
     }
 
     @Test("Mock Pi RPC: cwd isolation, U+2028 streaming, extension_ui blocking, and Flush-then-Relay")
