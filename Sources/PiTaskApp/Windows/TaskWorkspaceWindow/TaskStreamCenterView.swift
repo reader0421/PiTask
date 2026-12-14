@@ -103,10 +103,11 @@ struct TaskStreamCenterView: View {
                 ProjectReferenceBar(appState: appState, taskId: taskId, primary: brief.task.projectId)
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
+                let rows = StreamTimelineRow.make(from: timeline)
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottom) {
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 20) {
+                            LazyVStack(alignment: .leading, spacing: 0) {
                                 if timeline.isEmpty && liveText.isEmpty && liveThinking.isEmpty {
                                     PiTaskEmptyState(
                                         icon: "sparkles",
@@ -117,8 +118,10 @@ struct TaskStreamCenterView: View {
                                     .padding(.top, 56)
                                 }
 
-                                ForEach(StreamTimelineRow.make(from: timeline)) { row in
+                                ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                                     let entry = timeline[row.range.lowerBound]
+                                    let previousRow = idx > 0 ? rows[idx - 1] : nil
+                                    let topGap = timelineRowTopSpacing(row: row, entry: entry, previousRow: previousRow, timeline: timeline)
                                     let isBeforeContextBoundary = lastContextBoundaryIndex.map { row.range.lowerBound < $0 } ?? false
                                     Group {
                                         if row.isGroup {
@@ -131,6 +134,7 @@ struct TaskStreamCenterView: View {
                                             timelineEntryView(entry, taskDir: brief.taskDir)
                                         }
                                     }
+                                        .padding(.top, topGap)
                                         .padding(.leading, isBeforeContextBoundary ? 10 : 0)
                                         .overlay(alignment: .leading) {
                                             if isBeforeContextBoundary {
@@ -151,7 +155,8 @@ struct TaskStreamCenterView: View {
 
                                 // Live streaming assistant turn (frameless editorial prose)
                                 if status == .running || !liveText.isEmpty || !liveThinking.isEmpty {
-                                    VStack(alignment: .leading, spacing: 10) {
+                                    let liveTopGap: CGFloat = rows.last.map { isCompactActivityRow($0, in: timeline) ? 6 : 14 } ?? 0
+                                    VStack(alignment: .leading, spacing: 6) {
                                         if !liveThinking.isEmpty {
                                             ThinkingBlockView(thinking: liveThinking)
                                         }
@@ -181,6 +186,7 @@ struct TaskStreamCenterView: View {
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.top, liveTopGap)
                                 }
 
                                 // Inline blocking extension_ui cards (e.g., subtask confirm)
@@ -188,6 +194,7 @@ struct TaskStreamCenterView: View {
                                     InlineExtensionUICard(request: req) { response in
                                         appState.respondToUIRequest(taskId: taskId, response: response)
                                     }
+                                    .padding(.top, 12)
                                 }
 
                                 // Inline zero-leak ephemeral secret cards (direct 0600 save; never touches RPC)
@@ -201,6 +208,7 @@ struct TaskStreamCenterView: View {
                                             appState.dismissedSecretSlotIds.insert(slot.id)
                                         }
                                     )
+                                    .padding(.top, 12)
                                 }
 
                                 // Reserve breathing room beneath the floating composer pill
@@ -486,6 +494,40 @@ struct TaskStreamCenterView: View {
     }
 
     // MARK: - Big Three Style Message Turns
+
+    private func isCompactActivityRow(_ row: StreamTimelineRow, in timeline: [StreamTimelineEntry]) -> Bool {
+        if row.isGroup { return true }
+        switch timeline[row.range.lowerBound] {
+        case .toolActivity:
+            return true
+        case let .message(_, _, role, text, thinking, images, _):
+            return role == "assistant" && text.isEmpty && images.isEmpty && !thinking.isEmpty
+        default:
+            return false
+        }
+    }
+
+    private func timelineRowTopSpacing(
+        row: StreamTimelineRow,
+        entry: StreamTimelineEntry,
+        previousRow: StreamTimelineRow?,
+        timeline: [StreamTimelineEntry]
+    ) -> CGFloat {
+        guard let previousRow else { return 0 }
+        let currentCompact = isCompactActivityRow(row, in: timeline)
+        let previousCompact = isCompactActivityRow(previousRow, in: timeline)
+        if currentCompact && previousCompact { return 3 }
+        if currentCompact || previousCompact {
+            if case let .message(_, _, role, _, _, _, _) = entry, role == "user" {
+                return 16
+            }
+            if case let .message(_, _, role, _, _, _, _) = timeline[previousRow.range.lowerBound], role == "user" {
+                return 12
+            }
+            return 8
+        }
+        return 16
+    }
 
     @ViewBuilder
     private func timelineEntryView(_ entry: StreamTimelineEntry, taskDir: String) -> some View {
@@ -1124,7 +1166,7 @@ private struct AssistantMessageView: View {
 
     var body: some View {
         let timeLabel = PiTaskTimeFormat.shortTimestamp(timestamp)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 5) {
             if !thinking.isEmpty {
                 ThinkingBlockView(thinking: thinking)
             }

@@ -139,23 +139,45 @@ public struct ThinkingBlockView: View {
     }
 
     public var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Text(thinking)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 4)
-        } label: {
-            Label(L10n.t("思考过程", "Thinking Process"), systemImage: "brain")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 14, alignment: .center)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text(L10n.t("思考过程", "Thinking"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                Text(thinking)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 14)
+                    .padding(.vertical, 2)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(PiTaskTheme.subtleBorder)
+                            .frame(width: 1.5)
+                            .padding(.leading, 6)
+                    }
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(PiTaskTheme.inputBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
     }
 }
 
@@ -189,48 +211,52 @@ public struct PiTaskToolCapsuleView: View {
         let oneLine = humanReadableSummary
         let canExpand = !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && summary != "Running…"
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             Button {
                 if let openOutput {
                     let record = parsedJSON?["data"] as? [String: Any] ?? parsedJSON
                     openOutput(record?["id"] as? String ?? record?["log_id"] as? String)
                 } else if canExpand {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(.easeInOut(duration: 0.14)) {
                         expanded.toggle()
                     }
                 }
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: iconName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isError ? PiTaskTheme.errorColor : PiTaskTheme.accent)
+                HStack(spacing: 6) {
+                    if let keyIcon = keyIconName {
+                        Image(systemName: keyIcon)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                            .frame(width: 14, alignment: .center)
+                    } else {
+                        Circle()
+                            .fill(accentColor.opacity(0.55))
+                            .frame(width: 4.5, height: 4.5)
+                            .frame(width: 14, alignment: .center)
+                    }
                     Text(displayTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(.system(size: 12, weight: isKeyEvent ? .semibold : .medium))
+                        .foregroundStyle(titleColor)
+                        .fixedSize()
                     if !oneLine.isEmpty {
                         Text(oneLine)
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isError ? PiTaskTheme.errorColor.opacity(0.85) : .secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
                     Spacer(minLength: 4)
                     if openOutput != nil {
-                        Image(systemName: "sidebar.right")
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.tertiary)
                     } else if canExpand {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.quaternary)
                     }
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6.5)
-                .background((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.09))
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke((isError ? PiTaskTheme.errorColor : PiTaskTheme.accent).opacity(0.24), lineWidth: 1)
-                )
+                .padding(.vertical, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -241,7 +267,7 @@ public struct PiTaskToolCapsuleView: View {
                 }
             }
             if expanded && canExpand {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     if !showRawJSON, let json = parsedJSON {
                         semanticCard(for: json)
                     } else {
@@ -263,7 +289,7 @@ public struct PiTaskToolCapsuleView: View {
                                     showRawJSON.toggle()
                                 }
                             } label: {
-                                Text(showRawJSON ? L10n.t("返回语义卡片", "Semantic View") : L10n.t("原始 JSON", "Raw JSON"))
+                                Text(showRawJSON ? L10n.t("返回语义视图", "Semantic View") : L10n.t("原始 JSON", "Raw JSON"))
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.tertiary)
                             }
@@ -271,9 +297,14 @@ public struct PiTaskToolCapsuleView: View {
                         }
                     }
                 }
-                .padding(12)
-                .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                .padding(.leading, 14)
+                .padding(.vertical, 4)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(accentColor.opacity(0.32))
+                        .frame(width: 1.5)
+                        .padding(.leading, 6)
+                }
             }
         }
     }
@@ -677,22 +708,46 @@ public struct PiTaskToolCapsuleView: View {
         return ""
     }
 
-    private var iconName: String {
+    private var isKeyEvent: Bool {
+        isError || keyIconName != nil
+    }
+
+    /// Key timeline events share the same iconography as the left anchor rail;
+    /// secondary queries stay quiet without visual icon clutter.
+    private var keyIconName: String? {
+        if isError { return "exclamationmark.triangle.fill" }
         switch toolName {
-        case "pitask_brief": return "doc.text.magnifyingglass"
-        case "pitask_milestone": return "flag.checkered"
-        case "pitask_checkpoint": return "checkmark.seal"
-        case "pitask_inbox_list", "pitask_inbox_send", "pitask_inbox_ack": return "tray.full"
+        case "pitask_milestone": return "flag.fill"
+        case "pitask_checkpoint": return "waveform.path.ecg"
+        case "pitask_inbox_send", "pitask_inbox_ack": return "tray.full.fill"
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
-        case "pitask_todo": return "checklist"
-        case "pitask_list": return "tablecells"
-        case "pitask_handoff": return "bolt.horizontal.circle"
+        case "pitask_handoff": return "bolt.horizontal.circle.fill"
         case "pitask_log": return "terminal.fill"
-        case "pitask_history_search": return "magnifyingglass.circle"
-        case "pitask_history_read": return "doc.text.magnifyingglass"
-        case "pitask_job_list", "pitask_job_create", "pitask_job_manage": return "clock.arrow.2.circlepath"
         case "pitask_secret_request", "pitask_secret_exec": return "key.fill"
-        default: return "sparkles"
+        default: return nil
+        }
+    }
+
+    private var accentColor: Color {
+        if isError { return PiTaskTheme.errorColor }
+        switch toolName {
+        case "pitask_milestone": return PiTaskTheme.accent
+        case "pitask_checkpoint": return PiTaskTheme.okColor
+        case "pitask_inbox_send", "pitask_inbox_ack", "pitask_subtask_spawn": return PiTaskTheme.warnColor
+        case "pitask_handoff": return PiTaskModuleAccent.task.color
+        case "pitask_log", "pitask_secret_request", "pitask_secret_exec": return PiTaskTheme.accent
+        default: return .secondary
+        }
+    }
+
+    private var titleColor: Color {
+        if isError { return PiTaskTheme.errorColor }
+        switch toolName {
+        case "pitask_milestone", "pitask_checkpoint", "pitask_inbox_send", "pitask_inbox_ack",
+             "pitask_subtask_spawn", "pitask_handoff", "pitask_log", "pitask_secret_request", "pitask_secret_exec":
+            return accentColor
+        default:
+            return .secondary
         }
     }
 
@@ -890,33 +945,43 @@ public struct StandardToolActivityRow: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
             Button {
                 if !summary.isEmpty {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    withAnimation(.easeInOut(duration: 0.14)) {
                         expanded.toggle()
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: isError ? "exclamationmark.triangle.fill" : "bolt.fill")
-                        .font(.caption2)
-                        .foregroundStyle(isError ? .red : .secondary)
+                    if isError {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(PiTaskTheme.errorColor)
+                            .frame(width: 14, alignment: .center)
+                    } else {
+                        Circle()
+                            .fill(Color.secondary.opacity(0.35))
+                            .frame(width: 4, height: 4)
+                            .frame(width: 14, alignment: .center)
+                    }
                     Text(toolName)
-                        .font(.caption.monospaced().weight(.medium))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isError ? PiTaskTheme.errorColor : .secondary)
                     if !summary.isEmpty {
                         Text(summary.replacingOccurrences(of: "\n", with: " "))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.tertiary)
                             .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     if !summary.isEmpty {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.quaternary)
                     }
                 }
+                .padding(.vertical, 1.5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -924,21 +989,17 @@ public struct StandardToolActivityRow: View {
             if expanded && !summary.isEmpty {
                 ScrollView(.horizontal, showsIndicators: true) {
                     Text(summary)
-                        .font(.caption2.monospaced())
+                        .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
-                        .padding(8)
+                        .padding(6)
                 }
                 .frame(maxHeight: 160)
-                .background(Color.primary.opacity(0.04))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .background(Color.primary.opacity(0.03))
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .padding(.leading, 14)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(PiTaskTheme.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
     }
 }
 

@@ -17,35 +17,53 @@ struct ExecutionSummaryRow<Steps: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Button {
-                expanded.toggle()
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    expanded.toggle()
+                }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 14, alignment: .center)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     Text(L10n.t("执行过程 · \(row.range.count) 步", "Activity · \(row.range.count) steps"))
-                        .fontWeight(.medium).fixedSize()
-                    Text(detail).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 0)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
                     if let tool = row.runningTool {
                         Text(L10n.t("执行中 · \(tool)", "Running · \(tool)"))
-                            .foregroundStyle(PiTaskTheme.accent).fixedSize()
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(PiTaskTheme.accent)
+                            .fixedSize()
                     }
                 }
-                .font(.caption).monospacedDigit()
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7))
+                .monospacedDigit()
+                .padding(.vertical, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(expanded ? L10n.t("收起执行过程", "Collapse activity") : L10n.t("展开执行过程", "Expand activity"))
             if expanded {
-                VStack(alignment: .leading, spacing: 7) { steps() }
+                VStack(alignment: .leading, spacing: 3) { steps() }
                     .padding(.leading, 14)
-                    .overlay(alignment: .leading) { Rectangle().fill(PiTaskTheme.subtleBorder).frame(width: 1) }
+                    .padding(.vertical, 2)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(PiTaskTheme.subtleBorder)
+                            .frame(width: 1.5)
+                            .padding(.leading, 6)
+                    }
             }
         }
     }
