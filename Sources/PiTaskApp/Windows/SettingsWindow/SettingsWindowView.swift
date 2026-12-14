@@ -246,6 +246,17 @@ struct SettingsWindowView: View {
         .pitaskCard(padding: 14)
 
         VStack(alignment: .leading, spacing: 10) {
+            PiTaskSectionLabel(L10n.catalog("Temporary Session"))
+            Stepper(value: $appState.sessionRetentionDays, in: 0...365) {
+                LabeledContent(L10n.catalog("Delete after inactive days"), value: appState.sessionRetentionDays == 0
+                    ? L10n.catalog("Never") : String(appState.sessionRetentionDays))
+            }
+            Text(L10n.catalog("0 disables cleanup. Pinned, running and pending sessions are kept."))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .pitaskCard(padding: 14)
+
+        VStack(alignment: .leading, spacing: 10) {
             PiTaskSectionLabel(L10n.t("本地提醒与系统通知", "Local Alerts & Notifications"))
             Toggle(
                 L10n.t(
@@ -532,26 +543,8 @@ struct SettingsWindowView: View {
         .pitaskCard(padding: 14)
     }
 
-    // SwiftPM copies the app's Resources directory verbatim (it does not compile this catalog).
-    private static let remoteReplyTranslations: [String: String] = {
-        struct Catalog: Decodable {
-            struct Entry: Decodable {
-                struct Localization: Decodable {
-                    struct Unit: Decodable { let value: String }
-                    let stringUnit: Unit?
-                }
-                let localizations: [String: Localization]?
-            }
-            let strings: [String: Entry]
-        }
-        guard let url = Bundle.module.url(forResource: "Localizable", withExtension: "xcstrings", subdirectory: "Resources"),
-              let data = try? Data(contentsOf: url),
-              let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { return [:] }
-        return catalog.strings.compactMapValues { $0.localizations?["zh-Hans"]?.stringUnit?.value }
-    }()
-
     private func remoteReplyText(_ key: String) -> String {
-        L10n.isChinese ? Self.remoteReplyTranslations[key] ?? key : key
+        L10n.catalog(key)
     }
 
     private func remoteReplyStatus(_ status: RemoteReplyBridgeStatus) -> String {

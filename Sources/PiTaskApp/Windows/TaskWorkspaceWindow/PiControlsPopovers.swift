@@ -417,15 +417,17 @@ struct PiSessionActionsPopover: View {
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 3)
 
-            actionRow(
-                key: "relay",
-                icon: "bolt.horizontal.circle",
-                title: L10n.t("结构化接力（新开分段）", "Structured Relay (New Segment)"),
-                subtitle: L10n.t("落盘任务状态并开启新段注入最新 TaskBrief", "Flush state to SQLite and start fresh segment"),
-                disabled: appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
-            ) {
-                appState.triggerStructuredRelay(taskId: taskId)
-                isPresented = false
+            if !appState.isTemporarySession(taskId) {
+                actionRow(
+                    key: "relay",
+                    icon: "bolt.horizontal.circle",
+                    title: L10n.t("结构化接力（新开分段）", "Structured Relay (New Segment)"),
+                    subtitle: L10n.t("落盘任务状态并开启新段注入最新 TaskBrief", "Flush state to SQLite and start fresh segment"),
+                    disabled: appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
+                ) {
+                    appState.triggerStructuredRelay(taskId: taskId)
+                    isPresented = false
+                }
             }
 
             actionRow(
@@ -603,7 +605,7 @@ struct PiSessionStatsPopover: View {
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
 
             // Since Last Structured Relay (Turns & Compactions -> Relay Readiness)
-            if let stats {
+            if let stats, !appState.isTemporarySession(taskId) {
                 let recommendRelay = stats.recommendsStructuredRelay
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
@@ -749,15 +751,17 @@ struct PiSessionStatsPopover: View {
                 .buttonStyle(PiTaskGhostButtonStyle())
                 .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
 
-                Button {
-                    appState.triggerStructuredRelay(taskId: taskId)
-                    isPresented = false
-                } label: {
-                    Label(L10n.t("结构化接力", "Relay"), systemImage: "bolt.horizontal.circle")
-                        .frame(maxWidth: .infinity)
+                if !appState.isTemporarySession(taskId) {
+                    Button {
+                        appState.triggerStructuredRelay(taskId: taskId)
+                        isPresented = false
+                    } label: {
+                        Label(L10n.t("结构化接力", "Relay"), systemImage: "bolt.horizontal.circle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .disabled(status != .idle && status != .stopped)
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .disabled(status != .idle && status != .stopped)
             }
         }
         .padding(14)

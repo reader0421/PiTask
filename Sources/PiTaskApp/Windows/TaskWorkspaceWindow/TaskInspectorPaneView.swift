@@ -52,6 +52,8 @@ struct TaskInspectorPaneView: View {
     var isStandaloneWindow: Bool = false
     var preferSplitFilesLayout: Bool = false
 
+    @State private var sessionTab: InspectorTab = .files
+
     private var useSplitFilesLayout: Bool {
         (isStandaloneWindow || preferSplitFilesLayout) && tab == .files
     }
@@ -86,23 +88,38 @@ struct TaskInspectorPaneView: View {
 
     var body: some View {
         if let brief = resolvedBrief {
+            let temporary = appState.isTemporarySession(brief.task.id)
+            let visibleTab = temporary ? sessionTab : tab
+            let split = temporary ? preferSplitFilesLayout && visibleTab == .files : useSplitFilesLayout
             VStack(alignment: .leading, spacing: 0) {
                 // Flush borderless header + tab bar (Workbench style)
                 VStack(alignment: .leading, spacing: 10) {
-                    taskDetailHeader(brief)
+                    if temporary {
+                        Button {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: brief.taskDir, isDirectory: true))
+                        } label: {
+                            Label(L10n.catalog("Session folder"), systemImage: "folder")
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                    } else {
+                        taskDetailHeader(brief)
+                    }
 
                     HStack(spacing: 8) {
                         ScrollView(.horizontal, showsIndicators: false) {
                             PiTaskSegmentedBar(
-                                selection: $tab,
-                                items: InspectorTab.allCases.map { item in
+                                selection: temporary ? $sessionTab : $tab,
+                                items: temporary ? [
+                                    PiTaskSegmentedItem(InspectorTab.files, title: InspectorTab.files.label),
+                                    PiTaskSegmentedItem(InspectorTab.lists, title: L10n.catalog("Secrets"))
+                                ] : InspectorTab.allCases.map { item in
                                     PiTaskSegmentedItem(item, title: item.label, badge: tabBadge(item, brief: brief))
                                 },
                                 compact: true
                             )
                         }
 
-                        if useSplitFilesLayout {
+                        if split {
                             Button {
                                 withAnimation(.easeInOut(duration: 0.16)) {
                                     showStandaloneFileTree.toggle()
@@ -119,15 +136,15 @@ struct TaskInspectorPaneView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, useSplitFilesLayout ? 10 : 4)
+                .padding(.bottom, split ? 10 : 4)
                 .background(PiTaskTheme.sidebarBackground)
 
-                if useSplitFilesLayout {
+                if split {
                     Rectangle()
                         .fill(PiTaskTheme.subtleBorder)
                         .frame(height: 1)
                     standaloneFilesSplitTab(brief)
-                } else if tab == .logs {
+                } else if visibleTab == .logs {
                     Rectangle()
                         .fill(PiTaskTheme.subtleBorder)
                         .frame(height: 1)
@@ -136,7 +153,7 @@ struct TaskInspectorPaneView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            switch tab {
+                            switch visibleTab {
                             case .overview:
                                 overviewTab(brief)
                             case .logs:
@@ -152,7 +169,7 @@ struct TaskInspectorPaneView: View {
                             case .todos:
                                 todosTab(brief)
                             case .lists:
-                                listsAndSecretsTab(brief)
+                                if temporary { secretSlots(brief) } else { listsAndSecretsTab(brief) }
                             }
                         }
                         .padding(14)
@@ -191,7 +208,11 @@ struct TaskInspectorPaneView: View {
 
     private func consumeRequestedInspectorFile(taskDir: String) {
         guard let target = appState.requestedInspectorFileURL else { return }
-        tab = .files
+        if let id = appState.selectedTaskId, appState.isTemporarySession(id) {
+            sessionTab = .files
+        } else {
+            tab = .files
+        }
         rescanFileTree(taskDir: taskDir)
         selectedFileURL = target
         appState.requestedInspectorFileURL = nil
@@ -1345,7 +1366,10 @@ struct TaskInspectorPaneView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .pitaskCard(padding: 12)
 
-        // Ephemeral Secret Slots
+        secretSlots(brief)
+    }
+
+    private func secretSlots(_ brief: TaskBrief) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             PiTaskSectionLabel(L10n.t("关联临时环境变量槽 (\(brief.availableSecrets.count))", "Ephemeral Secret Slots (\(brief.availableSecrets.count))"))
             if brief.availableSecrets.isEmpty {

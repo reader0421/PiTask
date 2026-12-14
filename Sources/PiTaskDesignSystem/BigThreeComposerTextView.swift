@@ -8,6 +8,7 @@ import SwiftUI
 public struct BigThreeComposerTextView: NSViewRepresentable {
     @Binding public var text: String
     public let placeholder: String
+    public let autofocus: Bool
     public let minHeight: CGFloat
     public let maxHeight: CGFloat
     public let onSubmit: () -> Void
@@ -21,6 +22,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         text: Binding<String>,
         measuredHeight: Binding<CGFloat>,
         isComposing: Binding<Bool> = .constant(false),
+        autofocus: Bool = false,
         placeholder: String,
         minHeight: CGFloat = 34,
         maxHeight: CGFloat = 180,
@@ -31,6 +33,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         self._text = text
         self._measuredHeight = measuredHeight
         self._isComposing = isComposing
+        self.autofocus = autofocus
         self.placeholder = placeholder
         self.minHeight = minHeight
         self.maxHeight = maxHeight
@@ -52,6 +55,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         scrollView.borderType = .noBorder
 
         let textView = ComposerNSTextView()
+        textView.autofocus = autofocus
         textView.delegate = context.coordinator
         textView.onSubmit = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onSubmit()
@@ -181,6 +185,17 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
 }
 
 final class ComposerNSTextView: NSTextView {
+    var autofocus = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard autofocus, window != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
     var onSubmit: (() -> Void)?
     var onMarkedTextChanged: ((Bool) -> Void)?
     var onPasteImage: ((NSImage) -> Void)?

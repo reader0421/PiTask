@@ -187,6 +187,9 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 860, height: 600)
         .commands {
+            CommandGroup(after: .newItem) {
+                NewTemporarySessionCommand(appState: appState)
+            }
             CommandGroup(replacing: .appSettings) {
                 OpenSettingsCommandButton()
             }
@@ -203,6 +206,43 @@ struct PiTaskApp: App {
             }
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct NewTemporarySessionCommand: View {
+    @Environment(\.openWindow) private var openWindow
+    let appState: PiTaskAppState
+
+    var body: some View {
+        Button(L10n.catalog("New Temporary Session")) {
+            openWindow(id: "task-workspace")
+            appState.createTemporarySession()
+        }
+        .keyboardShortcut("n", modifiers: [.command, .shift])
+    }
+}
+
+extension L10n {
+    // SwiftPM copies Resources verbatim instead of compiling the string catalog.
+    private static let translations: [String: String] = {
+        struct Catalog: Decodable {
+            struct Entry: Decodable {
+                struct Localization: Decodable {
+                    struct Unit: Decodable { let value: String }
+                    let stringUnit: Unit?
+                }
+                let localizations: [String: Localization]?
+            }
+            let strings: [String: Entry]
+        }
+        guard let url = Bundle.module.url(forResource: "Localizable", withExtension: "xcstrings", subdirectory: "Resources"),
+              let data = try? Data(contentsOf: url),
+              let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { return [:] }
+        return catalog.strings.compactMapValues { $0.localizations?["zh-Hans"]?.stringUnit?.value }
+    }()
+
+    static func catalog(_ key: String) -> String {
+        isChinese ? translations[key] ?? key : key
     }
 }
 

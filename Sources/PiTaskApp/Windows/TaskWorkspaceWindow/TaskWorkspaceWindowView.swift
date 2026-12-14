@@ -10,6 +10,7 @@ struct TaskWorkspaceWindowView: View {
     @AppStorage("pitask.workspace.showInspector") private var showInspector = true
     @AppStorage("pitask.workspace.sidebarWidth") private var sidebarWidth: Double = 348
     @AppStorage("pitask.workspace.inspectorWidth") private var inspectorWidth: Double = 420
+    @State private var promotion: TemporarySessionRecord?
     @State private var sidebarDragStart: Double?
     @State private var inspectorDragStart: Double?
 
@@ -225,6 +226,14 @@ struct TaskWorkspaceWindowView: View {
         .background(PiTaskTheme.canvasBackground)
         .background(MainWindowCloseGuard(appState: appState))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: appState.promotionRequestId, initial: true) { _, id in
+            guard let id else { return }
+            promotion = appState.temporarySessions.first { $0.id == id }
+            appState.promotionRequestId = nil
+        }
+        .sheet(item: $promotion) { session in
+            SessionPromotionSheet(appState: appState, session: session)
+        }
         .onChange(of: appState.requestedInspectorFileURL) { _, newURL in
             if newURL != nil, !showInspector {
                 withAnimation(.easeInOut(duration: 0.16)) {

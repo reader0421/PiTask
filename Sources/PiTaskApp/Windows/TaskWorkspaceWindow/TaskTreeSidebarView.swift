@@ -95,6 +95,9 @@ struct TaskTreeSidebarView: View {
             .padding(.horizontal, 10)
             .padding(.top, 10)
 
+            TemporarySessionSidebar(appState: appState)
+            Divider()
+
             // Optional Project Filter
             if !appState.projects.isEmpty {
                 let projectOptions: [PiTaskSelectOption<ProjectFilter>] = [

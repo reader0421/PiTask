@@ -50,6 +50,26 @@ struct TaskStreamCenterView: View {
     private let readingColumnMaxWidth: CGFloat = 780
 
     var body: some View {
+        streamContent.onChange(of: appState.selectedTaskId) { oldID, newID in
+            // Observe outside the selected branch: discard can pass through nil.
+            if let oldID {
+                draftTextByTask[oldID] = composerText
+                draftAttachmentsByTask[oldID] = attachedPaths
+            }
+            composerText = newID.flatMap { draftTextByTask[$0] } ?? ""
+            attachedPaths = newID.flatMap { draftAttachmentsByTask[$0] } ?? []
+            isComposerIMEComposing = false
+        }
+        .onChange(of: appState.temporarySessions.map(\.id)) { oldIDs, newIDs in
+            for removed in Set(oldIDs).subtracting(newIDs) {
+                draftTextByTask[removed] = nil
+                draftAttachmentsByTask[removed] = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var streamContent: some View {
         if let taskId = appState.selectedTaskId, let brief = appState.activeBrief {
             let status = appState.streamStatusByTask[taskId] ?? .stopped
             let timeline = appState.timelineByTask[taskId] ?? []
@@ -68,6 +88,7 @@ struct TaskStreamCenterView: View {
 
             VStack(spacing: 0) {
                 streamControlBar(taskId: taskId, brief: brief, status: status)
+                ProjectReferenceBar(appState: appState, taskId: taskId, primary: brief.task.projectId)
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
                 ScrollViewReader { proxy in
@@ -77,8 +98,8 @@ struct TaskStreamCenterView: View {
                                 if timeline.isEmpty && liveText.isEmpty && liveThinking.isEmpty {
                                     PiTaskEmptyState(
                                         icon: "sparkles",
-                                        title: L10n.t("开始推进「\(brief.task.title)」", "Start \"\(brief.task.title)\""),
-                                        subtitle: L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
+                                        title: appState.isTemporarySession(taskId) ? L10n.catalog("Temporary Session") : L10n.t("开始推进「\(brief.task.title)」", "Start \"\(brief.task.title)\""),
+                                        subtitle: appState.isTemporarySession(taskId) ? L10n.catalog("Ask a question or mention a project by name. Enter sends, Shift+Enter adds a line.") : L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
                                         accent: PiTaskModuleAccent.task.color
                                     )
                                     .padding(.top, 56)
@@ -206,15 +227,7 @@ struct TaskStreamCenterView: View {
                         }
                         .onChange(of: windowActivity) { _, _ in syncAttention(taskId) }
                         .onChange(of: follow.following) { _, _ in syncAttention(taskId) }
-                        .onChange(of: taskId) { oldTaskId, newTaskId in
-                            // Persist current task's unsent draft & attachments and restore target task's draft
-                            draftTextByTask[oldTaskId] = composerText
-                            draftAttachmentsByTask[oldTaskId] = attachedPaths
-                            composerText = draftTextByTask[newTaskId] ?? ""
-                            attachedPaths = draftAttachmentsByTask[newTaskId] ?? []
-                            isComposerIMEComposing = false
-                            resumeFollow(proxy, newTaskId)
-                        }
+                        .onChange(of: taskId) { _, newTaskId in resumeFollow(proxy, newTaskId) }
                         .onChange(of: sendRevision) { _, _ in resumeFollow(proxy, taskId) }
                         .onChange(of: timeline.count) { _, _ in scheduleBottom(proxy, taskId) }
                         .overlay(alignment: .leading) {
@@ -300,11 +313,11 @@ struct TaskStreamCenterView: View {
             StreamStatusDot(status: status)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(brief.task.title)
+                Text(brief.task.title.isEmpty ? L10n.catalog("Temporary Session") : brief.task.title)
                     .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    Text(brief.task.id)
+                    Text(appState.isTemporarySession(taskId) ? L10n.catalog("Temporary Session") : brief.task.id)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
                     if let project = brief.project {
@@ -432,14 +445,16 @@ struct TaskStreamCenterView: View {
             .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
             .help(L10n.t("调用 Pi compact 压缩当前上下文窗口", "Run Pi context compaction"))
 
-            Button {
-                appState.triggerStructuredRelay(taskId: taskId)
-            } label: {
-                Label(compactHeaderActions ? L10n.t("接力", "Relay") : L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
+            if !appState.isTemporarySession(taskId) {
+                Button {
+                    appState.triggerStructuredRelay(taskId: taskId)
+                } label: {
+                    Label(compactHeaderActions ? L10n.t("接力", "Relay") : L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .disabled(appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped))
+                .help(L10n.t("先将任务状态落盘至 SQLite，再开启新段注入最新 TaskBrief", "Flush structured state to SQLite and rotate to a fresh Pi context segment"))
             }
-            .buttonStyle(PiTaskGhostButtonStyle())
-            .disabled(appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped))
-            .help(L10n.t("先将任务状态落盘至 SQLite，再开启新段注入最新 TaskBrief", "Flush structured state to SQLite and rotate to a fresh Pi context segment"))
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
@@ -549,6 +564,7 @@ struct TaskStreamCenterView: View {
                         text: $composerText,
                         measuredHeight: $composerHeight,
                         isComposing: $isComposerIMEComposing,
+                        autofocus: appState.isTemporarySession(taskId),
                         placeholder: "",
                         minHeight: 36,
                         maxHeight: 180,
