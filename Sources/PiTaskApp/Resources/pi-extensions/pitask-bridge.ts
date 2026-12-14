@@ -582,7 +582,6 @@ export default function piTaskBridge(pi: any) {
   pi.on("before_agent_start", async (event: any) => {
     const promptText = typeof event?.prompt === "string" ? event.prompt : "";
     autoWakeRun = !temporary &&
-      event?.messageType === "user" &&
       (promptText.startsWith("[PiTask Inbox Auto-Wake]") || promptText.startsWith("[PiTask Auto-Wake]"));
     autoWakeTurnCount = 0;
     autoWakeLimitNotified = false;
@@ -834,6 +833,19 @@ export default function piTaskBridge(pi: any) {
   });
 
   pi.registerTool({
+    name: "pitask_task_search", label: "PiTask Task Search",
+    description: "Find formal tasks by ID or title for context or inbox routing. Confirm ambiguous names. A mention is not permission to send.",
+    parameters: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"] },
+    async execute(_id: string, params: any) {
+      const query = String(params.query).trim().toLowerCase();
+      if (!query) throw new Error("Enter a task name or ID");
+      const tasks = await runPiTask(["task", "list"]);
+      return textResult(tasks.filter((t: any) => t.status !== "archived" && `${t.id} ${t.title}`.toLowerCase().includes(query))
+        .slice(0, 30).map(({ id, title, status, project_id }: any) => ({ id, title, status, project_id })));
+    },
+  });
+
+  pi.registerTool({
     name: "pitask_inbox_send",
     label: "PiTask Inbox Send",
     description: "Send a structured report, milestone notice, or alert to another task (e.g., parent task).",
@@ -841,6 +853,8 @@ export default function piTaskBridge(pi: any) {
       type: "object",
       properties: {
         to_task_id: { type: "string" },
+        reply_to: { type: "integer", minimum: 1, description: "Reply to an inbox ID; replies never auto-wake" },
+        checkpoint_id: { type: "integer", minimum: 1, description: "Attach one checkpoint summary from this task" },
         summary: { type: "string" },
         kind: { type: "string", enum: ["milestone", "checkpoint", "report", "alert"] },
         level: { type: "string", enum: ["ok", "warn", "error"] },
@@ -850,6 +864,9 @@ export default function piTaskBridge(pi: any) {
     },
     async execute(_id: string, params: any) {
       const args = ["inbox", "send", "--to", params.to_task_id, "--from", PITASK_TASK_ID, "--summary", params.summary];
+      if (params.reply_to != null) args.push("--reply-to", String(params.reply_to));
+      if (params.checkpoint_id != null) args.push("--checkpoint", String(params.checkpoint_id));
+      if (autoWakeRun) args.push("--no-wake");
       if (params.kind) args.push("--kind", params.kind);
       if (params.level) args.push("--level", params.level);
       if (params.ref) args.push("--ref", params.ref);

@@ -112,6 +112,26 @@ struct PiTaskM0Tests {
         #expect(third.message.id != first.message.id)
     }
 
+    @Test func unrelatedTasksCanReplyWithoutPingPong() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = try env.tasks.createTask(title: "A", wakePolicy: .always)
+        let b = try env.tasks.createTask(title: "B")
+        let c = try env.tasks.createTask(title: "C")
+        let point = try env.tasks.addCheckpoint(taskId: a.id, summary: "Evidence")
+        let first = try env.tasks.sendInbox(toTaskId: b.id, fromTaskId: a.id, summary: "Check", checkpoint: point.id, ref: "same")
+        #expect(first.message.summary.contains("Evidence"))
+        let other = try env.tasks.sendInbox(toTaskId: b.id, fromTaskId: c.id, summary: "Another", ref: "same")
+        #expect(!other.deduplicated)
+        #expect(throws: PiTaskError.self) { try env.tasks.sendInbox(toTaskId: b.id, fromTaskId: c.id, summary: "Bad", checkpoint: point.id) }
+        #expect(throws: PiTaskError.self) { try env.tasks.sendInbox(toTaskId: c.id, fromTaskId: b.id, summary: "Wrong", replyTo: first.message.id) }
+        let reply = try env.tasks.sendInbox(toTaskId: a.id, fromTaskId: b.id, summary: "OK", replyTo: first.message.id)
+        #expect(reply.message.replyTo == first.message.id)
+        let wake = InboxWakeCoordinator(env: env, runtime: PiRuntimeManager(env: env))
+        #expect(try await wake.handleInboxArrival(reply) == false)
+        #expect(try env.tasks.listInbox(taskId: a.id, state: .unread).count == 1)
+    }
+
     @Test("Inbox batch ack and ack-all unread")
     func inboxBatchAckAndAckAll() throws {
         let (env, root) = try makeTempEnv()

@@ -69,6 +69,7 @@ struct TaskInspectorPaneView: View {
 
     // Inline / Sheet quick-create states
     @State private var showAddMilestoneSheet = false
+    @State private var inboxDraft: InboxDraft?
     @State private var showStatusPopover = false
     @State private var showProjectPopover = false
     @State private var copiedTaskID = false
@@ -202,6 +203,9 @@ struct TaskInspectorPaneView: View {
             }
             .onChange(of: appState.turnEndedCounter) { _, _ in
                 rescanFileTree(taskDir: brief.taskDir)
+            }
+            .sheet(item: $inboxDraft) { draft in
+                TaskInboxComposeSheet(appState: appState, draft: draft)
             }
             .sheet(isPresented: $showAddMilestoneSheet) {
                 AddMilestoneSheetView(appState: appState, taskId: brief.task.id)
@@ -1051,6 +1055,11 @@ struct TaskInspectorPaneView: View {
             }
         }()
 
+        Button { inboxDraft = InboxDraft(sender: brief.task) } label: {
+            Label(L10n.t("发给其他任务", "Message another task"), systemImage: "square.and.pencil")
+                .frame(maxWidth: .infinity)
+        }.buttonStyle(PiTaskGhostButtonStyle())
+
         HStack(spacing: 10) {
             PiTaskSectionLabel(L10n.t("自动唤醒策略", "Auto-Wake Policy"))
             Spacer(minLength: 8)
@@ -1118,7 +1127,7 @@ struct TaskInspectorPaneView: View {
                         if isAcked {
                             PiTaskStatusBadge(L10n.t("已读", "Acked"), tone: .neutral)
                         }
-                        Text(item.fromTaskId)
+                        Text("#\(item.id)")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -1128,6 +1137,17 @@ struct TaskInspectorPaneView: View {
                             }
                             .buttonStyle(PiTaskGhostButtonStyle())
                         }
+                    }
+                    HStack {
+                        if let sender = appState.taskDirectory.first(where: { $0.id == item.fromTaskId && $0.status != .archived && $0.id != brief.task.id }) {
+                            Text(sender.title).lineLimit(1).help(sender.id)
+                            Spacer()
+                            Button(L10n.t("回复", "Reply")) { inboxDraft = InboxDraft(sender: brief.task, reply: item) }
+                                .buttonStyle(PiTaskGhostButtonStyle())
+                        } else { Text(item.fromTaskId).lineLimit(1) }
+                    }.font(.callout)
+                    if let id = item.replyTo {
+                        Text(L10n.t("回复 #\(id)", "Reply to #\(id)")).font(.caption).foregroundStyle(.secondary)
                     }
                     Text(item.summary)
                         .font(.system(size: 12.5))

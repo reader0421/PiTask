@@ -174,6 +174,14 @@ public struct InboxMessage: Codable, Sendable, Equatable, Identifiable {
     public var kind: InboxKind
     public var summary: String
     public var payloadJson: String
+    private var fields: [String: JSONValue] {
+        (try? JSONDecoder().decode([String: JSONValue].self, from: Data(payloadJson.utf8))) ?? [:]
+    }
+    public var replyTo: Int64? {
+        guard case let .number(value) = fields["reply_to"] else { return nil }
+        return Int64(exactly: value)
+    }
+    public var suppressesWake: Bool { fields["no_wake"] == .bool(true) || replyTo != nil }
     public var ref: String
     public var level: CheckpointLevel
     public var state: InboxState

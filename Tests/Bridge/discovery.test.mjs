@@ -24,6 +24,8 @@ async function harness(t, task = '', session = 'S-101') {
     switch (command) {
       case 'session show': return ok({ id: session, title: 'Quick', project_ids: state.refs });
       case 'task create': return ok({ id: 'new' });
+      case 'task list': return ok([{ id: 'task-B', title: 'Review', path: '/private', status: 'active' }]);
+      case 'inbox send': return ok({});
       case 'task brief': return ok({ task: { id: task, title: 'Formal' }, project: first, task_dir: '/task' });
       case 'session references': return ok(state.refs);
       case 'project index': return ok(state.index);
@@ -158,6 +160,16 @@ test('task creation forwards explicit or inherited model without touching global
   await tools.pitask_subtask_spawn.execute('id', { title: 'Child', inherit_model: true }, null, null, { model: { provider: 'p2', id: 'm2' } });
   assert.deepEqual(calls.at(-1).slice(-5), ['--provider', 'p2', '--model', 'm2', '--json']);
   await assert.rejects(call('subtask_spawn', { title: 'Child', inherit_model: true }));
+});
+
+test('task lookup projects only identity; auto-wake cannot start a reply loop', async t => {
+  const { start, call, calls } = await harness(t, 'task-A', '');
+  const matches = await call('task_search', { query: 'review' });
+  assert.match(JSON.stringify(matches), /task-B/);
+  assert.doesNotMatch(JSON.stringify(matches), /private/);
+  await start('[PiTask Inbox Auto-Wake] check');
+  await call('inbox_send', { to_task_id: 'task-B', summary: 'ok', reply_to: 1, checkpoint_id: 2 });
+  assert.deepEqual(calls.at(-1).slice(-6), ['--reply-to', '1', '--checkpoint', '2', '--no-wake', '--json']);
 });
 
 test('no valid identity leaves Pi untouched', async t => {

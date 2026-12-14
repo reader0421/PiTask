@@ -164,11 +164,13 @@ public final class MCPServer: Sendable {
                     fromTaskId: stringArg(args, "from_task_id") ?? "external:mcp",
                     kind: kind,
                     summary: summary,
+                    replyTo: intArg(args, "reply_to").map { Int64($0) }, checkpoint: intArg(args, "checkpoint_id").map { Int64($0) },
                     ref: stringArg(args, "ref") ?? "",
                     level: level,
                     actor: "mcp"
                 )
-                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "inbox_received", taskId: toTaskId)
+                _ = UnixSocketIPCClient.sendFrame(socketURL: env.paths.socketFile, frame: IPCNotificationFrame(
+                    event: res.deduplicated ? "inbox_updated" : "inbox_received", taskId: toTaskId, requestId: String(res.message.id)))
                 jsonText = try CanonicalJSON.encodeCompact(res)
 
             case "pitask_ack_inbox":
@@ -255,7 +257,7 @@ public final class MCPServer: Sendable {
         toolSpec(name: "pitask_create_task", description: "Create a root task or subtask.", required: ["title"], properties: ["title": "string", "parent_id": "string", "project_id": "string", "goal": "string", "provider": "string", "model": "string", "thinking_level": "string"]),
         toolSpec(name: "pitask_update_milestone", description: "Update milestone title, status, or note.", required: ["task_id", "milestone_id"], properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string"]),
         toolSpec(name: "pitask_add_checkpoint", description: "Add a progress checkpoint to a task.", required: ["task_id", "summary"], properties: ["task_id": "string", "summary": "string", "level": "string", "pct": "number"]),
-        toolSpec(name: "pitask_send_inbox", description: "Send an inbox message to a task (supports ref deduplication).", required: ["to_task_id", "summary"], properties: ["to_task_id": "string", "from_task_id": "string", "kind": "string", "level": "string", "summary": "string", "ref": "string"]),
+        toolSpec(name: "pitask_send_inbox", description: "Send an inbox message to a task (supports ref deduplication).", required: ["to_task_id", "summary"], properties: ["to_task_id": "string", "from_task_id": "string", "reply_to": "number", "checkpoint_id": "number", "kind": "string", "level": "string", "summary": "string", "ref": "string"]),
         toolSpec(name: "pitask_ack_inbox", description: "Acknowledge an inbox message.", required: ["inbox_id"], properties: ["inbox_id": "number"]),
         toolSpec(name: "pitask_query_list", description: "List active items in a structured wide-table list.", required: ["task_id", "key"], properties: ["task_id": "string", "key": "string"]),
         toolSpec(name: "pitask_upsert_list_item", description: "Insert or update a validated row in a structured list.", required: ["task_id", "key", "data"], properties: ["task_id": "string", "key": "string", "record_id": "number", "data": "object"]),

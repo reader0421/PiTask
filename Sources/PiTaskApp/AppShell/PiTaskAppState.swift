@@ -67,6 +67,8 @@ public final class PiTaskAppState {
     public var taskTree: [TaskTreeNode] = []
     public var allTaskTree: [TaskTreeNode] = []
     public var allTasks: [TaskRecord] = []
+    // Reference and inbox targets are independent of sidebar filters.
+    private(set) var taskDirectory: [TaskRecord] = []
     public var allInboxItems: [InboxMessage] = []
     public var allLogStreams: [LogStreamRecord] = []
     public var allTodos: [TodoRecord] = []
@@ -288,6 +290,7 @@ public final class PiTaskAppState {
             let fullTree = try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: true)
             allTaskTree = fullTree
             allTasks = try env.tasks.listTasks(projectId: projectIdFilter)
+            taskDirectory = try projectIdFilter == nil ? allTasks : env.tasks.listTasks()
             allInboxItems = (try? env.tasks.listAllInbox(limit: 500)) ?? []
             allLogStreams = (try? env.logs.list(includeArchived: true)) ?? []
             allTodos = (try? env.todos.list()) ?? []

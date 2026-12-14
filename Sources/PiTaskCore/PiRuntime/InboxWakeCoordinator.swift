@@ -76,7 +76,7 @@ public actor InboxWakeCoordinator {
         wakeOverride: WakeOverride = .inherit
     ) async throws -> Bool {
         // 1. Idempotent dedup: do NOT re-wake for deduplicated unread inbox updates
-        guard !result.deduplicated else {
+        guard !result.deduplicated, !result.message.suppressesWake else {
             return false
         }
 
@@ -252,7 +252,7 @@ public actor InboxWakeCoordinator {
 
         // Never replay an earlier batch, manual-only messages or already acknowledged items.
         guard let task = try? env.tasks.requireTask(taskId), task.status != .archived, task.status != .done,
-              let unread = try? env.tasks.listInbox(taskId: taskId, state: .unread).filter({ sources.contains("inbox:\($0.id)") }),
+              let unread = try? env.tasks.listInbox(taskId: taskId, state: .unread).filter({ !$0.suppressesWake && sources.contains("inbox:\($0.id)") }),
               !unread.isEmpty else { return }
         let triggerSource = unread.map { "inbox:\($0.id)" }.joined(separator: ",")
 

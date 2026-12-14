@@ -755,12 +755,18 @@ struct PiTaskCLI {
                 }
                 return l
             } ?? .ok
+            func linkedID(_ key: String) throws -> Int64? {
+                guard parsed.option(key) != nil || parsed.hasFlag(key) else { return nil }
+                guard let id = Int64(try parsed.requireOption(key)), id > 0 else { throw PiTaskError.invalidInput("Invalid --\(key)") }
+                return id
+            }
             let result = try env.tasks.sendInbox(
                 toTaskId: toTask,
                 fromTaskId: parsed.option("from") ?? "",
                 kind: kind,
                 summary: summary,
                 payloadJson: parsed.option("payload") ?? "{}",
+                replyTo: try linkedID("reply-to"), checkpoint: try linkedID("checkpoint"), suppressWake: parsed.hasFlag("no-wake"),
                 ref: parsed.option("ref") ?? "",
                 level: level,
                 actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
@@ -1190,7 +1196,7 @@ struct PiTaskCLI {
 
             Subcommands:
               pitask inbox list <task-id> [--state unread|acked] [--json]
-              pitask inbox send --to <task-id> --summary "..." [--from <task-id>] [--kind milestone|checkpoint|report|alert] [--level ok|warn|error] [--ref <key>] [--json]
+              pitask inbox send --to <task-id> --summary "..." [--from <task-id>] [--reply-to <id>] [--checkpoint <id>] [--no-wake] [--kind milestone|checkpoint|report|alert] [--level ok|warn|error] [--ref <key>] [--json]
               pitask inbox ack <inbox-id...> [--json]
               pitask inbox ack --ids <id1,id2,...> [--json]
               pitask inbox ack --all --task <task-id> [--json]

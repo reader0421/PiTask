@@ -41,7 +41,7 @@ struct ParsedArgs {
 enum CLIParser {
     private static let knownBooleanFlags: Set<String> = [
         "json", "human", "help", "h", "all", "include-archived", "archived",
-        "no-redact", "redact", "purge-on-done", "keep-on-done", "yes", "force",
+        "no-redact", "redact", "no-wake", "purge-on-done", "keep-on-done", "yes", "force",
     ]
 
     static func parse(_ rawArgs: [String]) -> ParsedArgs {

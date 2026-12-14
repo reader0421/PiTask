@@ -43,7 +43,7 @@ final class ComposerSuggestions {
     private func refresh(_ state: PiTaskAppState) {
         let active = results.indices.contains(index) ? results[index].id : nil
         results = ComposerReference.suggestions(query: query, projects: state.projects, recent: state.recentProjectIds,
-                                                tasks: state.allTasks, files: files)
+                                                tasks: state.taskDirectory, files: files)
         index = results.firstIndex { $0.id == active } ?? 0
     }
 

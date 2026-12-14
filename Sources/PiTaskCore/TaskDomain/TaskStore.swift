@@ -700,6 +700,9 @@ public final class TaskStore: Sendable {
         kind: InboxKind = .report,
         summary: String,
         payloadJson: String = "{}",
+        replyTo: Int64? = nil,
+        checkpoint: Int64? = nil,
+        suppressWake: Bool = false,
         ref: String = "",
         level: CheckpointLevel = .ok,
         actor: String = "cli",
@@ -711,13 +714,36 @@ public final class TaskStore: Sendable {
             throw PiTaskError.invalidInput("Inbox summary cannot be empty.")
         }
         let cleanRef = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload = payloadJson
+        var body = cleanSummary
+        if replyTo != nil || checkpoint != nil || suppressWake {
+            var fields = try JSONDecoder().decode([String: JSONValue].self, from: Data(payloadJson.utf8))
+            if let replyTo {
+                guard !fromTaskId.isEmpty, fromTaskId != toTaskId,
+                      try !db.query("SELECT 1 FROM inbox WHERE id = ? AND to_task_id = ? AND from_task_id = ?",
+                        bindings: [.integer(replyTo), .text(fromTaskId), .text(toTaskId)]).isEmpty else {
+                    throw PiTaskError.invalidInput("Reply must go back to the original sender.")
+                }
+                fields["reply_to"] = .number(Double(replyTo))
+            }
+            if let checkpoint {
+                guard let row = try db.query("SELECT summary FROM checkpoints WHERE id = ? AND task_id = ?",
+                    bindings: [.integer(checkpoint), .text(fromTaskId)]).first else {
+                    throw PiTaskError.invalidInput("Checkpoint does not belong to sender.")
+                }
+                fields["checkpoint_id"] = .number(Double(checkpoint))
+                body += "\n[\(fromTaskId) · #\(checkpoint)] \(try row.string("summary"))"
+            }
+            if suppressWake || replyTo != nil { fields["no_wake"] = .bool(true) }
+            payload = try CanonicalJSON.encodeCompact(fields)
+        }
         let nowStr = ISO8601Clock.nowString(date: now)
 
         let result: (Int64, Bool) = try db.inTransaction {
             if !cleanRef.isEmpty {
                 let existing = try db.query(
-                    "SELECT id FROM inbox WHERE to_task_id = ? AND ref = ? AND state = 'unread' ORDER BY id DESC LIMIT 1;",
-                    bindings: [.text(toTaskId), .text(cleanRef)]
+                    "SELECT id FROM inbox WHERE to_task_id = ? AND ref = ? AND from_task_id = ? AND state = 'unread' ORDER BY id DESC LIMIT 1;",
+                    bindings: [.text(toTaskId), .text(cleanRef), .text(fromTaskId)]
                 )
                 if let row = existing.first {
                     let existingId = try row.int64("id")
@@ -730,8 +756,8 @@ public final class TaskStore: Sendable {
                         bindings: [
                             .text(fromTaskId),
                             .text(kind.rawValue),
-                            .text(cleanSummary),
-                            .text(payloadJson),
+                            .text(body),
+                            .text(payload),
                             .text(level.rawValue),
                             .text(actor),
                             .text(nowStr),
@@ -751,8 +777,8 @@ public final class TaskStore: Sendable {
                     .text(toTaskId),
                     .text(fromTaskId),
                     .text(kind.rawValue),
-                    .text(cleanSummary),
-                    .text(payloadJson),
+                    .text(body),
+                    .text(payload),
                     .text(cleanRef),
                     .text(level.rawValue),
                     .text(actor),
