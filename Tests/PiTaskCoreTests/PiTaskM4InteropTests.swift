@@ -45,6 +45,27 @@ struct PiTaskM4InteropTests {
         #expect(inbox.first?.summary.contains("service unhealthy") == true)
     }
 
+    @Test("Remote notifications require opt-in even when locked or idle; automation stays independent")
+    func remoteNotificationGate() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rules = HooksConfigFile(hooks: [
+            HookRule(id: "push", events: ["*"], command: "/usr/bin/true", remoteNotification: true),
+            HookRule(id: "disabled", events: ["*"], command: "/usr/bin/true", enabled: false, remoteNotification: true),
+            HookRule(id: "automation", events: ["*"], command: "/usr/bin/true")
+        ])
+        try FileManager.default.createDirectory(at: env.paths.hooksDir, withIntermediateDirectories: true)
+        try CanonicalJSON.atomicWrite(rules, to: env.paths.hooksFile)
+        let dispatcher = HookDispatcher(paths: env.paths)
+        #expect(!dispatcher.remoteNotificationsEnabled)
+        for enabled in [false, true, false] {
+            dispatcher.remoteNotificationsEnabled = enabled
+            #expect(dispatcher.loadRules().map(\.id) == (enabled ? ["push", "automation"] : ["automation"]))
+            let count = await dispatcher.dispatchAndWait(event: "pi.agent_ended", payload: ["unattended": .bool(true)])
+            #expect(count == (enabled ? 2 : 1))
+        }
+    }
+
     @Test("HookDispatcher delivers JSON events over stdin to configured external scripts")
     func hookDispatcherStdinDelivery() async throws {
         let (env, root) = try makeTempEnv()

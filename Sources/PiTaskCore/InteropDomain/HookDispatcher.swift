@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct HookRule: Codable, Sendable, Equatable, Identifiable {
     public var id: String
@@ -7,6 +8,7 @@ public struct HookRule: Codable, Sendable, Equatable, Identifiable {
     public var args: [String]
     public var timeoutSeconds: Int
     public var enabled: Bool
+    public var remoteNotification: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -15,6 +17,7 @@ public struct HookRule: Codable, Sendable, Equatable, Identifiable {
         case args
         case timeoutSeconds = "timeout_seconds"
         case enabled
+        case remoteNotification = "remote_notification"
     }
 
     public init(
@@ -23,7 +26,8 @@ public struct HookRule: Codable, Sendable, Equatable, Identifiable {
         command: String,
         args: [String] = [],
         timeoutSeconds: Int = 10,
-        enabled: Bool = true
+        enabled: Bool = true,
+        remoteNotification: Bool? = nil
     ) {
         self.id = id
         self.events = events
@@ -31,6 +35,7 @@ public struct HookRule: Codable, Sendable, Equatable, Identifiable {
         self.args = args
         self.timeoutSeconds = timeoutSeconds
         self.enabled = enabled
+        self.remoteNotification = remoteNotification
     }
 }
 
@@ -62,8 +67,15 @@ public struct HookEventPayload: Codable, Sendable, Equatable {
 public final class HookDispatcher: Sendable {
     public let paths: PiTaskPaths
 
-    public init(paths: PiTaskPaths) {
+    private let notificationGate: Mutex<Bool>
+    public var remoteNotificationsEnabled: Bool {
+        get { notificationGate.withLock { $0 } }
+        set { notificationGate.withLock { $0 = newValue } }
+    }
+
+    public init(paths: PiTaskPaths, remoteNotificationsEnabled: Bool = false) {
         self.paths = paths
+        self.notificationGate = Mutex(remoteNotificationsEnabled)
     }
 
     public func loadRules() -> [HookRule] {
@@ -72,7 +84,13 @@ public final class HookDispatcher: Sendable {
         else {
             return []
         }
-        return cfg.hooks.filter(\.enabled)
+        return cfg.hooks.filter { $0.enabled && ($0.remoteNotification != true || remoteNotificationsEnabled) }
+    }
+
+    private func notificationPayload(_ payload: [String: JSONValue]) -> [String: JSONValue] {
+        var result = payload
+        result["remote_notifications_enabled"] = .bool(remoteNotificationsEnabled)
+        return result
     }
 
     /// Asynchronously dispatches matching hooks without blocking the caller.
@@ -90,14 +108,15 @@ public final class HookDispatcher: Sendable {
             timestamp: ISO8601Clock.nowString(),
             projectId: projectId,
             taskId: taskId,
-            payload: payload
+            payload: notificationPayload(payload)
         )
         guard let line = try? CanonicalJSON.encodeCompact(envelope) + "\n" else { return }
         let stdinData = Data(line.utf8)
 
         for rule in matching {
             let logDir = paths.hookLogsDir
-            Task.detached(priority: .utility) {
+            Task.detached(priority: .utility) { [self] in
+                guard rule.remoteNotification != true || remoteNotificationsEnabled else { return }
                 Self.runHook(rule: rule, stdinData: stdinData, logDir: logDir)
             }
         }
@@ -118,7 +137,7 @@ public final class HookDispatcher: Sendable {
             timestamp: ISO8601Clock.nowString(),
             projectId: projectId,
             taskId: taskId,
-            payload: payload
+            payload: notificationPayload(payload)
         )
         guard let line = try? CanonicalJSON.encodeCompact(envelope) + "\n" else { return 0 }
         let stdinData = Data(line.utf8)

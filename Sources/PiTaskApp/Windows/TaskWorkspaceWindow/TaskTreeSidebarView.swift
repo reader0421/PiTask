@@ -242,32 +242,32 @@ struct TaskTreeSidebarView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button {
-                appState.isAwayModeEnabled.toggle()
+                appState.remoteNotificationsEnabled.toggle()
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: appState.isAwayModeEnabled ? "bell.badge.fill" : "bell.slash")
+                    Image(systemName: appState.remoteNotificationsEnabled ? "bell.badge.fill" : "bell.slash")
                         .font(.system(size: 10, weight: .semibold))
                     Text(L10n.t("远程通知", "Notify"))
-                        .font(.system(size: 10.5, weight: appState.isAwayModeEnabled ? .semibold : .medium))
+                        .font(.system(size: 10.5, weight: appState.remoteNotificationsEnabled ? .semibold : .medium))
                 }
-                .foregroundStyle(appState.isAwayModeEnabled ? PiTaskTheme.accent : .secondary)
+                .foregroundStyle(appState.remoteNotificationsEnabled ? PiTaskTheme.accent : .secondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(
-                    (appState.isAwayModeEnabled ? PiTaskTheme.accent.opacity(0.15) : PiTaskTheme.inputBackground),
+                    (appState.remoteNotificationsEnabled ? PiTaskTheme.accent.opacity(0.15) : PiTaskTheme.inputBackground),
                     in: Capsule()
                 )
                 .overlay(
                     Capsule().stroke(
-                        appState.isAwayModeEnabled ? PiTaskTheme.accent.opacity(0.45) : PiTaskTheme.subtleBorder,
+                        appState.remoteNotificationsEnabled ? PiTaskTheme.accent.opacity(0.45) : PiTaskTheme.subtleBorder,
                         lineWidth: 1
                     )
                 )
             }
             .buttonStyle(.plain)
             .help(L10n.t(
-                "远程通知快捷开关：开启后立即触发已启用的外部通知通道（如飞书/自定义 Hook）并进入离席策略；关闭则仅在锁屏或长时间空闲时触发。",
-                "Remote notification toggle: immediately activates enabled external notification hooks (e.g. Lark/Slack/custom) and away safeguards."
+                "控制标记为远程通知的 Hook。关闭后锁屏或空闲也不推送；重启默认关闭。不影响远程回复。",
+                "Controls remote notification hooks. Off even when locked or idle. Resets to off at launch. Replies are independent."
             ))
         }
         .padding(.horizontal, 12)

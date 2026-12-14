@@ -669,6 +669,22 @@ struct SettingsWindowView: View {
                                         tone: rule.enabled ? .ok : .neutral
                                     )
                                 }
+                                Toggle(L10n.t("受底栏「远程通知」开关控制", "Respect sidebar Remote Notifications switch"), isOn: Binding(
+                                    get: { rule.remoteNotification == true },
+                                    set: { value in
+                                        var updated = hookRules
+                                        guard let index = updated.firstIndex(where: { $0.id == rule.id }) else { return }
+                                        updated[index].remoteNotification = value
+                                        saveHookRules(updated, message: L10n.t("已保存通知规则", "Notification rule saved"))
+                                    }
+                                ))
+                                .font(.caption)
+                                .disabled(rule.enabled && rule.remoteNotification == true)
+                                .help(L10n.t("普通自动化脚本不受此开关控制。解除关联前请先停用规则。", "Regular automation is independent. Disable the rule before unlinking it."))
+                                if rule.enabled && rule.remoteNotification == true && !appState.remoteNotificationsEnabled {
+                                    Text(L10n.t("远程通知已关闭，当前不会推送。", "Remote notifications are off. Delivery paused."))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                                 Text(([rule.command] + rule.args).joined(separator: " "))
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(.secondary)
@@ -1001,7 +1017,8 @@ struct SettingsWindowView: View {
             command: cmd,
             args: args,
             timeoutSeconds: 15,
-            enabled: false
+            enabled: false,
+            remoteNotification: true
         ))
         saveHookRules(updated, message: L10n.t("已添加 Hook「\(id)」（默认停用）", "Added hook \"\(id)\" (disabled by default)"))
         newHookId = ""
