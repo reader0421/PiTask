@@ -11,6 +11,41 @@ struct PiModelPickerPopover: View {
 
     @State private var searchText = ""
     @State private var hoveredModelId: String?
+    @State private var defaultID: String?
+    @State private var preferenceError: String?
+    private let preferences = PiDefaultModelStore()
+
+    private func refreshDefault() {
+        do {
+            defaultID = try preferences.defaultID()
+            preferenceError = nil
+        } catch {
+            preferenceError = L10n.t("无法读取 Pi 默认模型，请检查 settings.json。", "Cannot read Pi defaults. Check settings.json.")
+        }
+    }
+
+    private func defaultButton(_ model: PiModelInfo) -> some View {
+        let isDefault = model.id == defaultID
+        let label = isDefault ? L10n.t("已是 Pi 默认模型", "Pi default model") : L10n.t("设为 Pi 新会话默认模型", "Set as default for new Pi sessions")
+        return Button {
+            do {
+                try preferences.setDefault(model)
+                defaultID = model.id
+                preferenceError = nil
+            } catch {
+                preferenceError = L10n.t("未能保存默认模型，请检查 Pi 配置或稍后重试。", "Could not save the default. Check Pi settings or retry later.")
+            }
+        } label: {
+            Image(systemName: isDefault ? "star.fill" : "star")
+                .foregroundStyle(isDefault ? Color.orange : Color.secondary)
+                .frame(width: 28, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDefault)
+        .accessibilityLabel(label)
+        .help(label)
+    }
 
     private var groupedModels: [(provider: String, models: [PiModelInfo])] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -30,6 +65,7 @@ struct PiModelPickerPopover: View {
             HStack(spacing: 6) {
                 PiTaskSearchField(L10n.t("搜索模型 / ID / 提供商...", "Search models..."), text: $searchText)
                 Button {
+                    refreshDefault()
                     appState.loadPiCapabilities(for: taskId, force: true)
                 } label: {
                     if appState.isLoadingPiCapabilities {
@@ -77,6 +113,7 @@ struct PiModelPickerPopover: View {
                                 ForEach(group.models) { model in
                                     let isSelected = model.provider == appState.currentProvider && model.modelId == appState.currentModelId
                                     let isHovered = hoveredModelId == model.id
+                                    HStack(spacing: 2) {
                                     Button {
                                         appState.selectModel(model, for: taskId)
                                         isPresented = false
@@ -129,6 +166,8 @@ struct PiModelPickerPopover: View {
                                         if hovering { hoveredModelId = model.id }
                                         else if hoveredModelId == model.id { hoveredModelId = nil }
                                     }
+                                    defaultButton(model)
+                                    }
                                 }
                             }
                         }
@@ -137,10 +176,24 @@ struct PiModelPickerPopover: View {
                     .padding(.bottom, 8)
                 }
             }
+            Divider()
+            VStack(alignment: .leading, spacing: 3) {
+                if let preferenceError {
+                    Text(preferenceError).foregroundStyle(PiTaskTheme.errorColor)
+                } else {
+                    Text(L10n.t("Pi 默认：", "Pi default: ") + (defaultID ?? L10n.t("自动选择", "Automatic")))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(L10n.t("点 ☆ 设为新会话默认，不切换当前任务。", "Star a model for new sessions only."))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+            .padding(.horizontal, 12).padding(.bottom, 9)
         }
-        .frame(width: 350, height: 390)
+        .frame(width: 380, height: 440)
         .background(PiTaskTheme.cardBackground)
         .onAppear {
+            refreshDefault()
             if appState.availableModels.isEmpty {
                 appState.loadPiCapabilities(for: taskId)
             }

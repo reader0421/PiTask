@@ -609,7 +609,7 @@ struct TaskStreamCenterView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(status == .relaying || appState.switchingModelTasks.contains(taskId))
-                    .help(L10n.t("切换当前任务模型。新会话默认模型：在终端启动 pi，输入 /model，选中后按 Ctrl+S。", "Switch this task’s model. For new sessions, run pi in Terminal, open /model and press Ctrl+S."))
+                    .help(L10n.t("切换当前任务模型，或点 ☆ 设置 Pi 新会话默认模型。", "Switch this task’s model or star a default for new Pi sessions."))
                     .popover(isPresented: $showModelPopover, arrowEdge: .top) {
                         PiModelPickerPopover(appState: appState, taskId: taskId, isPresented: $showModelPopover)
                     }
