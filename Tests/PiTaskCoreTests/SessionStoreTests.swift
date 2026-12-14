@@ -158,6 +158,29 @@ struct SessionStoreTests {
         }
     }
 
+    @Test func composerReferencesMatchAtCursorAndStayInWorkspace() throws {
+        try workspace { env, root in
+            let text = "📝请看@报表 后续"
+            let range = (text as NSString).range(of: "@报表")
+            let match = try #require(ComposerReference.query(in: text, selection: NSRange(location: NSMaxRange(range), length: 0)))
+            #expect(match.0 == range && match.1 == "报表")
+            #expect(ComposerReference.query(in: "a@b", selection: NSRange(location: 3, length: 0)) == nil)
+            let task = try env.tasks.createTask(title: "报表")
+            let project = try env.projects.create(slug: "demo", name: "报表项目", aliases: ["charts"])
+            let dir = env.paths.resolveRelativeDataPath(task.path)
+            try Data().write(to: dir.appendingPathComponent("报表.md"))
+            try Data().write(to: dir.appendingPathComponent(".secret"))
+            try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("outside"), withDestinationURL: root)
+            let files = ComposerReference.files(in: dir)
+            #expect(files.contains("报表.md"))
+            #expect(!files.contains { $0.contains("outside") || $0.contains(".secret") })
+            let hits = ComposerReference.suggestions(query: "报表", projects: [project], recent: [], tasks: [task], files: files)
+            try #require(hits.map(\.kind) == [.project, .task, .file])
+            #expect(hits[1].token.contains(task.id) && hits[2].token.contains("./报表.md"))
+            #expect(ComposerReference.suggestions(query: "项目charts", projects: [project], recent: [], tasks: [task], files: files).count == 1)
+        }
+    }
+
     @Test func legacyV5AndInitialModelSurviveRestore() throws {
         try workspace { env, _ in
             let original = try env.tasks.createTask(title: "old")

@@ -15,6 +15,7 @@ struct TaskStreamCenterView: View {
     @Bindable var appState: PiTaskAppState
     @Environment(\.openWindow) private var openWindow
     @State private var composerText = ""
+    @State private var suggestions = ComposerSuggestions()
     @State private var composerHeight: CGFloat = 38
     @State private var isComposerIMEComposing = false
     @State private var attachedPaths: [String] = []
@@ -51,6 +52,7 @@ struct TaskStreamCenterView: View {
 
     var body: some View {
         streamContent.onChange(of: appState.selectedTaskId) { oldID, newID in
+            suggestions.dismiss()
             // Observe outside the selected branch: discard can pass through nil.
             if let oldID {
                 draftTextByTask[oldID] = composerText
@@ -537,6 +539,7 @@ struct TaskStreamCenterView: View {
         let isEmpty = compacting || (composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachedPaths.isEmpty)
 
         VStack(spacing: 0) {
+            if suggestions.visible { ComposerSuggestionList(suggestions: suggestions) }
             if compacting {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -567,7 +570,7 @@ struct TaskStreamCenterView: View {
                     if composerText.isEmpty && !isComposerIMEComposing {
                         Text(status == .running
                              ? L10n.t("输入插话纠偏指令（Enter 实时纠偏，Shift+Enter 换行，支持粘贴/拖入图片与文件）…", "Type to steer or queue follow-up…")
-                             : L10n.t("给 Pi 发送指令…（Enter 发送，Shift+Enter 换行，⌘V 粘贴图片 / 拖入文件）", "Message Pi… (Enter to send, Shift+Enter for newline, ⌘V paste image)"))
+                             : L10n.t("输入 @ 引用项目、任务或文件，Enter 发送，Shift+Enter 换行…", "Type @ to mention a project, task or file. Enter sends, Shift+Enter adds a line…"))
                             .font(.system(size: 13.5))
                             .foregroundStyle(.secondary.opacity(0.7))
                             .padding(.horizontal, 14)
@@ -588,7 +591,9 @@ struct TaskStreamCenterView: View {
                         },
                         onPasteFileURLs: { urls in
                             attachFileURLs(urls, taskId: taskId)
-                        }
+                        },
+                        onCursor: { view in suggestions.update(view, id: taskId, state: appState) },
+                        onSuggestionKey: { suggestions.handle($0) }
                     ) {
                         submitComposer(taskId: taskId, status: status)
                     }
@@ -935,6 +940,7 @@ struct TaskStreamCenterView: View {
     }
 
     private func clearComposer() {
+        suggestions.dismiss()
         sendRevision &+= 1
         composerText = ""
         attachedPaths = []

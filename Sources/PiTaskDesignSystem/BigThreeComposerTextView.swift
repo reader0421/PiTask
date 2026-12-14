@@ -12,6 +12,8 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
     public let minHeight: CGFloat
     public let maxHeight: CGFloat
     public let onSubmit: () -> Void
+    private let onCursor: ((NSTextView) -> Void)?
+    private let onSuggestionKey: ((UInt16) -> Bool)?
     public let onPasteImage: ((NSImage) -> Void)?
     public let onPasteFileURLs: (([URL]) -> Void)?
 
@@ -28,6 +30,8 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         maxHeight: CGFloat = 180,
         onPasteImage: ((NSImage) -> Void)? = nil,
         onPasteFileURLs: (([URL]) -> Void)? = nil,
+        onCursor: ((NSTextView) -> Void)? = nil,
+        onSuggestionKey: ((UInt16) -> Bool)? = nil,
         onSubmit: @escaping () -> Void
     ) {
         self._text = text
@@ -40,6 +44,8 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         self.onPasteImage = onPasteImage
         self.onPasteFileURLs = onPasteFileURLs
         self.onSubmit = onSubmit
+        self.onCursor = onCursor
+        self.onSuggestionKey = onSuggestionKey
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -56,6 +62,9 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
 
         let textView = ComposerNSTextView()
         textView.autofocus = autofocus
+        textView.onSuggestionKey = { [weak coordinator = context.coordinator] code in
+            coordinator?.parent.onSuggestionKey?(code) ?? false
+        }
         textView.delegate = context.coordinator
         textView.onSubmit = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onSubmit()
@@ -105,6 +114,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         scrollView.documentView = textView
         context.coordinator.textView = textView
         textView.string = text
+        context.coordinator.highlightReferences()
         context.coordinator.recalculateHeight()
         return scrollView
     }
@@ -114,6 +124,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
         guard let textView = context.coordinator.textView else { return }
         if !textView.hasMarkedText(), textView.string != text {
             textView.string = text
+            context.coordinator.highlightReferences()
             context.coordinator.recalculateHeight()
         }
     }
@@ -153,6 +164,14 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
             }
         }
 
+        public func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = textView, parent.onCursor != nil else { return }
+            DispatchQueue.main.async { [weak self, weak tv] in
+                guard let tv, tv.window?.firstResponder === tv else { return }
+                self?.parent.onCursor?(tv)
+            }
+        }
+
         public func textDidChange(_ notification: Notification) {
             guard let tv = textView else { return }
             let composing = tv.hasMarkedText()
@@ -164,7 +183,21 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
             if !composing, parent.text != tv.string {
                 parent.text = tv.string
             }
+            if !composing { highlightReferences() }
+            parent.onCursor?(tv)
             recalculateHeight()
+        }
+
+        private static let referencePattern = try? NSRegularExpression(pattern: #"@(?:project|task|file)\[[^\]\n]*\]\([^\n]*?\)(?=\s|$)"#)
+
+        func highlightReferences() {
+            guard parent.onCursor != nil, let tv = textView, let layout = tv.layoutManager else { return }
+            let range = NSRange(location: 0, length: tv.string.utf16.count)
+            layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+            guard tv.string.contains("@") else { return }
+            for match in Self.referencePattern?.matches(in: tv.string, range: range) ?? [] {
+                layout.addTemporaryAttribute(.backgroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.16), forCharacterRange: match.range)
+            }
         }
 
         func recalculateHeight() {
@@ -197,6 +230,7 @@ final class ComposerNSTextView: NSTextView {
     }
 
     var onSubmit: (() -> Void)?
+    var onSuggestionKey: ((UInt16) -> Bool)?
     var onMarkedTextChanged: ((Bool) -> Void)?
     var onPasteImage: ((NSImage) -> Void)?
     var onPasteFileURLs: (([URL]) -> Void)?
@@ -269,6 +303,8 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if !hasMarkedText(), event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty,
+           onSuggestionKey?(event.keyCode) == true { return }
         // Return / Numpad Enter
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         if isReturn {
