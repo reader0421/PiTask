@@ -500,7 +500,10 @@ struct TaskStreamCenterView: View {
         case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError, images, _):
             VStack(alignment: .leading, spacing: 8) {
                 if isPiTaskTool {
-                    PiTaskToolCapsuleView(toolName: toolName, summary: summary, isError: isError)
+                    PiTaskToolCapsuleView(toolName: toolName, summary: summary, isError: isError) { id in
+                        guard let task = appState.selectedTaskId else { return }
+                        appState.outputRequest = .init(task: task, stream: id)
+                    }
                 } else {
                     StandardToolActivityRow(toolName: toolName, summary: summary, isError: isError)
                 }

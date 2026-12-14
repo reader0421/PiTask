@@ -141,6 +141,17 @@ struct TaskLiveLogsTabView: View {
                 .padding(16)
             }
         }
+        .onChange(of: appState.outputRequest, initial: true) { _, request in
+            guard let request, request.task == taskId else { return }
+            appState.outputRequest = nil
+            guard let id = request.stream else { return }
+            guard let stream = appState.logStreams(for: taskId, includeArchived: true).first(where: { $0.id == id }) else {
+                appState.errorBanner = L10n.t("当前任务中找不到该输出流。", "Output stream not found in this task.")
+                return
+            }
+            if stream.status == .archived { showArchived = true }
+            selectedLogId = id
+        }
     }
 
     private func createManualLog() {

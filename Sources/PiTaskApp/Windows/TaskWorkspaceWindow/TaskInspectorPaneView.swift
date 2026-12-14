@@ -186,6 +186,11 @@ struct TaskInspectorPaneView: View {
                 syncFileTreeIfNeeded(taskDir: brief.taskDir)
                 consumeRequestedInspectorFile(taskDir: brief.taskDir)
             }
+            .onChange(of: appState.outputRequest, initial: true) { _, request in
+                guard !isStandaloneWindow, request?.task == brief.task.id else { return }
+                if temporary { sessionTab = .logs; appState.outputRequest = nil }
+                else { tab = .logs }
+            }
             .onChange(of: appState.requestedInspectorFileURL) { _, _ in
                 consumeRequestedInspectorFile(taskDir: brief.taskDir)
             }

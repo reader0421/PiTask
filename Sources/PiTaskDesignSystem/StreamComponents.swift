@@ -168,10 +168,12 @@ public struct PiTaskToolCapsuleView: View {
     @State private var expanded = false
     @State private var showRawJSON = false
 
-    public init(toolName: String, summary: String, isError: Bool = false) {
+    private let openOutput: ((String?) -> Void)?
+    public init(toolName: String, summary: String, isError: Bool = false, openOutput: ((String?) -> Void)? = nil) {
         self.toolName = toolName
         self.summary = summary
         self.isError = isError
+        self.openOutput = toolName == "pitask_log" && !isError ? openOutput : nil
     }
 
     private var parsedJSON: [String: Any]? {
@@ -189,7 +191,10 @@ public struct PiTaskToolCapsuleView: View {
 
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                if canExpand {
+                if let openOutput {
+                    let record = parsedJSON?["data"] as? [String: Any] ?? parsedJSON
+                    openOutput(record?["id"] as? String ?? record?["log_id"] as? String)
+                } else if canExpand {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         expanded.toggle()
                     }
@@ -210,7 +215,9 @@ public struct PiTaskToolCapsuleView: View {
                             .truncationMode(.tail)
                     }
                     Spacer(minLength: 4)
-                    if canExpand {
+                    if openOutput != nil {
+                        Image(systemName: "sidebar.right")
+                    } else if canExpand {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.tertiary)
@@ -228,6 +235,11 @@ public struct PiTaskToolCapsuleView: View {
             }
             .buttonStyle(.plain)
 
+            .contextMenu {
+                if openOutput != nil && canExpand {
+                    Button(L10n.t("切换输出详情", "Toggle output details")) { expanded.toggle() }
+                }
+            }
             if expanded && canExpand {
                 VStack(alignment: .leading, spacing: 10) {
                     if !showRawJSON, let json = parsedJSON {

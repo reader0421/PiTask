@@ -226,6 +226,9 @@ struct TaskWorkspaceWindowView: View {
         .background(PiTaskTheme.canvasBackground)
         .background(MainWindowCloseGuard(appState: appState))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: appState.outputRequest) { _, request in
+            if request != nil { showInspector = true }
+        }
         .onChange(of: appState.promotionRequestId, initial: true) { _, id in
             guard let id else { return }
             promotion = appState.temporarySessions.first { $0.id == id }

@@ -139,6 +139,12 @@ public final class PiTaskAppState {
     public var requestedCodeRepositoryID: String?
     public var requestedCodeFileJump: (repoID: String, relativePath: String, line: Int?)?
     public var requestedInspectorFileURL: URL?
+    struct OutputRequest: Equatable {
+        let nonce = UUID()
+        let task: String
+        let stream: String?
+    }
+    var outputRequest: OutputRequest?
 
     // Feedback
     public var errorBanner: String?
