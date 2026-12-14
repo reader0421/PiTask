@@ -96,6 +96,9 @@ private struct ProjectDetailEditorView: View {
 
     @State private var name: String
     @State private var description: String
+    @State private var aliases: String
+    @State private var references: String
+    @State private var saveError: String?
     @State private var newActionName = ""
     @State private var newActionKind: ExternalActionDefinition.Kind = .url
     @State private var newActionTemplate = ""
@@ -105,6 +108,9 @@ private struct ProjectDetailEditorView: View {
         self.appState = appState
         self._name = State(initialValue: project.name)
         self._description = State(initialValue: project.description)
+        self._aliases = State(initialValue: (project.aliases ?? []).joined(separator: ", "))
+        let pairs = (project.externalRefs ?? [:]).map { "\($0.key)=\($0.value)" }.sorted()
+        self._references = State(initialValue: pairs.joined(separator: "\n"))
     }
 
     var body: some View {
@@ -140,11 +146,28 @@ private struct ProjectDetailEditorView: View {
                             minHeight: 96
                         )
                     }
+                    PiTaskFormField(L10n.t("项目别名（逗号分隔）", "Project aliases (comma-separated)")) {
+                        PiTaskTextField(L10n.t("项目别名", "Project aliases"), text: $aliases)
+                    }
+                    PiTaskFormField(L10n.t("外部项目引用（每行一个，仅填公开标识）", "External project references (one public ID per line)")) {
+                        PiTaskTextArea("provider=project-id", text: $references, minHeight: 56)
+                    }
+                    if let saveError { Text(saveError).foregroundStyle(PiTaskTheme.errorColor) }
                     HStack {
                         Spacer()
                         Button(L10n.t("保存", "Save")) {
-                            _ = try? appState.env.projects.update(project.slug, name: name, description: description)
-                            appState.reloadAll()
+                            do {
+                                let refs = try ProjectStore.parseExternalRefs(references.components(separatedBy: .newlines))
+                                try appState.env.projects.update(
+                                    project.slug, name: name, description: description,
+                                    aliases: aliases.components(separatedBy: CharacterSet(charactersIn: ",，")),
+                                    externalRefs: refs
+                                )
+                                saveError = nil
+                                appState.reloadAll()
+                            } catch {
+                                saveError = error.localizedDescription
+                            }
                         }
                         .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.project.color))
                     }

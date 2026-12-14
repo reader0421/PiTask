@@ -47,9 +47,11 @@ public final class ProjectStore: Sendable {
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let bySlugURL = fileURL(forSlug: trimmed.lowercased())
-        if FileManager.default.fileExists(atPath: bySlugURL.path) {
-            return try CanonicalJSON.decode(ProjectDefinition.self, from: bySlugURL)
+        if let slug = try? Self.validateSlug(trimmed) {
+            let url = fileURL(forSlug: slug)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return try CanonicalJSON.decode(ProjectDefinition.self, from: url)
+            }
         }
 
         let all = try list(includeArchived: true)
@@ -70,6 +72,8 @@ public final class ProjectStore: Sendable {
         description: String = "",
         workspacePath: String? = nil,
         tags: [String] = [],
+        aliases: [String]? = nil,
+        externalRefs: [String: String]? = nil,
         now: Date = Date()
     ) throws -> ProjectDefinition {
         let slug = try Self.validateSlug(rawSlug)
@@ -93,6 +97,8 @@ public final class ProjectStore: Sendable {
             slug: slug,
             name: cleanName,
             description: description,
+            aliases: try aliases.map(Self.cleanAliases),
+            externalRefs: try externalRefs.map(Self.cleanReferences),
             workspacePath: normalizedWorkspace,
             tags: tags,
             createdAt: nowStr,
@@ -113,6 +119,8 @@ public final class ProjectStore: Sendable {
         archived: Bool? = nil,
         externalActions: [ExternalActionDefinition]? = nil,
         metadata: [String: String]? = nil,
+        aliases: [String]? = nil,
+        externalRefs: [String: String]? = nil,
         now: Date = Date()
     ) throws -> ProjectDefinition {
         var project = try require(identifier)
@@ -135,6 +143,8 @@ public final class ProjectStore: Sendable {
         if let tags {
             project.tags = tags
         }
+        if let aliases { project.aliases = try Self.cleanAliases(aliases) }
+        if let externalRefs { project.externalRefs = try Self.cleanReferences(externalRefs) }
         if let archived {
             project.archived = archived
         }

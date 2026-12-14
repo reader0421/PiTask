@@ -15,6 +15,9 @@
     "Bridge could not start" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法启动远程回复桥" } } } },
     "Bridge connection lost or timed out" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "远程回复桥断开或连接超时" } } } },
     "Bridge exited" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "远程回复桥已退出" } } } },
+    "Project aliases" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "项目别名" } } } },
+    "Project aliases (comma-separated)" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "项目别名（逗号分隔）" } } } },
+    "External project references (one public ID per line)" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "外部项目引用（每行一个，仅填公开标识）" } } } },
     "All Projects" : {
       "localizations" : {
         "zh-Hans" : {

@@ -106,6 +106,9 @@ public struct ProjectDefinition: Codable, Sendable, Equatable, Identifiable {
     public var slug: String
     public var name: String
     public var description: String
+    // Absent in v1 files created before project discovery.
+    public var aliases: [String]?
+    public var externalRefs: [String: String]?
     public var workspacePath: String?
     /// 0..N bound repositories/directories; Git is strictly optional.
     public var repositories: [RepositoryDefinition]
@@ -121,7 +124,8 @@ public struct ProjectDefinition: Codable, Sendable, Equatable, Identifiable {
         case id
         case slug
         case name
-        case description
+        case description, aliases
+        case externalRefs = "external_refs"
         case workspacePath = "workspace_path"
         case repositories
         case externalActions = "external_actions"
@@ -138,6 +142,8 @@ public struct ProjectDefinition: Codable, Sendable, Equatable, Identifiable {
         slug: String,
         name: String,
         description: String = "",
+        aliases: [String]? = nil,
+        externalRefs: [String: String]? = nil,
         workspacePath: String? = nil,
         repositories: [RepositoryDefinition] = [],
         externalActions: [ExternalActionDefinition] = [],
@@ -152,6 +158,8 @@ public struct ProjectDefinition: Codable, Sendable, Equatable, Identifiable {
         self.slug = slug
         self.name = name
         self.description = description
+        self.aliases = aliases
+        self.externalRefs = externalRefs
         self.workspacePath = workspacePath
         self.repositories = repositories
         self.externalActions = externalActions

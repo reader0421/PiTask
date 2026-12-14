@@ -121,7 +121,10 @@ enum CLIOutput {
     static func printError(_ error: Error, json: Bool) {
         let code: String
         let message: String
-        if let pt = error as? PiTaskError {
+        if let discovery = error as? ProjectDiscoveryError {
+            code = discovery.code
+            message = discovery.localizedDescription
+        } else if let pt = error as? PiTaskError {
             code = pt.code
             message = pt.localizedDescription
         } else {

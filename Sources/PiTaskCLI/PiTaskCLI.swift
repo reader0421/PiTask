@@ -159,9 +159,38 @@ struct PiTaskCLI {
                 }
             }
 
+        case "index", "search":
+            let items = try sub == "index" ? env.projects.projectIndex()
+                : env.projects.searchProjects(parsed.requirePositional(2, label: "query"))
+            if parsed.jsonOutput { return try CLIOutput.printJSON(items) }
+            for item in items {
+                let aliases = item.aliases.joined(separator: ", ")
+                print("\(item.slug)\t\(item.name)\t\(item.repositoryCount) repos\t\(aliases)\t\(item.matchReason ?? "")")
+            }
+
+        case "context":
+            let context = try env.projects.projectContext(parsed.requirePositional(2, label: "ref"))
+            if parsed.jsonOutput { return try CLIOutput.printJSON(context) }
+            print("# \(context.name) (`\(context.slug)`)\n\n\(context.description)")
+            if !context.aliases.isEmpty { print("Aliases: \(context.aliases.joined(separator: ", "))") }
+            print("\n## Repositories (\(context.repositories.count))")
+            for repo in context.repositories {
+                print("- \(repo.name) (`\(repo.slug)`): `\(repo.path)`\(repo.exists ? "" : " **unavailable**")")
+                if let guide = repo.agentsPath { print("  - Read `\(guide)` before working here.") }
+            }
+            if !context.externalRefs.isEmpty { print("\n## External references") }
+            for (key, value) in context.externalRefs.sorted(by: { $0.key < $1.key }) {
+                print("- \(key): `\(value)`")
+            }
+
+        case "path":
+            let result = try env.projects.projectPath(parsed.requirePositional(2, label: "project[/repository]"))
+            if parsed.jsonOutput { return try CLIOutput.printJSON(result) }
+            print(result.path)
+
         case "show":
-            let id = try parsed.requirePositional(2, label: "project-slug-or-id")
-            let project = try env.projects.require(id)
+            let id = try parsed.requirePositional(2, label: "ref")
+            let project = try env.projects.resolveProject(id, includeArchived: true)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(project)
             } else {
@@ -185,7 +214,9 @@ struct PiTaskCLI {
                 name: name,
                 description: description,
                 workspacePath: workspace,
-                tags: tags
+                tags: tags,
+                aliases: parsed.options["alias"],
+                externalRefs: try parsed.options["external-ref"].map(ProjectStore.parseExternalRefs)
             )
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(project)
@@ -200,7 +231,9 @@ struct PiTaskCLI {
                 name: parsed.option("name"),
                 description: parsed.option("description"),
                 workspacePath: parsed.option("workspace").map { Optional($0) },
-                tags: parsed.optionList("tag").isEmpty ? nil : parsed.optionList("tag")
+                tags: parsed.optionList("tag").isEmpty ? nil : parsed.optionList("tag"),
+                aliases: parsed.options["alias"],
+                externalRefs: try parsed.options["external-ref"].map(ProjectStore.parseExternalRefs)
             )
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(project)
@@ -1261,11 +1294,16 @@ struct PiTaskCLI {
 
             Subcommands:
               pitask project list [--include-archived] [--json]
-              pitask project show <slug-or-id> [--json]
-              pitask project add <name> [--slug <slug>] [--description "..."] [--json]
-              pitask project update <slug-or-id> [--name "..."] [--description "..."] [--json]
+              pitask project index [--json]
+              pitask project search <query> [--json]
+              pitask project show|context <ref> [--json]
+              pitask project path <project>[/<repo>] [--json]
+              pitask project add <slug> [--name "..."] [--description "..."] [--alias ...] [--external-ref provider=id] [--json]
+              pitask project update <slug-or-id> [--name "..."] [--description "..."] [--alias ...] [--external-ref provider=id] [--json]
+                Repeat --alias or --external-ref to replace that list; use --alias= or --external-ref= to clear.
+                Use non-secret external project identifiers only. Ref: ID, slug, exact name or alias.
               pitask project archive <slug-or-id> [--json]
-              pitask project repo add <project-slug> --path <dir> [--name <name>] [--json]
+              pitask project repo add <project-slug> --slug <repo-slug> --path <dir> [--name <name>] [--json]
               pitask project repo remove <project-slug> <repo-slug-or-id> [--json]
             """)
         case ("open", _):
@@ -1293,7 +1331,7 @@ struct PiTaskCLI {
           pitask doctor [--json]
           pitask rebuild [--json]
 
-          pitask project list|show|add|update|archive [--json]
+          pitask project list|index|search|show|context|path|add|update|archive [--json]
           pitask project repo add|remove <project-slug> ... [--json]
 
           pitask task list|tree|show|brief|create|update|archive [--json]
