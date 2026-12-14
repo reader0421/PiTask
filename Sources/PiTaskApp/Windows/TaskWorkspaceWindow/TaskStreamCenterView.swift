@@ -251,8 +251,8 @@ struct TaskStreamCenterView: View {
                             }
                         }
 
-                        VStack(spacing: 8) {
-                            if !follow.following && hasScrollableOverflow {
+                        VStack(spacing: suggestions.visible ? 0 : 8) {
+                            if !suggestions.visible && !follow.following && hasScrollableOverflow {
                                 Button {
                                     resumeFollow(proxy, taskId)
                                 } label: {
@@ -275,6 +275,18 @@ struct TaskStreamCenterView: View {
                                 .help(L10n.t("一键滚动到最新对话底部", "Scroll to the bottom of the conversation"))
                             }
 
+                            // Both views belong to the bottom stack, not the scroll content.
+                            // Give the menu its own hit-testable bounds above the editor.
+                            if suggestions.visible {
+                                ComposerSuggestionList(suggestions: suggestions)
+                                    .frame(maxWidth: 360)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .shadow(color: .black.opacity(0.12), radius: 7, y: 2)
+                                    .frame(maxWidth: readingColumnMaxWidth, alignment: .leading)
+                                    .padding(.leading, hasAnchorRail ? 44 : 24)
+                                    .padding(.trailing, 24)
+                                    .frame(maxWidth: .infinity)
+                            }
                             floatingComposer(taskId: taskId, status: status, hasAnchorRail: hasAnchorRail)
                         }
                         .animation(.easeOut(duration: 0.16), value: follow.following)
@@ -838,15 +850,6 @@ struct TaskStreamCenterView: View {
                 handleComposerDrop(providers: providers, taskId: taskId)
             }
             .frame(maxWidth: readingColumnMaxWidth)
-            .overlay(alignment: .topLeading) {
-                if suggestions.visible {
-                    ComposerSuggestionList(suggestions: suggestions)
-                        .frame(maxWidth: 360)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .shadow(color: .black.opacity(0.12), radius: 7, y: 2)
-                        .alignmentGuide(.top) { $0[.bottom] }
-                }
-            }
             .padding(.leading, hasAnchorRail ? 44 : 24)
             .padding(.trailing, 24)
             .padding(.top, 6)
