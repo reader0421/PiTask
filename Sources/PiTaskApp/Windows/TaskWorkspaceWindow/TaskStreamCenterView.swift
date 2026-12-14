@@ -604,15 +604,21 @@ struct TaskStreamCenterView: View {
 
         VStack(spacing: 0) {
             if compacting {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(L10n.t("正在压缩上下文…", "Compacting context…")).bold()
-                    Text(L10n.t("草稿已保留，请在压缩完成后发送。", "Draft retained. Send when compaction finishes."))
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(L10n.t("正在压缩上下文…", "Compacting context…"))
+                        .fontWeight(.medium)
+                        .foregroundStyle(.primary)
+                    Text(L10n.t("草稿已保留，压缩完成后可发送", "Draft retained until finished"))
+                        .foregroundStyle(.secondary)
                 }
-                .font(.callout).padding(10)
-                .frame(maxWidth: .infinity)
-                .background(PiTaskTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
-                .padding(.bottom, 6)
+                .font(.system(size: 11.5))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5.5)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(PiTaskTheme.accent.opacity(0.32), lineWidth: 1))
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                .padding(.bottom, 8)
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !attachedPaths.isEmpty {
