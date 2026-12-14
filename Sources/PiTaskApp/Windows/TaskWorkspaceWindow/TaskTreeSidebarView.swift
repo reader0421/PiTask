@@ -63,7 +63,7 @@ struct TaskTreeSidebarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Search + Display Mode Toggle + New Task (+ ⌘N)
+            // Search and task display mode
             HStack(spacing: 6) {
                 PiTaskSearchField(L10n.t("搜索 ID / 标题 / 检查点...", "Search ID / Title / Checkpoint..."), text: $searchText)
                 Button {
@@ -81,21 +81,33 @@ struct TaskTreeSidebarView: View {
                         ? L10n.t("当前：精简模式（点击切换为详细模式）", "Compact mode (click for Detailed)")
                         : L10n.t("当前：详细模式（点击切换为精简模式）", "Detailed mode (click for Compact)")
                 )
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+
+            HStack(spacing: 6) {
+                Button { appState.createTemporarySession() } label: {
+                    Label(L10n.catalog("New Temporary Session"), systemImage: "plus.bubble")
+                        .frame(maxWidth: .infinity, minHeight: 18)
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.catalog("New Temporary Session") + " (⇧⌘N)")
                 Button {
                     newTaskParentId = nil
                     showNewTaskSheet = true
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .semibold))
+                    Label(L10n.catalog("New Task"), systemImage: "plus")
+                        .frame(maxWidth: .infinity, minHeight: 18)
                 }
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
                 .keyboardShortcut("n", modifiers: .command)
                 .help(L10n.t("新建任务 (⌘N)", "New Task (⌘N)"))
             }
             .padding(.horizontal, 10)
-            .padding(.top, 10)
 
-            TemporarySessionSidebar(appState: appState)
+            if !appState.temporarySessions.isEmpty {
+                TemporarySessionSidebar(appState: appState)
+            }
             Divider()
 
             // Optional Project Filter

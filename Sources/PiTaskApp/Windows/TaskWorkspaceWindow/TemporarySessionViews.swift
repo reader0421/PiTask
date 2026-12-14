@@ -17,16 +17,16 @@ struct TemporarySessionSidebar: View {
         let rows = pinnedOnly ? sessions.filter(\.pinned) : showAll ? sessions : Array(sessions.prefix(5))
         VStack(spacing: 3) {
             HStack {
-                Button { appState.createTemporarySession() } label: {
-                    Label(L10n.catalog("Temporary Session"), systemImage: "plus.bubble")
-                }
-                .help(L10n.catalog("New Temporary Session") + " (⇧⌘N)")
+                Text(L10n.catalog("Temporary Session"))
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if !sessions.isEmpty {
+                if sessions.count > 5 || pinnedOnly {
                     Button(L10n.catalog(showAll || pinnedOnly ? "Recent" : "All")) {
                         showAll = !(showAll || pinnedOnly)
                         pinnedOnly = false
                     }
+                }
+                if pinnedOnly || sessions.contains(where: \.pinned) {
                     Button { pinnedOnly.toggle() } label: {
                         Image(systemName: pinnedOnly ? "pin.fill" : "pin")
                     }
@@ -38,15 +38,18 @@ struct TemporarySessionSidebar: View {
             .padding(.horizontal, 6)
             if pinnedOnly && rows.isEmpty {
                 Text(L10n.catalog("No pinned sessions")).foregroundStyle(.secondary).font(.caption)
-            } else if !rows.isEmpty {
+            } else if rows.count <= 5 {
+                VStack(spacing: 4) {
+                    ForEach(rows, id: \.id) { session in sessionRow(session) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
                 ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(rows, id: \.id) { session in
-                            sessionRow(session)
-                        }
+                    LazyVStack(spacing: 4) {
+                        ForEach(rows, id: \.id) { session in sessionRow(session) }
                     }
                 }
-                .frame(height: CGFloat(min(rows.count, 5)) * 28)
+                .frame(height: 186)
                 .id([showAll, pinnedOnly])
             }
         }
@@ -73,7 +76,7 @@ struct TemporarySessionSidebar: View {
                     StreamStatusDot(status: appState.streamStatusByTask[session.id] ?? .stopped)
                     Text(session.displayTitle).lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .help(session.displayTitle + "\n" + session.updatedAt)
@@ -90,8 +93,6 @@ struct TemporarySessionSidebar: View {
         }
         .buttonStyle(.plain)
         .font(.callout)
-        .padding(.horizontal, 6)
-        .frame(height: 27)
         .pitaskSidebarRow(isSelected: appState.selectedTaskId == session.id)
     }
 }
