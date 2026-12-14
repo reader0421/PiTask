@@ -765,6 +765,13 @@ struct TaskInspectorPaneView: View {
                     selectedURL: $selectedFileURL,
                     compact: false,
                     onCopyText: { appState.copyToClipboard($0) },
+                    onAppendToComposer: { node in
+                        appState.appendFileReferenceToComposer(
+                            taskId: brief.task.id,
+                            name: node.name,
+                            relativePath: node.relativePath
+                        )
+                    },
                     onRefresh: { rescanFileTree(taskDir: brief.taskDir) }
                 )
             } detail: {
@@ -810,7 +817,14 @@ struct TaskInspectorPaneView: View {
             nodes: fileTreeNodes,
             rootURL: rootURL,
             selectedURL: $selectedFileURL,
-            onCopyText: { appState.copyToClipboard($0) }
+            onCopyText: { appState.copyToClipboard($0) },
+            onAppendToComposer: { node in
+                appState.appendFileReferenceToComposer(
+                    taskId: brief.task.id,
+                    name: node.name,
+                    relativePath: node.relativePath
+                )
+            }
         )
     }
 

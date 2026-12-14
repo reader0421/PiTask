@@ -91,6 +91,7 @@ struct TaskFileTreeListView: View {
     @Binding var selectedURL: URL?
     let compact: Bool
     let onCopyText: (String) -> Void
+    var onAppendToComposer: ((TaskFileNode) -> Void)? = nil
     var onRefresh: (() -> Void)? = nil
 
     @State private var searchQuery = ""
@@ -239,6 +240,14 @@ struct TaskFileTreeListView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
+                    if !node.isDirectory, let onAppendToComposer {
+                        Button {
+                            onAppendToComposer(node)
+                        } label: {
+                            Label(L10n.t("追加到对话中", "Append to Conversation"), systemImage: "text.append")
+                        }
+                        Divider()
+                    }
                     Button(L10n.t("在访达中显示", "Reveal in Finder")) {
                         NSWorkspace.shared.activateFileViewerSelecting([node.url])
                     }
@@ -416,6 +425,7 @@ struct TaskFileExplorerView: View {
     let rootURL: URL
     @Binding var selectedURL: URL?
     let onCopyText: (String) -> Void
+    var onAppendToComposer: ((TaskFileNode) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -423,7 +433,8 @@ struct TaskFileExplorerView: View {
                 nodes: nodes,
                 selectedURL: $selectedURL,
                 compact: true,
-                onCopyText: onCopyText
+                onCopyText: onCopyText,
+                onAppendToComposer: onAppendToComposer
             )
 
             if selectedURL != nil {

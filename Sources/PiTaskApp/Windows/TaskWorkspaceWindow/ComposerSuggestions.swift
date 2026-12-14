@@ -48,11 +48,24 @@ final class ComposerSuggestions {
     }
 
     func choose(_ item: ComposerReference) {
-        guard let editor, !editor.hasMarkedText(), let (range, current) = ComposerReference.query(in: editor.string, selection: editor.selectedRange()),
-              current == query else { dismiss(); return }
+        guard let editor, !editor.hasMarkedText(),
+              let (range, current) = ComposerReference.query(in: editor.string, selection: editor.selectedRange()),
+              current == query else {
+            dismiss()
+            return
+        }
+        let expectedText = editor.string
+        let token = item.token
         dismiss()
-        editor.window?.makeFirstResponder(editor)
-        editor.insertText(item.token, replacementRange: range)
+        // Defer focus & text mutation to the next RunLoop tick so SwiftUI finishes
+        // dismissing the suggestion list before AppKit/IMK processes insertText.
+        DispatchQueue.main.async { [weak editor] in
+            guard let editor, !editor.hasMarkedText(), editor.string == expectedText else { return }
+            let length = (editor.string as NSString).length
+            guard range.location >= 0, NSMaxRange(range) <= length else { return }
+            editor.window?.makeFirstResponder(editor)
+            editor.insertText(token, replacementRange: range)
+        }
     }
 
     func handle(_ key: UInt16) -> Bool {

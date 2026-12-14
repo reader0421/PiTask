@@ -12,6 +12,19 @@ public struct ComposerReference: Identifiable, Sendable, Equatable {
         return "@\(kind.rawValue)[\(label)](\(value)) "
     }
 
+    public static func fileReference(name: String, relativePath: String) -> Self {
+        let normalized = relativePath.hasPrefix("./") ? relativePath : "./" + relativePath
+        return Self(kind: .file, title: name, value: normalized, detail: relativePath)
+    }
+
+    public static func appending(_ token: String, to draft: String) -> String {
+        guard !draft.isEmpty else { return token }
+        if let last = draft.last, !last.isWhitespace {
+            return draft + " " + token
+        }
+        return draft + token
+    }
+
     public static func query(in text: String, selection: NSRange) -> (NSRange, String)? {
         guard selection.length == 0, let cursor = Range(selection, in: text)?.lowerBound else { return nil }
         let tail = text[..<cursor].suffix(81)

@@ -68,6 +68,16 @@ struct TaskStreamCenterView: View {
                 draftAttachmentsByTask[removed] = nil
             }
         }
+        .onChange(of: appState.composerInsertRequest) { _, request in
+            guard let request else { return }
+            if request.taskId == appState.selectedTaskId {
+                composerText = ComposerReference.appending(request.token, to: composerText)
+            } else {
+                let existing = draftTextByTask[request.taskId] ?? ""
+                draftTextByTask[request.taskId] = ComposerReference.appending(request.token, to: existing)
+            }
+            appState.composerInsertRequest = nil
+        }
     }
 
     @ViewBuilder

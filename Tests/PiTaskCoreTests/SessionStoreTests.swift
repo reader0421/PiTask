@@ -178,6 +178,11 @@ struct SessionStoreTests {
             try #require(hits.map(\.kind) == [.project, .task, .file])
             #expect(hits[1].token.contains(task.id) && hits[2].token.contains("./报表.md"))
             #expect(ComposerReference.suggestions(query: "项目charts", projects: [project], recent: [], tasks: [task], files: files).count == 1)
+            let direct = ComposerReference.fileReference(name: "报表.md", relativePath: "artifacts/报表.md")
+            #expect(direct.token == "@file[报表.md](./artifacts/报表.md) ")
+            #expect(ComposerReference.appending(direct.token, to: "") == "@file[报表.md](./artifacts/报表.md) ")
+            #expect(ComposerReference.appending(direct.token, to: "请看") == "请看 @file[报表.md](./artifacts/报表.md) ")
+            #expect(ComposerReference.appending(direct.token, to: "请看\n") == "请看\n@file[报表.md](./artifacts/报表.md) ")
         }
     }
 

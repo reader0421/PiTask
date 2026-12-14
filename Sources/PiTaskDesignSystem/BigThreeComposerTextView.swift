@@ -122,8 +122,17 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView else { return }
-        if !textView.hasMarkedText(), textView.string != text {
+        // Guard against re-entrant SwiftUI updates fired from a nested RunLoop inside
+        // NSTextView.insertText / IMK activation while NSTextStorage is mid-edit.
+        guard !textView.isMutatingText,
+              !textView.hasMarkedText(),
+              textView.textStorage?.editedMask.isEmpty ?? true else {
+            return
+        }
+        if textView.string != text {
             textView.string = text
+            let end = (text as NSString).length
+            textView.setSelectedRange(NSRange(location: end, length: 0))
             context.coordinator.highlightReferences()
             context.coordinator.recalculateHeight()
         }
@@ -202,6 +211,7 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
 
         func recalculateHeight() {
             guard let tv = textView,
+                  tv.textStorage?.editedMask.isEmpty ?? true,
                   let layoutManager = tv.layoutManager,
                   let container = tv.textContainer
             else { return }
@@ -219,6 +229,13 @@ public struct BigThreeComposerTextView: NSViewRepresentable {
 
 final class ComposerNSTextView: NSTextView {
     var autofocus = false
+    var isMutatingText = false
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        isMutatingText = true
+        defer { isMutatingText = false }
+        super.insertText(string, replacementRange: replacementRange)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

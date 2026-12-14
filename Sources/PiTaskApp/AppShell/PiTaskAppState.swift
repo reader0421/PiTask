@@ -147,6 +147,17 @@ public final class PiTaskAppState {
         let stream: String?
     }
     var outputRequest: OutputRequest?
+    struct ComposerInsertRequest: Equatable {
+        let nonce = UUID()
+        let taskId: String
+        let token: String
+    }
+    var composerInsertRequest: ComposerInsertRequest?
+
+    func appendFileReferenceToComposer(taskId: String, name: String, relativePath: String) {
+        let ref = ComposerReference.fileReference(name: name, relativePath: relativePath)
+        composerInsertRequest = ComposerInsertRequest(taskId: taskId, token: ref.token)
+    }
 
     // Feedback
     public var errorBanner: String?
