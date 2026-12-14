@@ -764,7 +764,9 @@ struct PiTaskCLI {
                 level: level,
                 actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
             )
-            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "inbox_received", taskId: toTask)
+            _ = UnixSocketIPCClient.sendFrame(socketURL: env.paths.socketFile, frame: IPCNotificationFrame(
+                event: result.deduplicated ? "inbox_updated" : "inbox_received", taskId: toTask,
+                requestId: String(result.message.id)))
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(result)
             } else {

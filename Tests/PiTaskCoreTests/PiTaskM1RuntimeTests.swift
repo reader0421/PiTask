@@ -397,6 +397,7 @@ while True:
         let msg1 = try env.tasks.sendInbox(toTaskId: parent.id, fromTaskId: autoSub.task.id, kind: .milestone, summary: "Child done", ref: "c1")
         let scheduled1 = try await wake.handleInboxArrival(msg1)
         #expect(scheduled1 == true)
+        #expect(try await wake.handleInboxArrival(msg1) == false)
 
         // Deduplicated ref must NOT schedule wake
         let dup = try env.tasks.sendInbox(toTaskId: parent.id, fromTaskId: autoSub.task.id, kind: .milestone, summary: "Child done v2", ref: "c1")
@@ -413,6 +414,9 @@ while True:
         let parentSession = try await runtime.session(for: parent.id)
         try await waitUntil { await parentSession.status == .idle }
 
+        let replay = InboxWakeCoordinator(env: env, runtime: runtime)
+        #expect(try await replay.handleInboxArrival(msg1) == false)
+
         // 4. Busy parent -> Inbox Auto-Wake routes to `follow_up`
         _ = try await parentSession.prompt("STAY_BUSY")
         try await waitUntil { await parentSession.status == .running }
@@ -421,7 +425,7 @@ while True:
         _ = try await wake.handleInboxArrival(msg2)
         try await waitUntil {
             await recorder.contains {
-                if case .wakeDispatched(let tid, let mode, _) = $0 { return tid == parent.id && mode == "follow_up" }
+                if case .wakeDispatched(let tid, let mode, let count) = $0 { return tid == parent.id && mode == "follow_up" && count == 1 }
                 return false
             }
         }

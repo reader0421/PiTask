@@ -1250,7 +1250,9 @@ public final class PiTaskAppState {
                 }
                 if frame.event == "inbox_received", let tid = frame.taskId {
                     self.hooks.dispatch(event: "inbox.received", taskId: tid)
-                    if let latest = (try? self.env.tasks.listInbox(taskId: tid, state: .unread))?.first {
+                    if let latest = (try? self.env.tasks.listInbox(taskId: tid, state: .unread))?.first(where: {
+                        frame.requestId == nil || frame.requestId == String($0.id)
+                    }) {
                         let sendResult = InboxSendResult(message: latest, deduplicated: false)
                         Task {
                             _ = try? await self.wakeCoordinator.handleInboxArrival(sendResult)
