@@ -12,7 +12,7 @@ struct CodeOpenerSettingsSheet: View {
     @State private var idInput = ""
     @State private var nameInput = ""
     @State private var commandInput = "open"
-    @State private var argsInput = "-a \"Visual Studio Code\" {path}"
+    @State private var argsInput = "-a \"Visual Studio Code\" {{path}}"
     @State private var modeInput: OpenerMode = .gui
     @State private var showEditorForm = false
 
@@ -28,11 +28,17 @@ struct CodeOpenerSettingsSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Opener 设置")
                         .font(.headline)
-                    Text("管理代码库的打开方式与全局默认 Opener（支持 `{path}` 占位符，存储于 config.json）")
+                    Text("管理代码库的打开方式与全局默认 Opener（支持 `{{path}}` 占位符，存储于 pitask.json）")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    appState.redetectInstalledOpeners()
+                } label: {
+                    Label("重新探测本机", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
                 Button {
                     startNewForm()
                 } label: {
@@ -79,6 +85,9 @@ struct CodeOpenerSettingsSheet: View {
                         .font(.system(size: 13, weight: .semibold))
                     PiTaskStatusBadge(opener.id, tone: .neutral)
                     PiTaskStatusBadge(opener.mode == .gui ? "GUI" : "终端", tone: opener.mode == .gui ? .info : .neutral)
+                    if !opener.isAvailableOnCurrentMac() {
+                        PiTaskStatusBadge("未安装", tone: .warn)
+                    }
                     if isDefault {
                         PiTaskStatusBadge("全局默认", tone: .ok, showDot: true)
                     }

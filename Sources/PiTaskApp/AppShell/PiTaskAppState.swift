@@ -288,7 +288,18 @@ public final class PiTaskAppState {
 
     public func reloadAll() {
         do {
-            config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
+            var loadedConfig = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
+            let hasLegacyOrMissingBuiltIn = loadedConfig.openers.contains { item in
+                (item.id == "vscode" && item.command == "code")
+                    || (item.id == "cursor" && item.command == "cursor")
+                    || (item.id == "zed" && item.command == "zed")
+                    || !item.isAvailableOnCurrentMac()
+            }
+            if hasLegacyOrMissingBuiltIn {
+                loadedConfig.reconcileInstalledOpeners()
+                try? loadedConfig.save(to: env.paths)
+            }
+            config = loadedConfig
             projects = try env.projects.list(includeArchived: true)
             temporarySessions = try env.sessions.list()
             let projectIdFilter: String?
@@ -1090,11 +1101,18 @@ public final class PiTaskAppState {
             errorBanner = "未找到可用的外部编辑器 Opener"
             return
         }
+        guard opener.isAvailableOnCurrentMac() else {
+            errorBanner = "本机未安装「\(opener.name)」，请在 Opener 设置中重新探测或更换默认编辑器。"
+            return
+        }
         guard let bin = ShellEnvironmentResolver.shared.resolveExecutable(opener.command) else {
             errorBanner = "找不到外部命令：\(opener.command)"
             return
         }
-        let args = opener.args.map { $0.replacingOccurrences(of: "{{path}}", with: repo.path) }
+        let args = opener.args.map {
+            $0.replacingOccurrences(of: "{{path}}", with: repo.path)
+                .replacingOccurrences(of: "{path}", with: repo.path)
+        }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
         proc.arguments = args
@@ -1105,6 +1123,11 @@ public final class PiTaskAppState {
         } catch {
             errorBanner = error.localizedDescription
         }
+    }
+
+    public func redetectInstalledOpeners() {
+        config.reconcileInstalledOpeners()
+        try? config.save(to: env.paths)
     }
 
     public func setGlobalDefaultOpener(_ openerId: String) {

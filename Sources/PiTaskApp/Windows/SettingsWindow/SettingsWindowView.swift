@@ -454,9 +454,16 @@ struct SettingsWindowView: View {
         )
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 PiTaskSectionLabel(L10n.t("已配置工具 (\(appState.config.openers.count))", "Configured Openers (\(appState.config.openers.count))"))
                 Spacer()
+                Button {
+                    appState.redetectInstalledOpeners()
+                    flashFeedback(L10n.t("已重新探测本机已安装编辑器", "Detected installed editors"))
+                } label: {
+                    Label(L10n.t("重新探测", "Detect Installed"), systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
                 Button {
                     showOpenerSheet = true
                 } label: {
