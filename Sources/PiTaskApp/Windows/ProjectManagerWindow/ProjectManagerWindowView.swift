@@ -97,7 +97,13 @@ private struct ProjectDetailEditorView: View {
     @State private var name: String
     @State private var description: String
     @State private var aliases: String
-    @State private var references: String
+    private struct ToolLink: Identifiable {
+        let id = UUID()
+        var tool: String = ""
+        var projectID: String = ""
+    }
+    @State private var links: [ToolLink]
+    @State private var showLinks = false
     @State private var saveError: String?
     @State private var newActionName = ""
     @State private var newActionKind: ExternalActionDefinition.Kind = .url
@@ -109,8 +115,50 @@ private struct ProjectDetailEditorView: View {
         self._name = State(initialValue: project.name)
         self._description = State(initialValue: project.description)
         self._aliases = State(initialValue: (project.aliases ?? []).joined(separator: ", "))
-        let pairs = project.effectiveExternalRefs.map { "\($0.key)=\($0.value)" }.sorted()
-        self._references = State(initialValue: pairs.joined(separator: "\n"))
+        self._links = State(initialValue: (project.externalRefs ?? [:]).sorted { $0.key < $1.key }.map {
+            ToolLink(tool: $0.key, projectID: $0.value)
+        })
+    }
+
+    private var toolLinksSection: some View {
+        DisclosureGroup(isExpanded: $showLinks) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L10n.catalog("Only using local repositories? Skip this. If you use a deployment tool, its AI skill can use the project ID to find the right deployment history."))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L10n.catalog("This does not grant access. Never enter passwords or tokens."))
+                    .foregroundStyle(.secondary)
+                if !links.isEmpty {
+                    Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                        GridRow {
+                            Text(L10n.catalog("Tool name"))
+                            Text(L10n.catalog("Project ID in that tool"))
+                        }.foregroundStyle(.secondary)
+                        ForEach($links) { $link in
+                            GridRow {
+                                PiTaskTextField("deploy", text: $link.tool).frame(maxWidth: 150)
+                                PiTaskTextField("web-123", text: $link.projectID)
+                                Button { [id = link.id] in links.removeAll { $0.id == id } } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .help(L10n.catalog("Remove link"))
+                            }
+                        }
+                    }
+                }
+                Button { links.append(ToolLink()) } label: {
+                    Label(L10n.catalog("Add tool"), systemImage: "plus")
+                }.buttonStyle(PiTaskGhostButtonStyle())
+            }.padding(.top, 6)
+        } label: {
+            HStack {
+                Text(L10n.catalog("Link other tools (optional)"))
+                if !links.isEmpty {
+                    Text(links.map(\.tool).filter { !$0.isEmpty }.joined(separator: ", "))
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }.font(.callout)
     }
 
     var body: some View {
@@ -149,19 +197,24 @@ private struct ProjectDetailEditorView: View {
                     PiTaskFormField(L10n.t("项目别名（逗号分隔）", "Project aliases (comma-separated)")) {
                         PiTaskTextField(L10n.t("项目别名", "Project aliases"), text: $aliases)
                     }
-                    PiTaskFormField(L10n.t("外部项目引用（每行一个，仅填公开标识）", "External project references (one public ID per line)")) {
-                        PiTaskTextArea("provider=project-id", text: $references, minHeight: 56)
-                    }
+                    toolLinksSection
                     if let saveError { Text(saveError).foregroundStyle(PiTaskTheme.errorColor) }
                     HStack {
                         Spacer()
                         Button(L10n.t("保存", "Save")) {
                             do {
-                                let refs = try ProjectStore.parseExternalRefs(references.components(separatedBy: .newlines))
+                                let refs: [String: String]
+                                do {
+                                    refs = try ProjectStore.parseExternalRefs(links.map { "\($0.tool)=\($0.projectID)" })
+                                } catch {
+                                    showLinks = true
+                                    saveError = L10n.catalog("Enter a unique tool name and a project ID for each row, or remove unused rows. Use letters, digits, dots, hyphens or underscores.")
+                                    return
+                                }
                                 try appState.env.projects.update(
                                     project.slug, name: name, description: description,
                                     aliases: aliases.components(separatedBy: CharacterSet(charactersIn: ",，")),
-                                    externalRefs: refs == project.effectiveExternalRefs ? nil : refs
+                                    externalRefs: refs == (project.externalRefs ?? [:]) ? nil : refs
                                 )
                                 saveError = nil
                                 appState.reloadAll()

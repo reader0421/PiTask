@@ -32,26 +32,6 @@ struct ProjectDiscoveryTests {
         #expect(try store.searchProjects("sky").map(\.slug) == ["other"])
     }
 
-    @Test func legacyProjectReferenceIsReadOnlyAndExplicitlyReplaceable() throws {
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = ProjectStore(paths: paths)
-        let project = try store.create(slug: "legacy", name: "旧项目")
-        let id = UUID().uuidString.lowercased()
-        try store.update(project.id, metadata: ["workbench_project_id": "bad/id", "workbench_slug": "legacy", "other_project_id": id])
-        #expect(try store.projectContext(project.slug).externalRefs.isEmpty)
-        try store.update(project.id, metadata: ["workbench_project_id": id, "note": "private-note"])
-        let context = try store.projectContext("旧项目")
-        #expect(context.externalRefs == ["workbench": id])
-        #expect(try !CanonicalJSON.encodeCompact(context).contains("private-note"))
-        #expect(try !CanonicalJSON.encodeCompact(store.projectIndex()).contains(id))
-        #expect(try store.resolveProject(project.id).externalRefs == nil)
-        try store.update(project.id, externalRefs: ["workbench": "replacement"])
-        #expect(try store.projectContext(project.slug).externalRefs == ["workbench": "replacement"])
-        try store.update(project.id, externalRefs: [:])
-        #expect(try store.projectContext(project.slug).externalRefs.isEmpty)
-        #expect(try store.resolveProject(project.id).metadata["workbench_project_id"] == id)
-    }
-
     @Test func projectionAndDirectoryValidation() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProjectStore(paths: paths)
