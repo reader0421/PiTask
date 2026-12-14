@@ -163,13 +163,19 @@ test('task creation forwards explicit or inherited model without touching global
 });
 
 test('task lookup projects only identity; auto-wake cannot start a reply loop', async t => {
-  const { start, call, calls } = await harness(t, 'task-A', '');
+  const { start, call, calls, events } = await harness(t, 'task-A', '');
   const matches = await call('task_search', { query: 'review' });
   assert.match(JSON.stringify(matches), /task-B/);
   assert.doesNotMatch(JSON.stringify(matches), /private/);
   await start('[PiTask Inbox Auto-Wake] check');
   await call('inbox_send', { to_task_id: 'task-B', summary: 'ok', reply_to: 1, checkpoint_id: 2 });
   assert.deepEqual(calls.at(-1).slice(-6), ['--reply-to', '1', '--checkpoint', '2', '--no-wake', '--json']);
+  await start('normal run');
+  await call('inbox_send', { to_task_id: 'task-B', summary: 'manual' });
+  assert(!calls.at(-1).includes('--no-wake'));
+  events.message_start({ message: { role: 'user', content: [{ type: 'text', text: '[PiTask Inbox Auto-Wake] queued' }] } });
+  await call('inbox_send', { to_task_id: 'task-B', summary: 'queued' });
+  assert(calls.at(-1).includes('--no-wake'));
 });
 
 test('no valid identity leaves Pi untouched', async t => {

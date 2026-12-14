@@ -579,10 +579,19 @@ export default function piTaskBridge(pi: any) {
     if (changed) return { messages };
   });
 
+  const wakePrompt = (text: unknown) => typeof text === "string" &&
+    (text.startsWith("[PiTask Inbox Auto-Wake]") || text.startsWith("[PiTask Auto-Wake]"));
+  // A queued follow-up may join an existing run without before_agent_start.
+  if (!temporary) pi.on("message_start", (event: any) => {
+    if (event?.message?.role !== "user") return;
+    const content = event.message.content;
+    if (wakePrompt(content) || (Array.isArray(content) && content.some(block => wakePrompt(block?.text)))) {
+      autoWakeRun = true;
+    }
+  });
+
   pi.on("before_agent_start", async (event: any) => {
-    const promptText = typeof event?.prompt === "string" ? event.prompt : "";
-    autoWakeRun = !temporary &&
-      (promptText.startsWith("[PiTask Inbox Auto-Wake]") || promptText.startsWith("[PiTask Auto-Wake]"));
+    autoWakeRun = !temporary && wakePrompt(event?.prompt);
     autoWakeTurnCount = 0;
     autoWakeLimitNotified = false;
 

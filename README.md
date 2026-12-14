@@ -115,6 +115,12 @@ open ~/Applications/PiTask.app
 
 其他工具也可直接使用 `pitask project index --json`、`pitask project search <query> --json`、`pitask project context <ref> --json` 和 `pitask project path <project>/<repo> --json`，或通过 `pitask mcp` 使用对应的 `pitask_project_list/search/context/path` 工具。详见 [M5 接入说明](docs/05-分阶段实施路线与开发指南.md)。
 
+## Conversation & Collaboration（会话与协作）
+
+- 在输入框键入 `@` 搜索项目、任务和当前工作目录文件。`@项目`、`@任务`、`@文件` 可限定类型，英文使用 `@project:`、`@task:`、`@file:`。用 ↑↓ 选择，Tab 或回车插入，Esc 关闭。引用只插入标题和 ID 或相对路径，不会自动发送跨任务消息或上传文件内容。
+- 新建任务可选执行模型和推理等级，子任务可继承父任务当前模型。留空使用 Pi 默认值；已保存的会话继续使用自己的模型。压缩时可编辑草稿，完成后再发送。点击实时输出卡片打开右侧「输出」。
+- 在任务详情 → 收件箱 → **发给其他任务**，按标题或 ID 搜索，可附带本任务检查点摘要。接收任务的策略决定是否自动唤醒。使用「回复」只投递，不触发回唤。
+
 ## Requirements & License
 
 - **OS**: macOS 15.0+ (Sequoia)

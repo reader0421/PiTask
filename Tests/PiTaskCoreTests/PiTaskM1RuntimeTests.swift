@@ -69,6 +69,10 @@ while True:
             }
         })
 
+    elif ctype == "compact":
+        emit({"type": "compaction_start", "reason": "manual"})
+        emit({"type": "compaction_end", "reason": "manual", "aborted": False})
+        emit({"id": cid, "type": "response", "command": ctype, "success": True})
     elif ctype == "set_model":
         model = {"provider": cmd["provider"], "id": cmd["modelId"]}
         emit({"id": cid, "type": "response", "command": ctype, "success": True, "data": model})
@@ -272,6 +276,16 @@ while True:
             #expect(URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path == URL(fileURLWithPath: expectedDir).resolvingSymlinksInPath().path)
         } else {
             Issue.record("Missing cwd in mock get_state response")
+        }
+
+        _ = try await session.compact()
+        for expected in [true, false] {
+            try await waitUntil {
+                await recorder.contains { event in
+                    if case let .compactionChanged(id, active) = event { return id == task.id && active == expected }
+                    return false
+                }
+            }
         }
 
         // 2. Prompt with U+2028/U+2029 response
