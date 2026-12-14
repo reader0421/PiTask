@@ -72,7 +72,7 @@ final class ComposerSuggestions {
 struct ComposerSuggestionList: View {
     let suggestions: ComposerSuggestions
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(L10n.t("@项目　@任务　@文件", "@project:   @task:   @file:"))
                 Spacer()
@@ -89,19 +89,19 @@ struct ComposerSuggestionList: View {
                                 Button { suggestions.choose(item) } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: item.kind == .task ? "checklist" : item.kind == .file ? "doc" : "folder").frame(width: 18)
-                                        Text(item.title).lineLimit(1)
+                                        Text(item.title).font(.callout).lineLimit(1).layoutPriority(1)
                                         Spacer(minLength: 4)
-                                        Text(item.detail).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                                    }.padding(.horizontal, 8).frame(height: 29).contentShape(Rectangle())
+                                        Text(item.detail).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).frame(maxWidth: 112, alignment: .trailing)
+                                    }.padding(.horizontal, 6).frame(height: 25).contentShape(Rectangle())
                                     .background(i == suggestions.index ? PiTaskTheme.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
                                 }.buttonStyle(.plain).id(i)
                             }
                         }
-                    }.frame(height: CGFloat(min(6, suggestions.results.count)) * 30)
+                    }.frame(height: CGFloat(min(4, suggestions.results.count)) * 26)
                     .onChange(of: suggestions.index) { _, i in proxy.scrollTo(i) }
                     .onChange(of: suggestions.results.first?.id) { _, _ in proxy.scrollTo(suggestions.index) }
                 }
             }
-        }.pitaskCard(padding: 10).padding(.bottom, 6)
+        }.pitaskCard(padding: 6).padding(.bottom, 5)
     }
 }

@@ -539,7 +539,6 @@ struct TaskStreamCenterView: View {
         let isEmpty = compacting || (composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachedPaths.isEmpty)
 
         VStack(spacing: 0) {
-            if suggestions.visible { ComposerSuggestionList(suggestions: suggestions) }
             if compacting {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -839,6 +838,15 @@ struct TaskStreamCenterView: View {
                 handleComposerDrop(providers: providers, taskId: taskId)
             }
             .frame(maxWidth: readingColumnMaxWidth)
+            .overlay(alignment: .topLeading) {
+                if suggestions.visible {
+                    ComposerSuggestionList(suggestions: suggestions)
+                        .frame(maxWidth: 360)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .shadow(color: .black.opacity(0.12), radius: 7, y: 2)
+                        .alignmentGuide(.top) { $0[.bottom] }
+                }
+            }
             .padding(.leading, hasAnchorRail ? 44 : 24)
             .padding(.trailing, 24)
             .padding(.top, 6)
