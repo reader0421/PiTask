@@ -380,6 +380,7 @@ public enum PiRuntimeEvent: Sendable, Equatable {
     case toolCompleted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool, isError: Bool, resultText: String, images: [PiImageContent])
     case turnEnded(taskId: String, projectId: String)
     case agentEnded(taskId: String, projectId: String, finalText: String, failure: String?)
+    case compactionChanged(taskId: String, active: Bool)
     case retrying(taskId: String, attempt: Int, maximum: Int)
     case uiRequest(taskId: String, request: ExtensionUIRequest)
     case uiRequestResolved(taskId: String, requestId: String)

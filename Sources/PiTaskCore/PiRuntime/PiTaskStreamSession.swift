@@ -724,6 +724,9 @@ public actor PiTaskStreamSession {
             // Pi may still retry or continue queued work. Never notify from a low-level run.
             await coalescer?.flushNow()
 
+        case "compaction_start", "auto_compaction_start", "compaction_end", "auto_compaction_end":
+            await eventHandler(.compactionChanged(taskId: taskId, active: eventType.hasSuffix("_start")))
+
         case "auto_retry_start":
             if case let .number(attempt) = obj["attempt"], case let .number(maximum) = obj["maxAttempts"] {
                 await eventHandler(.retrying(taskId: taskId, attempt: Int(attempt), maximum: Int(maximum)))

@@ -530,9 +530,21 @@ struct TaskStreamCenterView: View {
 
     @ViewBuilder
     private func floatingComposer(taskId: String, status: TaskStreamStatus, hasAnchorRail: Bool) -> some View {
-        let isEmpty = composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachedPaths.isEmpty
+        let compacting = appState.isCompactingByTask[taskId] == true
+        let isEmpty = compacting || (composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachedPaths.isEmpty)
 
         VStack(spacing: 0) {
+            if compacting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L10n.t("正在压缩上下文…", "Compacting context…")).bold()
+                    Text(L10n.t("草稿已保留，请在压缩完成后发送。", "Draft retained. Send when compaction finishes."))
+                }
+                .font(.callout).padding(10)
+                .frame(maxWidth: .infinity)
+                .background(PiTaskTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                .padding(.bottom, 6)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 if !attachedPaths.isEmpty {
                     ComposerAttachmentStrip(
@@ -931,7 +943,7 @@ struct TaskStreamCenterView: View {
     }
 
     private func submitComposer(taskId: String, status: TaskStreamStatus) {
-        guard status != .relaying else { return }
+        guard status != .relaying, appState.isCompactingByTask[taskId] != true else { return }
         let composed = buildComposedMessage()
         guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
         clearComposer()

@@ -1285,6 +1285,9 @@ public final class PiTaskAppState {
                 streamingThinkingByTask[taskId, default: ""] += batch.thinkingDelta
             }
 
+        case let .compactionChanged(taskId, active):
+            isCompactingByTask[taskId] = active
+
         case let .retrying(taskId, attempt, maximum):
             retryProgressByTask[taskId] = "\(attempt)/\(maximum)"
 
@@ -1430,6 +1433,7 @@ public final class PiTaskAppState {
             wakeCostBaselineByTask[taskId] = currentCost
 
         case let .processExited(taskId, exitCode):
+            isCompactingByTask[taskId] = false
             timelineByTask.clearEchoes(taskId)
             retryProgressByTask[taskId] = nil
             handleProcessExit(taskId: taskId, exitCode: exitCode)
