@@ -1069,14 +1069,8 @@ struct TaskInspectorPaneView: View {
             }
         }()
 
-        Button { inboxDraft = InboxDraft(sender: brief.task) } label: {
-            Label(L10n.t("发给其他任务", "Message another task"), systemImage: "square.and.pencil")
-                .frame(maxWidth: .infinity)
-        }.buttonStyle(PiTaskGhostButtonStyle())
-
         HStack(spacing: 10) {
             PiTaskSectionLabel(L10n.t("自动唤醒策略", "Auto-Wake Policy"))
-            Spacer(minLength: 8)
             PiTaskSegmentedBar(
                 selection: Binding(
                     get: { brief.task.wakePolicy },
@@ -1090,16 +1084,19 @@ struct TaskInspectorPaneView: View {
                 compact: true
             )
         }
-        .frame(maxWidth: .infinity)
-        .pitaskCard(padding: 10)
+        .pitaskCard(padding: 8)
 
-        if !brief.unreadInbox.isEmpty {
-            HStack(spacing: 8) {
+        HStack(spacing: 8) {
+            Button { inboxDraft = InboxDraft(sender: brief.task) } label: {
+                Label(L10n.t("发给其他任务", "Message another task"), systemImage: "square.and.pencil")
+            }
+            .buttonStyle(PiTaskGhostButtonStyle())
+
+            if !brief.unreadInbox.isEmpty {
                 Button {
                     appState.feedUnreadInboxToStream(taskId: brief.task.id)
                 } label: {
                     Label(L10n.t("喂入对话流 (\(brief.unreadInbox.count))", "Feed to Stream (\(brief.unreadInbox.count))"), systemImage: "paperplane")
-                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
 
