@@ -376,7 +376,8 @@ public final class PiTaskAppState {
         parentId: String? = nil,
         projectId: String = "",
         status: TaskStatus = .active,
-        goal: String = ""
+        goal: String = "",
+        launch: TaskLaunchOptions = .init()
     ) -> String? {
         do {
             let projSlug = projectId.isEmpty ? nil : (try? env.projects.find(projectId))?.slug
@@ -386,7 +387,7 @@ public final class PiTaskAppState {
                 projectId: projectId,
                 projectSlug: projSlug,
                 status: status,
-                goal: goal
+                goal: goal, launch: launch
             )
             reloadAll()
             selectedTaskId = task.id

@@ -5,6 +5,7 @@ import Foundation
 public struct TaskSnapshotItem: Codable, Sendable, Equatable {
     public var id: String
     public var parentId: String?
+    public var launch: TaskLaunchOptions?
     public var sourceSessionId: String?
     public var projectIds: [String]?
     public var projectId: String
@@ -20,6 +21,7 @@ public struct TaskSnapshotItem: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id
         case parentId = "parent_id"
+        case launch
         case sourceSessionId = "source_session_id"
         case projectIds = "project_ids"
         case projectId = "project_id"
@@ -322,6 +324,7 @@ public final class SnapshotManager: Sendable {
             TaskSnapshotItem(
                 id: try row.string("id"),
                 parentId: try row.optionalString("parent_id"),
+                launch: try TaskLaunchOptions.decode(row),
                 sourceSessionId: try row.optionalString("source_session_id"),
                 projectIds: try row.string("project_ids_json") == "[]" ? nil : SessionStore.references(row),
                 projectId: try row.string("project_id"),
@@ -558,13 +561,16 @@ public final class SnapshotManager: Sendable {
             try db.execute("DELETE FROM checkpoints;")
             try db.execute("DELETE FROM milestone_deps;")
             try db.execute("DELETE FROM milestones;")
+            // ON DELETE RESTRICT is immediate even for a whole-table delete.
+            // Unlink the old tree inside the same rollback-safe rebuild transaction.
+            try db.execute("UPDATE tasks SET parent_id = NULL WHERE parent_id IS NOT NULL;")
             try db.execute("DELETE FROM tasks;")
 
             for t in orderedTasks {
                 try db.execute(
                     """
-                    INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, source_session_id, project_ids_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, source_session_id, project_ids_json, launch_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     bindings: [
                         .text(t.id),
@@ -580,6 +586,7 @@ public final class SnapshotManager: Sendable {
                         .text(t.updatedAt),
                         t.sourceSessionId.map { .text($0) } ?? .null,
                         .text(try CanonicalJSON.encodeCompact(t.projectIds ?? [])),
+                        try t.launch?.encoded() ?? .null,
                     ]
                 )
             }

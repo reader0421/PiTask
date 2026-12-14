@@ -10,6 +10,7 @@ public enum TaskStatus: String, Codable, Sendable, CaseIterable {
 }
 
 public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
+    public var launch: TaskLaunchOptions? = nil
     public var id: String
     public var parentId: String?
     public var projectId: String
@@ -28,6 +29,7 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         case projectId = "project_id"
         case title
         case status
+        case launch
         case wakePolicy = "wake_policy"
         case path
         case archiveNote = "archive_note"

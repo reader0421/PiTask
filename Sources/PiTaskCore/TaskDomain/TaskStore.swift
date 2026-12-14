@@ -207,12 +207,13 @@ public final class TaskStore: Sendable {
         status: TaskStatus = .active,
         wakePolicy: WakePolicy? = nil,
         goal: String = "",
+        launch: TaskLaunchOptions = .init(),
         sortOrder: Int = 0,
         now: Date = Date()
     ) throws -> TaskRecord {
         let task = try db.inTransaction {
             try insertTask(id: customId, title: title, parentId: parentId, projectId: projectId,
-                           status: status, wakePolicy: wakePolicy, sortOrder: sortOrder, now: now)
+                           status: status, wakePolicy: wakePolicy, launch: launch, sortOrder: sortOrder, now: now)
         }
         try TaskScaffolder.scaffoldDirectory(paths: paths, relativePath: task.path, taskId: task.id,
                                              title: task.title, goal: goal, projectSlug: projectSlug)
@@ -223,7 +224,7 @@ public final class TaskStore: Sendable {
     /// Caller owns the transaction, directory creation and post-commit snapshot.
     func insertTask(id customId: String? = nil, title: String, parentId: String? = nil,
                     projectId: String, status: TaskStatus = .active, wakePolicy: WakePolicy? = nil,
-                    sortOrder: Int = 0, now: Date = Date()) throws -> TaskRecord {
+                    launch: TaskLaunchOptions = .init(), sortOrder: Int = 0, now: Date = Date()) throws -> TaskRecord {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
             throw PiTaskError.invalidInput("Task title cannot be empty.")
@@ -252,8 +253,8 @@ public final class TaskStore: Sendable {
 
         try db.execute(
             """
-            INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?);
+            INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, launch_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?);
             """,
             bindings: [
                 .text(taskId),
@@ -266,6 +267,7 @@ public final class TaskStore: Sendable {
                 .integer(Int64(sortOrder)),
                 .text(nowStr),
                 .text(nowStr),
+                try launch.encoded(),
             ]
         )
         return try requireTask(taskId)
@@ -916,6 +918,7 @@ public final class TaskStore: Sendable {
 
     private func decodeTask(_ row: SQLiteRow) throws -> TaskRecord {
         TaskRecord(
+            launch: try TaskLaunchOptions.decode(row),
             id: try row.string("id"),
             parentId: try row.optionalString("parent_id"),
             projectId: try row.string("project_id"),

@@ -412,7 +412,8 @@ struct PiTaskCLI {
                 projectSlug: resolvedProjectSlug,
                 status: status,
                 wakePolicy: wakePolicy,
-                goal: parsed.option("goal") ?? ""
+                goal: parsed.option("goal") ?? "",
+                launch: TaskLaunchOptions(provider: parsed.option("provider"), model: parsed.option("model"), thinking: parsed.option("thinking"))
             )
             UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
             if parsed.jsonOutput {
@@ -1179,7 +1180,7 @@ struct PiTaskCLI {
               pitask task tree [--project <slug>] [--json]
               pitask task show <task-id> [--json]
               pitask task brief <task-id> [--json]
-              pitask task create <title> [--project <slug>] [--parent <task-id>] [--status active|todo] [--goal "..."] [--json]
+              pitask task create <title> [--project <slug>] [--parent <task-id>] [--status active|todo] [--goal "..."] [--provider <provider> --model <id>] [--thinking off|minimal|low|medium|high|xhigh] [--json]
               pitask task update <task-id> [--title "..."] [--status active|todo|done|archived] [--project <slug>] [--json]
               pitask task archive <task-id> [--json]
             """)

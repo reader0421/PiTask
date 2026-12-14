@@ -158,6 +158,28 @@ struct SessionStoreTests {
         }
     }
 
+    @Test func legacyV5AndInitialModelSurviveRestore() throws {
+        try workspace { env, _ in
+            let original = try env.tasks.createTask(title: "old")
+            try env.db.execute("ALTER TABLE tasks DROP COLUMN launch_json;")
+            try env.db.execute("PRAGMA user_version = 5;")
+            try PiTaskSchema.initialize(env.db)
+            try PiTaskSchema.initialize(env.db)
+            #expect(try env.db.userVersion() == 6)
+            #expect(try env.tasks.requireTask(original.id).launch == nil)
+            let options = TaskLaunchOptions(provider: "example", model: "test/model", thinking: "high")
+            let sub = try env.tasks.createTask(title: "new", parentId: original.id, launch: options)
+            #expect(throws: PiTaskError.self) { try env.tasks.createTask(title: "bad", launch: .init(model: "partial")) }
+            _ = try env.snapshots.rebuild(into: env.db)
+            #expect(try env.tasks.requireTask(sub.id).launch == options)
+            let store = StreamSegmentStore(db: env.db, paths: env.paths)
+            let segment = try store.ensureActiveSegment(taskId: sub.id)
+            #expect(try store.startupArguments(for: segment) == ["--provider", "example", "--model", "test/model", "--thinking", "high"])
+            try Data("{}\n".utf8).write(to: store.absoluteURL(for: segment))
+            #expect(try store.startupArguments(for: segment).isEmpty)
+        }
+    }
+
     @Test func legacyV4KeepsTaskStreams() throws {
         try workspace { env, _ in
             let legacy = try env.tasks.createTask(id: "S-existing", title: "existing")

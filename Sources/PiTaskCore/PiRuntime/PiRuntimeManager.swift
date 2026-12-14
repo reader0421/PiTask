@@ -7,6 +7,7 @@ public struct SubtaskSpawnRequest: Sendable, Equatable {
     public var milestones: [String]
     public var autoStart: Bool
     public var initialPrompt: String
+    public var launch: TaskLaunchOptions
 
     public init(
         parentTaskId: String,
@@ -14,7 +15,8 @@ public struct SubtaskSpawnRequest: Sendable, Equatable {
         goal: String = "",
         milestones: [String] = [],
         autoStart: Bool = true,
-        initialPrompt: String = ""
+        initialPrompt: String = "",
+        launch: TaskLaunchOptions = .init()
     ) {
         self.parentTaskId = parentTaskId
         self.title = title
@@ -22,6 +24,7 @@ public struct SubtaskSpawnRequest: Sendable, Equatable {
         self.milestones = milestones
         self.autoStart = autoStart
         self.initialPrompt = initialPrompt
+        self.launch = launch
     }
 }
 
@@ -241,7 +244,7 @@ public actor PiRuntimeManager {
             projectId: parent.projectId,
             projectSlug: projectSlug,
             status: shouldStart ? .active : .todo,
-            goal: request.goal
+            goal: request.goal, launch: request.launch
         )
 
         for msTitle in request.milestones where !msTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

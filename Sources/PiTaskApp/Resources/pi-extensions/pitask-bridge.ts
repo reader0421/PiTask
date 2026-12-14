@@ -892,6 +892,30 @@ export default function piTaskBridge(pi: any) {
     },
   });
 
+  const launchFields = {
+    provider: { type: "string", description: "Exact provider, required with model" },
+    model: { type: "string", description: "Exact model ID, not a display name" },
+    thinking_level: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh"] },
+  };
+  function launchArgs(params: any, parent?: any): string[] {
+    if (params.inherit_model && (params.provider || params.model)) throw new Error("Choose inheritance or an explicit model, not both");
+    const provider = params.inherit_model ? parent?.provider : params.provider;
+    const model = params.inherit_model ? parent?.id : params.model;
+    if ((params.inherit_model || provider || model) && (!provider || !model)) throw new Error("Both provider and model are required");
+    return [...(provider ? ["--provider", provider, "--model", model] : []), ...(params.thinking_level ? ["--thinking", params.thinking_level] : [])];
+  }
+  pi.registerTool({
+    name: "pitask_task_create", label: "PiTask Create Task",
+    description: "Create an independent todo only when explicitly requested. Does not start execution.",
+    parameters: { type: "object", properties: { title: { type: "string" }, project: { type: "string" }, goal: { type: "string" }, ...launchFields }, required: ["title"] },
+    async execute(_id: string, params: any) {
+      const args = ["task", "create", params.title, "--status", "todo", ...launchArgs(params)];
+      if (params.project) args.push("--project", params.project);
+      if (params.goal) args.push("--goal", params.goal);
+      return textResult(await runPiTask(args));
+    },
+  });
+
   pi.registerTool({
     name: "pitask_subtask_spawn",
     label: "PiTask Subtask Spawn",
@@ -902,20 +926,23 @@ export default function piTaskBridge(pi: any) {
         title: { type: "string" },
         goal: { type: "string" },
         milestones: { type: "array", items: { type: "string" } },
+        ...launchFields,
+        inherit_model: { type: "boolean", description: "Use the parent's live model instead of Pi default" },
         auto_start: { type: "boolean" },
         prompt: { type: "string" },
       },
       required: ["title"],
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      const launch = launchArgs(params, ctx?.model);
       let shouldStart = Boolean(params.auto_start);
       if (shouldStart && ctx?.ui?.confirm) {
         shouldStart = await ctx.ui.confirm(
-          `Start Subtask: ${params.title}`,
+          `Start Subtask: ${params.title} (${launch.join(" ") || "Pi default"})`,
           params.goal || params.prompt || "Allow PiTask to start this subtask in the background?"
         );
       }
-      const args = ["task", "create", params.title, "--parent", PITASK_TASK_ID, "--status", shouldStart ? "active" : "todo"];
+      const args = ["task", "create", params.title, "--parent", PITASK_TASK_ID, "--status", shouldStart ? "active" : "todo", ...launch];
       if (params.goal) args.push("--goal", params.goal);
       const task = await runPiTask(args);
       for (const m of params.milestones || []) {

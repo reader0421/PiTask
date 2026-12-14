@@ -139,12 +139,7 @@ public actor PiTaskStreamSession {
                 throw PiTaskError.notFound("Could not locate `\(piBinary)` executable in login shell PATH.")
             }
             var piArgs = ["--mode", "rpc", "--session", sessionFileURL.path]
-            // Before Pi persists the first turn of a relayed segment, only the
-            // segment record knows the inherited model. Never override later switches.
-            if segment.segmentIndex > 1, !segment.provider.isEmpty, !segment.modelId.isEmpty,
-               !FileManager.default.fileExists(atPath: sessionFileURL.path) || (try? sessionFileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 0 {
-                piArgs += ["--provider", segment.provider, "--model", segment.modelId]
-            }
+            piArgs += try segmentStore.startupArguments(for: segment)
             if let bridgeExtensionPath, FileManager.default.fileExists(atPath: bridgeExtensionPath) {
                 piArgs.append(contentsOf: ["-e", bridgeExtensionPath])
             }

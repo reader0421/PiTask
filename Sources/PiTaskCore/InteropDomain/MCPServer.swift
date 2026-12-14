@@ -126,7 +126,8 @@ public final class MCPServer: Sendable {
                 let parentId = stringArg(args, "parent_id")
                 let projectId = stringArg(args, "project_id") ?? ""
                 let goal = stringArg(args, "goal") ?? ""
-                let task = try env.tasks.createTask(title: title, parentId: parentId, projectId: projectId, goal: goal)
+                let task = try env.tasks.createTask(title: title, parentId: parentId, projectId: projectId, goal: goal,
+                    launch: .init(provider: stringArg(args, "provider"), model: stringArg(args, "model"), thinking: stringArg(args, "thinking_level")))
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
                 jsonText = try CanonicalJSON.encodeCompact(task)
 
@@ -251,7 +252,7 @@ public final class MCPServer: Sendable {
         toolSpec(name: "pitask_get_project", description: "Get project details by slug or ID.", required: ["project"], properties: ["project": "string"]),
         toolSpec(name: "pitask_task_tree", description: "Return hierarchical task tree.", properties: ["project_id": "string", "include_archived": "boolean"]),
         toolSpec(name: "pitask_task_brief", description: "Build deterministic TaskBrief for a task.", required: ["task_id"], properties: ["task_id": "string"]),
-        toolSpec(name: "pitask_create_task", description: "Create a root task or subtask.", required: ["title"], properties: ["title": "string", "parent_id": "string", "project_id": "string", "goal": "string"]),
+        toolSpec(name: "pitask_create_task", description: "Create a root task or subtask.", required: ["title"], properties: ["title": "string", "parent_id": "string", "project_id": "string", "goal": "string", "provider": "string", "model": "string", "thinking_level": "string"]),
         toolSpec(name: "pitask_update_milestone", description: "Update milestone title, status, or note.", required: ["task_id", "milestone_id"], properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string"]),
         toolSpec(name: "pitask_add_checkpoint", description: "Add a progress checkpoint to a task.", required: ["task_id", "summary"], properties: ["task_id": "string", "summary": "string", "level": "string", "pct": "number"]),
         toolSpec(name: "pitask_send_inbox", description: "Send an inbox message to a task (supports ref deduplication).", required: ["to_task_id", "summary"], properties: ["to_task_id": "string", "from_task_id": "string", "kind": "string", "level": "string", "summary": "string", "ref": "string"]),

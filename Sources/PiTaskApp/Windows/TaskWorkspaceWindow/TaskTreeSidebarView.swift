@@ -773,6 +773,66 @@ private struct CreateTaskSheetView: View {
     @State private var parentId = ""
     @State private var selectedProjectId = ""
     @State private var status: TaskStatus = .active
+    @State private var modelChoice = ""
+    @State private var provider = ""
+    @State private var model = ""
+    @State private var thinking = ""
+    @State private var parentModel: PiSessionStateSnapshot?
+    @State private var parentError: String?
+
+    private var launch: TaskLaunchOptions {
+        let level = thinking.isEmpty ? nil : thinking
+        if modelChoice.isEmpty { return .init(thinking: level) }
+        if modelChoice == "inherit" {
+            return .init(provider: parentModel?.provider ?? "", model: parentModel?.modelId ?? "", thinking: level)
+        }
+        if modelChoice == "custom" { return .init(provider: provider, model: model, thinking: level) }
+        let selected = appState.availableModels.first { $0.id == modelChoice }
+        return .init(provider: selected?.provider ?? "", model: selected?.modelId ?? "", thinking: level)
+    }
+
+    private var modelControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Picker(L10n.t("执行模型", "Model"), selection: $modelChoice) {
+                    Text(L10n.t("全局默认", "Pi default")).tag("")
+                    if !parentId.isEmpty { Text(L10n.t("继承父任务模型", "Use parent model")).tag("inherit") }
+                    ForEach(appState.availableModels) { item in Text(item.id).tag(item.id) }
+                    Text(L10n.t("手动指定…", "Enter manually…")).tag("custom")
+                }
+                Picker(L10n.t("推理等级", "Thinking"), selection: $thinking) {
+                    Text(L10n.t("默认", "Default")).tag("")
+                    ForEach(ThinkingLevel.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                }.frame(width: 150)
+            }
+            if modelChoice == "custom" {
+                HStack {
+                    PiTaskTextField("Provider", text: $provider)
+                    PiTaskTextField("Model ID", text: $model)
+                }
+            } else if modelChoice == "inherit" {
+                if let parentError { Text(parentError).foregroundStyle(.red) }
+                else if let parentModel { Text(parentModel.provider + "/" + parentModel.modelId).font(.caption) }
+                else { ProgressView().controlSize(.small) }
+            }
+        }
+        .onChange(of: parentId) { _, _ in
+            parentModel = nil
+            if parentId.isEmpty && modelChoice == "inherit" { modelChoice = "" }
+        }
+        .task(id: modelChoice == "inherit" ? parentId : "") {
+            parentModel = nil
+            parentError = nil
+            guard modelChoice == "inherit", !parentId.isEmpty else { return }
+            do {
+                let session = try await appState.runtime.session(for: parentId)
+                let snapshot = try await session.getStateSnapshot()
+                guard !Task.isCancelled else { return }
+                guard !snapshot.provider.isEmpty && !snapshot.modelId.isEmpty else { throw PiTaskError.notReady("Parent model unavailable") }
+                parentModel = snapshot
+            } catch { if !Task.isCancelled { parentError = error.localizedDescription } }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -833,6 +893,8 @@ private struct CreateTaskSheetView: View {
                 )
             }
 
+            modelControls
+
             PiTaskFormField(L10n.t("任务目标（写入任务 README.md，可选）", "Goal (written to Task README.md)")) {
                 TextEditor(text: $goal)
                     .font(.system(size: 12.5))
@@ -856,7 +918,7 @@ private struct CreateTaskSheetView: View {
                         parentId: parentId.isEmpty ? nil : parentId,
                         projectId: selectedProjectId,
                         status: status,
-                        goal: goal
+                        goal: goal, launch: launch
                     ) {
                         onCreated?(createdId, status)
                         isPresented = false
@@ -865,7 +927,7 @@ private struct CreateTaskSheetView: View {
                     Label(L10n.t("创建任务", "Create Task"), systemImage: "plus")
                 }
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (try? launch.arguments()) == nil)
                 .keyboardShortcut(.defaultAction)
             }
         }

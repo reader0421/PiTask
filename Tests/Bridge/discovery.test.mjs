@@ -23,6 +23,7 @@ async function harness(t, task = '', session = 'S-101') {
     const ok = data => ({ stdout: JSON.stringify({ ok: true, data }) });
     switch (command) {
       case 'session show': return ok({ id: session, title: 'Quick', project_ids: state.refs });
+      case 'task create': return ok({ id: 'new' });
       case 'task brief': return ok({ task: { id: task, title: 'Formal' }, project: first, task_dir: '/task' });
       case 'session references': return ok(state.refs);
       case 'project index': return ok(state.index);
@@ -148,6 +149,15 @@ test('later formal auto-wake guards previously discovered repository writes', as
   const verdict = await events.tool_call({ toolName: 'edit', input: { path: '/second/main.js' } }, { hasUI: false });
   assert.equal(verdict.block, true);
   assert.match(verdict.reason, /auto_wake_repo_write/);
+});
+
+test('task creation forwards explicit or inherited model without touching global defaults', async t => {
+  const { tools, calls, call } = await harness(t, 'parent', '');
+  await call('task_create', { title: 'New', provider: 'p', model: 'm', thinking_level: 'high' });
+  assert.deepEqual(calls.at(-1).slice(-7), ['--provider', 'p', '--model', 'm', '--thinking', 'high', '--json']);
+  await tools.pitask_subtask_spawn.execute('id', { title: 'Child', inherit_model: true }, null, null, { model: { provider: 'p2', id: 'm2' } });
+  assert.deepEqual(calls.at(-1).slice(-5), ['--provider', 'p2', '--model', 'm2', '--json']);
+  await assert.rejects(call('subtask_spawn', { title: 'Child', inherit_model: true }));
 });
 
 test('no valid identity leaves Pi untouched', async t => {
