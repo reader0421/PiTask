@@ -9,6 +9,7 @@ public final class PiTaskEnvironment: Sendable {
     public let secrets: EphemeralConfigStore
     public let secretExecutor: SecretExecutor
     public let tasks: TaskStore
+    public let sessions: SessionStore
     public let todos: TodoStore
     public let lists: ListStore
     public let logs: LogStreamStore
@@ -26,6 +27,7 @@ public final class PiTaskEnvironment: Sendable {
         self.secrets = EphemeralConfigStore(paths: paths)
         self.secretExecutor = SecretExecutor(store: secrets, paths: paths)
         self.tasks = TaskStore(db: db, paths: paths, snapshots: snapshots, secrets: secrets)
+        self.sessions = SessionStore(tasks: tasks)
         self.todos = TodoStore(db: db, snapshots: snapshots)
         self.lists = ListStore(db: db, snapshots: snapshots)
         self.logs = LogStreamStore(db: db, paths: paths)

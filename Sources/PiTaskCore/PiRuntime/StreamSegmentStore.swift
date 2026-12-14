@@ -15,9 +15,14 @@ public final class StreamSegmentStore: Sendable {
         paths.appSupportDir.appendingPathComponent(segment.jsonlPath, isDirectory: false).standardizedFileURL
     }
 
+    private func table(_ id: String) throws -> String {
+        if id.hasPrefix("S-"), try SessionStore.contains(id, db: db) { return "session_stream_segments" }
+        return "task_stream_segments"
+    }
+
     public func listSegments(taskId: String) throws -> [StreamSegmentRecord] {
         let rows = try db.query(
-            "SELECT * FROM task_stream_segments WHERE task_id = ? ORDER BY segment_index ASC;",
+            "SELECT * FROM \(table(taskId)) WHERE task_id = ? ORDER BY segment_index ASC;",
             bindings: [.text(taskId)]
         )
         return try rows.map(decodeSegment)
@@ -25,7 +30,7 @@ public final class StreamSegmentStore: Sendable {
 
     public func activeSegment(taskId: String) throws -> StreamSegmentRecord? {
         let rows = try db.query(
-            "SELECT * FROM task_stream_segments WHERE task_id = ? AND is_active = 1 ORDER BY segment_index DESC LIMIT 1;",
+            "SELECT * FROM \(table(taskId)) WHERE task_id = ? AND is_active = 1 ORDER BY segment_index DESC LIMIT 1;",
             bindings: [.text(taskId)]
         )
         return try rows.first.map(decodeSegment)
@@ -47,7 +52,7 @@ public final class StreamSegmentStore: Sendable {
         try db.inTransaction {
             try db.execute(
                 """
-                INSERT INTO task_stream_segments
+                INSERT INTO \(table(taskId))
                     (task_id, segment_index, jsonl_path, relay_reason, handoff_note, tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
                 VALUES (?, ?, ?, 'initial', '', 0, '', '', 1, ?, NULL);
                 """,
@@ -75,11 +80,11 @@ public final class StreamSegmentStore: Sendable {
         try db.inTransaction {
             try db.execute(
                 """
-                UPDATE task_stream_segments
+                UPDATE \(table(taskId))
                 SET handoff_note = ?, handoff_json = ?, handoff_source = 'structured'
-                WHERE id = ?;
+                WHERE id = ? AND task_id = ?;
                 """,
-                bindings: [.text(summary), .text(jsonStr), .integer(current.id)]
+                bindings: [.text(summary), .text(jsonStr), .integer(current.id), .text(taskId)]
             )
         }
         guard let updated = try activeSegment(taskId: taskId) else {
@@ -121,9 +126,9 @@ public final class StreamSegmentStore: Sendable {
         try db.inTransaction {
             try db.execute(
                 """
-                UPDATE task_stream_segments
+                UPDATE \(table(taskId))
                 SET is_active = 0, handoff_note = ?, handoff_json = ?, handoff_source = ?, tokens_before_relay = ?, provider = ?, model_id = ?, sealed_at = ?
-                WHERE id = ?;
+                WHERE id = ? AND task_id = ?;
                 """,
                 bindings: [
                     .text(resolvedNote),
@@ -133,12 +138,12 @@ public final class StreamSegmentStore: Sendable {
                     .text(provider),
                     .text(modelId),
                     .text(nowStr),
-                    .integer(current.id),
+                    .integer(current.id), .text(taskId),
                 ]
             )
             try db.execute(
                 """
-                INSERT INTO task_stream_segments
+                INSERT INTO \(table(taskId))
                     (task_id, segment_index, jsonl_path, relay_reason, handoff_note, handoff_json, handoff_source, tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
                 VALUES (?, ?, ?, ?, '', '', '', 0, ?, ?, 1, ?, NULL);
                 """,
@@ -499,7 +504,13 @@ public final class StreamSegmentStore: Sendable {
     }
 
     private func decodeSegment(_ row: SQLiteRow) throws -> StreamSegmentRecord {
-        StreamSegmentRecord(
+        let owner = try row.string("task_id")
+        let index = try row.int("segment_index")
+        guard try row.string("jsonl_path") == Self.relativePath(taskId: owner, segmentIndex: index) else {
+            throw PiTaskError.validationError("Unexpected stream path.")
+        }
+        try SessionFiles(paths: paths).checkStream(owner, index: index)
+        return StreamSegmentRecord(
             id: try row.int64("id"),
             taskId: try row.string("task_id"),
             segmentIndex: try row.int("segment_index"),

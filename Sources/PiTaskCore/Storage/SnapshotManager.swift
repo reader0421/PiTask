@@ -5,6 +5,8 @@ import Foundation
 public struct TaskSnapshotItem: Codable, Sendable, Equatable {
     public var id: String
     public var parentId: String?
+    public var sourceSessionId: String?
+    public var projectIds: [String]?
     public var projectId: String
     public var title: String
     public var status: String
@@ -18,6 +20,8 @@ public struct TaskSnapshotItem: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id
         case parentId = "parent_id"
+        case sourceSessionId = "source_session_id"
+        case projectIds = "project_ids"
         case projectId = "project_id"
         case title
         case status
@@ -318,6 +322,8 @@ public final class SnapshotManager: Sendable {
             TaskSnapshotItem(
                 id: try row.string("id"),
                 parentId: try row.optionalString("parent_id"),
+                sourceSessionId: try row.optionalString("source_session_id"),
+                projectIds: try row.string("project_ids_json") == "[]" ? nil : SessionStore.references(row),
                 projectId: try row.string("project_id"),
                 title: try row.string("title"),
                 status: try row.string("status"),
@@ -557,8 +563,8 @@ public final class SnapshotManager: Sendable {
             for t in orderedTasks {
                 try db.execute(
                     """
-                    INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, source_session_id, project_ids_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     bindings: [
                         .text(t.id),
@@ -572,6 +578,8 @@ public final class SnapshotManager: Sendable {
                         .integer(Int64(t.sortOrder)),
                         .text(t.createdAt),
                         .text(t.updatedAt),
+                        t.sourceSessionId.map { .text($0) } ?? .null,
+                        .text(try CanonicalJSON.encodeCompact(t.projectIds ?? [])),
                     ]
                 )
             }

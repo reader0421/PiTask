@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 4
+    public static let currentVersion: Int32 = 5
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -45,7 +45,46 @@ public enum PiTaskSchema {
             }
             current = 4
         }
+
+        if current < 5 {
+            try db.inTransaction {
+                guard try db.userVersion() < 5 else { return }
+                let columns = try db.query("PRAGMA table_info(tasks)").map { try $0.string("name") }
+                if !columns.contains("source_session_id") {
+                    try db.execute("ALTER TABLE tasks ADD COLUMN source_session_id TEXT;")
+                }
+                if !columns.contains("project_ids_json") {
+                    try db.execute("ALTER TABLE tasks ADD COLUMN project_ids_json TEXT NOT NULL DEFAULT '[]';")
+                }
+                try db.executeScript(schemaV5)
+                try db.execute("PRAGMA user_version = 5;")
+            }
+        }
     }
+
+    // Separate runtime FK: existing task rows, stream IDs and delete cascades stay untouched.
+    private static let schemaV5 = """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source_session ON tasks(source_session_id);
+    CREATE TABLE IF NOT EXISTS temporary_sessions (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', project_ids_json TEXT NOT NULL DEFAULT '[]',
+        pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session_cleanup (id TEXT PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS prevent_session_collision BEFORE INSERT ON tasks
+    WHEN EXISTS (SELECT 1 FROM temporary_sessions WHERE id = NEW.id)
+      OR EXISTS (SELECT 1 FROM session_cleanup WHERE id = NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'ID belongs to a temporary session'); END;
+    CREATE TABLE IF NOT EXISTS session_stream_segments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES temporary_sessions(id) ON DELETE CASCADE,
+        segment_index INTEGER NOT NULL, jsonl_path TEXT NOT NULL,
+        relay_reason TEXT NOT NULL DEFAULT '', handoff_note TEXT NOT NULL DEFAULT '',
+        tokens_before_relay INTEGER NOT NULL DEFAULT 0, provider TEXT NOT NULL DEFAULT '',
+        model_id TEXT NOT NULL DEFAULT '', is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL, sealed_at TEXT, handoff_json TEXT NOT NULL DEFAULT '',
+        handoff_source TEXT NOT NULL DEFAULT '', UNIQUE(task_id, segment_index)
+    );
+    """
 
     public static let schemaV1 = """
     -- =========================================================================

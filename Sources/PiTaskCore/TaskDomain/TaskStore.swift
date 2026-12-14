@@ -210,6 +210,20 @@ public final class TaskStore: Sendable {
         sortOrder: Int = 0,
         now: Date = Date()
     ) throws -> TaskRecord {
+        let task = try db.inTransaction {
+            try insertTask(id: customId, title: title, parentId: parentId, projectId: projectId,
+                           status: status, wakePolicy: wakePolicy, sortOrder: sortOrder, now: now)
+        }
+        try TaskScaffolder.scaffoldDirectory(paths: paths, relativePath: task.path, taskId: task.id,
+                                             title: task.title, goal: goal, projectSlug: projectSlug)
+        try snapshots.exportTasks(from: db)
+        return task
+    }
+
+    /// Caller owns the transaction, directory creation and post-commit snapshot.
+    func insertTask(id customId: String? = nil, title: String, parentId: String? = nil,
+                    projectId: String, status: TaskStatus = .active, wakePolicy: WakePolicy? = nil,
+                    sortOrder: Int = 0, now: Date = Date()) throws -> TaskRecord {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
             throw PiTaskError.invalidInput("Task title cannot be empty.")
@@ -236,36 +250,24 @@ public final class TaskStore: Sendable {
         )
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        try db.inTransaction {
-            try db.execute(
-                """
-                INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?);
-                """,
-                bindings: [
-                    .text(taskId),
-                    parentTask.map { .text($0.id) } ?? .null,
-                    .text(resolvedProjectId),
-                    .text(cleanTitle),
-                    .text(status.rawValue),
-                    .text(resolvedWake.rawValue),
-                    .text(relPath),
-                    .integer(Int64(sortOrder)),
-                    .text(nowStr),
-                    .text(nowStr),
-                ]
-            )
-        }
-
-        try TaskScaffolder.scaffoldDirectory(
-            paths: paths,
-            relativePath: relPath,
-            taskId: taskId,
-            title: cleanTitle,
-            goal: goal,
-            projectSlug: projectSlug
+        try db.execute(
+            """
+            INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?);
+            """,
+            bindings: [
+                .text(taskId),
+                parentTask.map { .text($0.id) } ?? .null,
+                .text(resolvedProjectId),
+                .text(cleanTitle),
+                .text(status.rawValue),
+                .text(resolvedWake.rawValue),
+                .text(relPath),
+                .integer(Int64(sortOrder)),
+                .text(nowStr),
+                .text(nowStr),
+            ]
         )
-        try snapshots.exportTasks(from: db)
         return try requireTask(taskId)
     }
 
@@ -849,6 +851,9 @@ public final class TaskStore: Sendable {
     private func resolveOrGenerateTaskId(customId: String?, parentId: String?, now: Date) throws -> String {
         if let customId, !customId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let clean = customId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.contains("/"), !clean.contains("\0"), clean != ".", clean != ".." else {
+                throw PiTaskError.invalidInput("Invalid task ID.")
+            }
             if try getTask(clean) != nil {
                 throw PiTaskError.conflict("Task ID '\(clean)' already exists.")
             }
