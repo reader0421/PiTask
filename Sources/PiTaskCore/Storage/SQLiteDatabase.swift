@@ -207,17 +207,19 @@ public final class SQLiteDatabase: @unchecked Sendable {
 
         try bind(bindings, to: statement, db: db)
 
-        let columnCount = sqlite3_column_count(statement)
+        // sqlite3_step can automatically reprepare a v2 statement when another
+        // connection migrated the schema. Read metadata only after that first step.
+        var columnCount: Int32 = 0
         var columnNames: [String] = []
-        columnNames.reserveCapacity(Int(columnCount))
-        for i in 0..<columnCount {
-            columnNames.append(String(cString: sqlite3_column_name(statement, i)))
-        }
 
         var rows: [SQLiteRow] = []
         while true {
             let stepRC = sqlite3_step(statement)
             if stepRC == SQLITE_ROW {
+                if columnNames.isEmpty {
+                    columnCount = sqlite3_column_count(statement)
+                    columnNames = (0..<columnCount).map { String(cString: sqlite3_column_name(statement, $0)) }
+                }
                 var rowDict: [String: SQLiteValue] = [:]
                 rowDict.reserveCapacity(Int(columnCount))
                 for i in 0..<columnCount {

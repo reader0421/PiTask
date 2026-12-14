@@ -89,6 +89,18 @@ struct PiTaskM0Tests {
         #expect(byId["M-3"]?.blockedBy == ["M-2"])
     }
 
+    @Test func firstQueryAfterConcurrentSchemaChangeUsesNewColumns() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try env.db.execute("CREATE TABLE example (id INTEGER PRIMARY KEY)")
+        try env.db.execute("INSERT INTO example VALUES (1)")
+        _ = try env.db.query("SELECT * FROM example")
+        let writer = try SQLiteDatabase(url: env.paths.sqliteFile)
+        try writer.execute("ALTER TABLE example ADD COLUMN extra TEXT NOT NULL DEFAULT 'new'")
+        let row = try #require(env.db.query("SELECT * FROM example").first)
+        #expect(try row.string("extra") == "new")
+    }
+
     @Test("Inbox ref idempotent deduplication")
     func inboxRefDeduplication() throws {
         let (env, root) = try makeTempEnv()
