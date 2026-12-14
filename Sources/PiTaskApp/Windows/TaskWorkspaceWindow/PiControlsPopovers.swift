@@ -369,7 +369,7 @@ struct PiSessionActionsPopover: View {
                 icon: "bolt.horizontal.circle",
                 title: L10n.t("结构化接力（新开分段）", "Structured Relay (New Segment)"),
                 subtitle: L10n.t("落盘任务状态并开启新段注入最新 TaskBrief", "Flush state to SQLite and start fresh segment"),
-                disabled: status != .idle && status != .stopped
+                disabled: appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
             ) {
                 appState.triggerStructuredRelay(taskId: taskId)
                 isPresented = false

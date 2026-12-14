@@ -42,6 +42,7 @@ def append_session(role, text, message=None):
             "message": message or {"role": role, "content": [{"type": "text", "text": text}]}
         }, ensure_ascii=False) + "\n")
 
+model = {"provider": "mock", "id": "mock-model-1"}
 while True:
     raw_line = sys.stdin.readline()
     if not raw_line:
@@ -63,11 +64,18 @@ while True:
                 "cwd": os.getcwd(),
                 "task_id": os.environ.get("PITASK_TASK_ID", ""),
                 "session_path": session_path,
-                "model": {"provider": "mock", "id": "mock-model-1"}
+                "model": model
             }
         })
 
+    elif ctype == "set_model":
+        model = {"provider": cmd["provider"], "id": cmd["modelId"]}
+        emit({"id": cid, "type": "response", "command": ctype, "success": True, "data": model})
     elif ctype == "switch_session":
+        if model["id"] == "restart-model":
+            emit({"id": cid, "type": "response", "command": ctype, "success": True, "data": {"cancelled": True}})
+            continue
+        model = {"provider": "mock", "id": "mock-model-1"}
         session_path = cmd.get("sessionPath", session_path)
         emit({"id": cid, "type": "response", "command": "switch_session", "success": True, "data": {"sessionPath": session_path}})
 
@@ -270,13 +278,23 @@ while True:
         #expect(await session.lastAssistantText == "confirmed=true")
 
         // 4. Flush-then-Relay rotates segment-0001 -> segment-0002 with handoff note
+        try await session.setModel(provider: "alternate", modelId: "model-2")
         let seg2 = try await runtime.performFlushThenRelay(taskId: task.id, reason: "manual_relay")
+        let actual = try await session.getStateSnapshot()
+        #expect(actual.provider == "alternate" && actual.modelId == "model-2")
+        #expect(seg2.provider == actual.provider && seg2.modelId == actual.modelId)
         #expect(seg2.segmentIndex == 2)
         #expect(seg2.isActive == true)
 
         let brief = try env.briefBuilder.build(taskId: task.id)
         #expect(brief.activeSegmentIndex == 2)
         #expect(brief.lastHandoffNote?.contains("Handoff:") == true)
+
+        try await session.setModel(provider: "alternate", modelId: "restart-model")
+        let next = try await runtime.performFlushThenRelay(taskId: task.id, skipFlushPrompt: true)
+        let restarted = try await session.getStateSnapshot()
+        #expect(next.segmentIndex == 3)
+        #expect(restarted.provider == "alternate" && restarted.modelId == "restart-model")
 
         // Verify spliced timeline contains messages + relay divider
         let timeline = try runtime.segmentStore.loadSplicedTimeline(taskId: task.id)

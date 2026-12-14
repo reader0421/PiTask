@@ -438,7 +438,7 @@ struct TaskStreamCenterView: View {
                 Label(compactHeaderActions ? L10n.t("接力", "Relay") : L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
             }
             .buttonStyle(PiTaskGhostButtonStyle())
-            .disabled(status != .idle && status != .stopped)
+            .disabled(appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped))
             .help(L10n.t("先将任务状态落盘至 SQLite，再开启新段注入最新 TaskBrief", "Flush structured state to SQLite and rotate to a fresh Pi context segment"))
         }
         .padding(.horizontal, 18)
@@ -591,7 +591,7 @@ struct TaskStreamCenterView: View {
                             Image(systemName: "cpu")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(PiTaskTheme.accent)
-                            Text(appState.currentModelLabel)
+                            Text(appState.switchingModelTasks.contains(taskId) ? L10n.t("切换中…", "Switching…") : appState.currentModelLabel)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -608,7 +608,8 @@ struct TaskStreamCenterView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.t("切换 Pi 模型", "Switch Pi model"))
+                    .disabled(status == .relaying || appState.switchingModelTasks.contains(taskId))
+                    .help(L10n.t("切换当前任务模型。新会话默认模型：在终端启动 pi，输入 /model，选中后按 Ctrl+S。", "Switch this task’s model. For new sessions, run pi in Terminal, open /model and press Ctrl+S."))
                     .popover(isPresented: $showModelPopover, arrowEdge: .top) {
                         PiModelPickerPopover(appState: appState, taskId: taskId, isPresented: $showModelPopover)
                     }

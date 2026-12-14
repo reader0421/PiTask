@@ -121,6 +121,12 @@ public actor PiTaskStreamSession {
                 throw PiTaskError.notFound("Could not locate `\(piBinary)` executable in login shell PATH.")
             }
             var piArgs = ["--mode", "rpc", "--session", sessionFileURL.path]
+            // Before Pi persists the first turn of a relayed segment, only the
+            // segment record knows the inherited model. Never override later switches.
+            if segment.segmentIndex > 1, !segment.provider.isEmpty, !segment.modelId.isEmpty,
+               !FileManager.default.fileExists(atPath: sessionFileURL.path) || (try? sessionFileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 0 {
+                piArgs += ["--provider", segment.provider, "--model", segment.modelId]
+            }
             if let bridgeExtensionPath, FileManager.default.fileExists(atPath: bridgeExtensionPath) {
                 piArgs.append(contentsOf: ["-e", bridgeExtensionPath])
             }
@@ -184,7 +190,7 @@ public actor PiTaskStreamSession {
 
         proc.terminationHandler = { [weak self] terminated in
             let code = terminated.terminationStatus
-            Task { await self?.handleProcessTerminated(exitCode: code) }
+            Task { await self?.handleProcessTerminated(terminated, exitCode: code) }
         }
 
         do {
@@ -480,6 +486,18 @@ public actor PiTaskStreamSession {
         }
 
         await setStatus(.relaying)
+        do {
+            return try await rotateSegment(reason: reason, skipFlushPrompt: skipFlushPrompt)
+        } catch {
+            if status == .relaying { await setStatus(process?.isRunning == true ? .idle : .stopped) }
+            throw error
+        }
+    }
+
+    private func rotateSegment(reason: String, skipFlushPrompt: Bool) async throws -> StreamSegmentRecord {
+        if process?.isRunning == true { _ = try await getState() }
+        let provider = lastProvider
+        let modelId = lastModelId
         var handoffNote = ""
         var handoffJson = ""
         var handoffSource = ""
@@ -538,8 +556,8 @@ public actor PiTaskStreamSession {
             handoffJson: handoffJson,
             handoffSource: handoffSource,
             tokensBeforeRelay: lastUsage?.totalTokens ?? 0,
-            provider: lastProvider,
-            modelId: lastModelId
+            provider: provider,
+            modelId: modelId
         )
         self.currentSegment = newSegment
         let newPath = segmentStore.absoluteURL(for: newSegment).path
@@ -547,15 +565,37 @@ public actor PiTaskStreamSession {
         // Step 3: Re-anchor onto new segment
         if process?.isRunning == true {
             let switchResult = try? await sendCommand(type: "switch_session", payload: ["sessionPath": .string(newPath)])
-            if switchResult?.success != true {
+            let cancelled: Bool
+            if case let .object(data) = switchResult?.data, case .bool(true) = data["cancelled"] {
+                cancelled = true
+            } else { cancelled = false }
+            if switchResult?.success != true || cancelled {
                 await stop()
                 try await startProcess()
             }
         }
 
+        // Rotation is already committed. Publish its divider even if the provider
+        // rejects the inherited model, and surface that failure instead of hiding it.
+        var restoreError: Error?
+        if process?.isRunning == true, !provider.isEmpty, !modelId.isEmpty {
+            do {
+                let state = try await getStateSnapshot()
+                if state.provider != provider || state.modelId != modelId {
+                    try await setModel(provider: provider, modelId: modelId)
+                    let restored = try await getStateSnapshot()
+                    guard restored.provider == provider, restored.modelId == modelId else {
+                        throw PiTaskError.conflict("Pi did not restore \(provider)/\(modelId)")
+                    }
+                }
+            } catch { restoreError = error }
+        }
         lastUsage = nil
         await setStatus(process?.isRunning == true ? .idle : .stopped)
         await eventHandler(.relayCompleted(taskId: taskId, newSegment: newSegment))
+        if let restoreError {
+            throw PiTaskError.processError("Relay completed, but could not restore \(provider)/\(modelId): \(restoreError.localizedDescription)")
+        }
         return newSegment
     }
 
@@ -622,9 +662,12 @@ public actor PiTaskStreamSession {
         }
     }
 
-    private func handleProcessTerminated(exitCode: Int32) async {
-        await coalescer?.flushNow()
-        await coalescer?.cancel()
+    private func handleProcessTerminated(_ terminated: Process, exitCode: Int32) async {
+        guard process === terminated else { return }
+        let previous = coalescer
+        await previous?.flushNow()
+        await previous?.cancel()
+        guard process === terminated else { return }
         coalescer = nil
         process = nil
         stdinHandle = nil

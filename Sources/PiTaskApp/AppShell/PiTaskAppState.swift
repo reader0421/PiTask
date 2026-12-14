@@ -587,6 +587,9 @@ public final class PiTaskAppState {
     }
 
     private func applySessionSnapshot(_ snap: PiSessionStateSnapshot, for taskId: String) {
+        autoCompactionEnabledByTask[taskId] = snap.autoCompactionEnabled
+        isCompactingByTask[taskId] = snap.isCompacting
+        guard selectedTaskId == taskId else { return }
         if !snap.provider.isEmpty { currentProvider = snap.provider }
         if !snap.modelId.isEmpty { currentModelId = snap.modelId }
         if !snap.modelName.isEmpty {
@@ -596,8 +599,6 @@ public final class PiTaskAppState {
         }
         if snap.contextWindow > 0 { currentContextWindow = snap.contextWindow }
         selectedThinkingLevel = snap.thinkingLevel
-        autoCompactionEnabledByTask[taskId] = snap.autoCompactionEnabled
-        isCompactingByTask[taskId] = snap.isCompacting
     }
 
     public func refreshSessionStats(for taskId: String) {
@@ -609,7 +610,7 @@ public final class PiTaskAppState {
                 stats.segmentStartedAt = metrics.startedAt
                 stats.taskTotal = runtime.segmentStore.computeTaskCumulativeStats(taskId: taskId)
                 self.sessionStatsByTask[taskId] = stats
-                if stats.contextWindow > 0 {
+                if self.selectedTaskId == taskId && stats.contextWindow > 0 {
                     self.currentContextWindow = stats.contextWindow
                 }
             }
@@ -637,6 +638,7 @@ public final class PiTaskAppState {
                 let fetchedModels = try await models
                 let fetchedCommands = try await commands
 
+                guard self.selectedTaskId == taskId else { return }
                 self.applySessionSnapshot(snap, for: taskId)
                 if !fetchedModels.isEmpty {
                     self.availableModels = fetchedModels
@@ -655,12 +657,12 @@ public final class PiTaskAppState {
         }
     }
 
+    private(set) var switchingModelTasks: Set<String> = []
+
     public func selectModel(_ model: PiModelInfo, for taskId: String) {
-        currentProvider = model.provider
-        currentModelId = model.modelId
-        currentModelLabel = model.name
-        currentContextWindow = model.contextWindow
+        guard streamStatusByTask[taskId] != .relaying, switchingModelTasks.insert(taskId).inserted else { return }
         Task {
+            defer { switchingModelTasks.remove(taskId) }
             do {
                 let sess = try await runtime.session(for: taskId)
                 let res = try await sess.setModel(provider: model.provider, modelId: model.modelId)
@@ -876,6 +878,7 @@ public final class PiTaskAppState {
     }
 
     public func triggerStructuredRelay(taskId: String) {
+        guard !switchingModelTasks.contains(taskId) else { return }
         Task {
             do {
                 _ = try await runtime.performFlushThenRelay(taskId: taskId, reason: "manual_relay")
@@ -883,6 +886,7 @@ public final class PiTaskAppState {
             } catch {
                 self.errorBanner = error.localizedDescription
             }
+            if selectedTaskId == taskId { await refreshLiveModelLabel(for: taskId) }
         }
     }
 
