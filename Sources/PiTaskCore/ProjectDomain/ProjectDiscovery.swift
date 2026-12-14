@@ -41,6 +41,16 @@ public struct ProjectIndexEntry: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public extension ProjectDefinition {
+    /// An explicit list replaces legacy bindings, including when intentionally empty.
+    var effectiveExternalRefs: [String: String] {
+        if let externalRefs { return externalRefs }
+        guard let id = metadata["workbench_project_id"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id.lowercased() else { return [:] }
+        return ["workbench": id]
+    }
+}
+
 /// Explicit projection: never serialize commands, actions, tags or arbitrary metadata.
 public struct ProjectContext: Codable, Sendable, Equatable, Identifiable {
     public struct Repository: Codable, Sendable, Equatable, Identifiable {
@@ -183,7 +193,7 @@ extension ProjectStore {
                                              exists: exists, agentsPath: hasGuide ? agents : nil)
         }
         return ProjectContext(id: project.id, slug: project.slug, name: project.name, description: project.description,
-                              aliases: project.aliases ?? [], externalRefs: try Self.cleanReferences(project.externalRefs ?? [:]),
+                              aliases: project.aliases ?? [], externalRefs: try Self.cleanReferences(project.effectiveExternalRefs),
                               repositories: repositories)
     }
 

@@ -109,7 +109,7 @@ private struct ProjectDetailEditorView: View {
         self._name = State(initialValue: project.name)
         self._description = State(initialValue: project.description)
         self._aliases = State(initialValue: (project.aliases ?? []).joined(separator: ", "))
-        let pairs = (project.externalRefs ?? [:]).map { "\($0.key)=\($0.value)" }.sorted()
+        let pairs = project.effectiveExternalRefs.map { "\($0.key)=\($0.value)" }.sorted()
         self._references = State(initialValue: pairs.joined(separator: "\n"))
     }
 
@@ -161,7 +161,7 @@ private struct ProjectDetailEditorView: View {
                                 try appState.env.projects.update(
                                     project.slug, name: name, description: description,
                                     aliases: aliases.components(separatedBy: CharacterSet(charactersIn: ",，")),
-                                    externalRefs: refs
+                                    externalRefs: refs == project.effectiveExternalRefs ? nil : refs
                                 )
                                 saveError = nil
                                 appState.reloadAll()
