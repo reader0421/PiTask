@@ -79,7 +79,7 @@ public final class PiTaskAppState {
     public var activeBrief: TaskBrief?
     public var activeTaskCheckpoints: [CheckpointRecord] = []
     public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
-    public var timelineByTask: [String: [StreamTimelineEntry]] = [:]
+    public private(set) var timelineByTask = StreamTimelineCache()
     var retryProgressByTask: [String: String] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
     public var taskAttentionByTask: [String: TaskAttentionState] = [:]
@@ -294,6 +294,16 @@ public final class PiTaskAppState {
         return try? env.briefBuilder.build(taskId: taskId)
     }
 
+    private func loadTimelineIfNeeded(_ taskId: String) {
+        guard timelineByTask[taskId] == nil else { return }
+        let store = runtime.segmentStore
+        do {
+            try timelineByTask.loadIfNeeded(taskId) { try store.loadSplicedTimeline(taskId: taskId) }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
     public func reloadSelectedTaskContext() {
         guard let taskId = selectedTaskId else {
             activeBrief = nil
@@ -310,9 +320,7 @@ public final class PiTaskAppState {
                 recordsMap[list.id] = (try? env.lists.listItems(listId: list.id)) ?? []
             }
             activeListsRecords = recordsMap
-            if timelineByTask[taskId] == nil {
-                timelineByTask[taskId] = (try? runtime.segmentStore.loadSplicedTimeline(taskId: taskId)) ?? []
-            }
+            loadTimelineIfNeeded(taskId)
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -545,9 +553,9 @@ public final class PiTaskAppState {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
         acknowledgeReply(taskId)
-
+        loadTimelineIfNeeded(taskId)
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
-        timelineByTask[taskId, default: []].append(
+        timelineByTask.append(to: taskId,
             .message(
                 id: "user-\(UUID().uuidString)",
                 segmentIndex: segIdx,
@@ -565,7 +573,7 @@ public final class PiTaskAppState {
                 await refreshLiveModelLabel(for: taskId)
             } catch {
                 let diagnostic = PiInvocationFailure.diagnostic(error.localizedDescription)
-                timelineByTask[taskId, default: []].append(.message(id: UUID().uuidString, segmentIndex: segIdx, role: "error", text: diagnostic, thinking: "", images: [], timestamp: ISO8601Clock.nowString()))
+                timelineByTask.append(to: taskId, .message(id: UUID().uuidString, segmentIndex: segIdx, role: "error", text: diagnostic, thinking: "", images: [], timestamp: ISO8601Clock.nowString()))
                 markInvocationFailed(taskId, diagnostic)
             }
         }
@@ -811,8 +819,9 @@ public final class PiTaskAppState {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
         acknowledgeReply(taskId)
+        loadTimelineIfNeeded(taskId)
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
-        timelineByTask[taskId, default: []].append(
+        timelineByTask.append(to: taskId,
             .message(
                 id: "user-\(UUID().uuidString)",
                 segmentIndex: segIdx,
@@ -836,8 +845,9 @@ public final class PiTaskAppState {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
         acknowledgeReply(taskId)
+        loadTimelineIfNeeded(taskId)
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
-        timelineByTask[taskId, default: []].append(
+        timelineByTask.append(to: taskId,
             .message(
                 id: "user-\(UUID().uuidString)",
                 segmentIndex: segIdx,
@@ -1287,7 +1297,7 @@ public final class PiTaskAppState {
                 }()
                 if !isDuplicateUserEcho {
                     let segIdx = activeBrief?.activeSegmentIndex ?? 1
-                    timelineByTask[taskId, default: []].append(
+                    timelineByTask.append(to: taskId,
                         .message(id: "msg-\(UUID().uuidString)", segmentIndex: segIdx, role: role, text: text, thinking: thinking, images: [], timestamp: ISO8601Clock.nowString())
                     )
                 }
@@ -1295,7 +1305,7 @@ public final class PiTaskAppState {
 
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
             let segIdx = activeBrief?.activeSegmentIndex ?? 1
-            timelineByTask[taskId, default: []].append(
+            timelineByTask.append(to: taskId,
                 .toolActivity(
                     id: "tool-\(callId)",
                     segmentIndex: segIdx,
@@ -1321,11 +1331,7 @@ public final class PiTaskAppState {
                 images: images,
                 timestamp: ISO8601Clock.nowString()
             )
-            if let idx = timelineByTask[taskId]?.firstIndex(where: { $0.id == entryId }) {
-                timelineByTask[taskId]?[idx] = entry
-            } else {
-                timelineByTask[taskId, default: []].append(entry)
-            }
+            timelineByTask.updateTool(entry, in: taskId)
             if isPiTaskTool {
                 reloadAll()
                 if toolName == "pitask_subtask_spawn", !isError {
@@ -1363,7 +1369,7 @@ public final class PiTaskAppState {
 
         case let .relayCompleted(taskId, newSegment):
             let refreshedBrief = loadTaskBrief(taskId: taskId)
-            timelineByTask[taskId, default: []].append(
+            timelineByTask.append(to: taskId,
                 .relayDivider(
                     id: "relay-\(taskId)-\(newSegment.segmentIndex)",
                     segmentIndex: newSegment.segmentIndex,

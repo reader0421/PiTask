@@ -242,8 +242,14 @@ public final class StreamSegmentStore: Sendable {
 
         for (idx, seg) in segments.enumerated() {
             let fileURL = absoluteURL(for: seg)
-            let segData = try? Data(contentsOf: fileURL)
-            let frames = (segData != nil && !segData!.isEmpty) ? ByteLineSplitter.splitAll(segData!) : []
+            let segData: Data
+            do {
+                segData = try Data(contentsOf: fileURL)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                // A segment may not have been written yet. Still display other segments.
+                segData = Data()
+            }
+            let frames = ByteLineSplitter.splitAll(segData)
 
             if idx > 0 {
                 let prev = segments[idx - 1]
