@@ -367,7 +367,7 @@ struct SettingsWindowView: View {
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-            PiTaskSectionLabel(L10n.t("无人值守防护与安全护栏", "Unattended Guardrails & Safety"))
+            PiTaskSectionLabel(L10n.t("自动唤醒与安全防护", "Auto-Wake & Safety"))
 
             HStack(spacing: 12) {
                 PiTaskFormField(
@@ -401,8 +401,8 @@ struct SettingsWindowView: View {
 
             Toggle(
                 L10n.t(
-                    "自动唤醒轮启用受限模式（无人值守时拦截绑定仓库写入、高危 Bash 与自动派发子任务）",
-                    "Enable restricted mode during Auto-Wake runs (block repo writes, risky bash, and auto-started subtasks when unattended)"
+                    "自动唤醒时，写入绑定仓库、执行高风险命令或自动启动子任务前需确认",
+                    "Require confirmation for repo writes, risky commands and automatic subtask launches during auto-wake"
                 ),
                 isOn: $autoWakeRestrictedMode
             )

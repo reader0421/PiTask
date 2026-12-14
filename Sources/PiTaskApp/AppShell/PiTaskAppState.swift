@@ -1,5 +1,4 @@
 import AppKit
-import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
@@ -46,9 +45,6 @@ public final class PiTaskAppState {
         self?.handleRemoteReply(action) ?? .unavailable
     }
     private var runtimeEventTask: Task<Void, Never>?
-    private var presenceTask: Task<Void, Never>?
-    private var isScreenLocked: Bool = false
-    private var isCurrentlyUnattended: Bool = false
     private var wakeCostBaselineByTask: [String: Double] = [:]
     private var notificationDelegate: PiTaskNotificationDelegate?
 
@@ -153,7 +149,6 @@ public final class PiTaskAppState {
 
         startIPCServer()
         startRuntimeEventListener()
-        startPresenceMonitor()
         setupSystemNotifications()
         Task { await self.scheduler.startTicker() }
         reloadAll()
@@ -169,7 +164,6 @@ public final class PiTaskAppState {
             MainActor.assumeIsolated {
                 self.remoteReplyBridge.setEnabled(false)
                 self.ipcServer?.stop()
-                self.presenceTask?.cancel()
                 self.cleanupEphemeralPromptInspectFiles()
             }
             Task {
@@ -1218,7 +1212,6 @@ public final class PiTaskAppState {
                         self.hooks.dispatch(event: "secret.requested", taskId: tid, payload: [
                             "slot_id": .string(slotId),
                             "task_title": .string(title),
-                            "unattended": .bool(self.isCurrentlyUnattended),
                         ])
                     }
                 }
@@ -1357,7 +1350,6 @@ public final class PiTaskAppState {
                     "task_title": .string(taskName),
                     "title": .string(req.title ?? ""),
                     "message": .string(req.message ?? ""),
-                    "unattended": .bool(isCurrentlyUnattended),
                 ])
             }
 
@@ -1452,7 +1444,6 @@ public final class PiTaskAppState {
             hooks.dispatch(event: "pi.agent_ended", projectId: projectId, taskId: taskId, payload: [
                 "task_title": .string(taskName),
                 "last_assistant_excerpt": .string(lastExcerpt),
-                "unattended": .bool(isCurrentlyUnattended),
             ])
     }
 
@@ -1469,7 +1460,6 @@ public final class PiTaskAppState {
                 hooks.dispatch(event: "pi.process_exited", taskId: taskId, payload: [
                     "task_title": .string(taskName),
                     "exit_code": .number(Double(exitCode)),
-                    "unattended": .bool(isCurrentlyUnattended),
                 ])
             }
     }
@@ -1511,32 +1501,6 @@ public final class PiTaskAppState {
         UNUserNotificationCenter.current().add(req)
     }
 
-    private func startPresenceMonitor() {
-        let dnc = DistributedNotificationCenter.default()
-        dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.isScreenLocked = true
-                self?.writePresenceSnapshot()
-            }
-        }
-        dnc.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.isScreenLocked = false
-                self?.writePresenceSnapshot()
-            }
-        }
-
-        writePresenceSnapshot()
-        presenceTask?.cancel()
-        presenceTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
-                guard !Task.isCancelled else { break }
-                self?.writePresenceSnapshot()
-            }
-        }
-    }
-
     public func refreshPromptInspectState(for taskId: String) {
         let fm = FileManager.default
         let armPath = env.paths.tmpDir.appendingPathComponent("prompt-inspect-\(taskId).arm").path
@@ -1551,21 +1515,6 @@ public final class PiTaskAppState {
         for url in urls where url.lastPathComponent.hasPrefix("prompt-inspect-") {
             try? fm.removeItem(at: url)
         }
-    }
-
-    private func writePresenceSnapshot() {
-        let idleSeconds = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
-        let thresholdSeconds = Double(max(1, config.unattendedIdleMinutes)) * 60.0
-        let unattended = isScreenLocked || (idleSeconds.isFinite && idleSeconds >= thresholdSeconds)
-        isCurrentlyUnattended = unattended
-        let payload: [String: JSONValue] = [
-            "screen_locked": .bool(isScreenLocked),
-            "idle_seconds": .number(idleSeconds.isFinite ? idleSeconds : 0),
-            "unattended": .bool(unattended),
-            "updated_at": .string(ISO8601Clock.nowString()),
-        ]
-        let url = env.paths.appSupportDir.appendingPathComponent("presence.json", isDirectory: false)
-        try? CanonicalJSON.atomicWrite(payload, to: url)
     }
 
     private static func stripPiImageDimensionNotes(_ raw: String) -> String {

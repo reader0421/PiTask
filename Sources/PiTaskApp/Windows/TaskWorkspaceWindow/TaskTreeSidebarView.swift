@@ -266,8 +266,8 @@ struct TaskTreeSidebarView: View {
             }
             .buttonStyle(.plain)
             .help(L10n.t(
-                "控制标记为远程通知的 Hook。关闭后锁屏或空闲也不推送；重启默认关闭。不影响远程回复。",
-                "Controls remote notification hooks. Off even when locked or idle. Resets to off at launch. Replies are independent."
+                "手动开关远程通知。重启默认关闭，不影响远程回复。",
+                "Manually control remote notifications. Off at launch. Replies are independent."
             ))
         }
         .padding(.horizontal, 12)

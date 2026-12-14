@@ -44,18 +44,6 @@ function loadGuardConfig(): GuardConfig {
   }
 }
 
-function isUserUnattended(hasUI: boolean): boolean {
-  if (!hasUI) return true;
-  if (!PITASK_APP_SUPPORT_DIR) return false;
-  try {
-    const raw = readFileSync(join(PITASK_APP_SUPPORT_DIR, "presence.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    return Boolean(parsed.unattended || parsed.screen_locked);
-  } catch {
-    return false;
-  }
-}
-
 interface RiskVerdict {
   hardBlock?: boolean; // Always block (never prompt), e.g. secret directory protection
   ruleId: string;
@@ -600,16 +588,16 @@ export default function piTaskBridge(pi: any) {
       return { block: true, reason: verdict.summary };
     }
 
-    // Attended user with UI: ask confirmation before running risky operation in auto-wake run
-    if (ctx?.hasUI && ctx?.ui?.confirm && !isUserUnattended(Boolean(ctx.hasUI))) {
+    // Require an explicit decision, never infer consent from device activity.
+    if (ctx?.hasUI && ctx?.ui?.confirm) {
       const approved = await ctx.ui.confirm(
         "自动唤醒轮请求执行高风险操作",
         `${verdict.summary}\n\n允许继续执行吗？`
       );
-      if (approved) return;
+      if (approved === true) return;
     }
 
-    // Unattended or rejected: block and queue warn inbox item for human review
+    // No confirmation UI or rejected: block and queue a warning for review.
     const callId = String(event?.toolCallId || Date.now());
     try {
       await runPiTask([
