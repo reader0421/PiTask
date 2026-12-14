@@ -12,7 +12,31 @@ public struct StreamTimelineCache: Sendable {
         loaded[taskId] = try read()
     }
 
-    public mutating func evict(_ id: String) { loaded.removeValue(forKey: id) }
+    private var pending: [String: [(id: String, text: String)]] = [:]
+
+    public mutating func evict(_ id: String) {
+        loaded.removeValue(forKey: id)
+        clearEchoes(id)
+    }
+
+    public mutating func clearEchoes(_ task: String) { pending[task] = nil }
+
+    public mutating func expectEcho(_ task: String, id: String, text: String) {
+        guard loaded[task] != nil else { return }
+        pending[task, default: []].append((id, text))
+    }
+
+    public mutating func cancelEcho(_ task: String, id: String) {
+        pending[task]?.removeAll { $0.id == id }
+    }
+
+    // Steering can interrupt a queued follow-up. Match each local submission once,
+    // not the last visible row, and never deduplicate unrelated history entries.
+    public mutating func consumeEcho(_ task: String, text: String) -> Bool {
+        guard let index = pending[task]?.firstIndex(where: { $0.text == text }) else { return false }
+        pending[task]?.remove(at: index)
+        return true
+    }
 
     public mutating func append(to taskId: String, _ entry: StreamTimelineEntry) {
         loaded[taskId]?.append(entry)

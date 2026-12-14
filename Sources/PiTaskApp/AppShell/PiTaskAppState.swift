@@ -567,24 +567,22 @@ public final class PiTaskAppState {
 
     // MARK: - Stream & Pi RPC Actions
 
+    private func appendSubmission(_ taskId: String, _ text: String, _ images: [PiImageContent]) -> String {
+        acknowledgeReply(taskId)
+        loadTimelineIfNeeded(taskId)
+        let id = "user-\(UUID().uuidString)"
+        timelineByTask.expectEcho(taskId, id: id, text: Self.stripPiImageDimensionNotes(text))
+        timelineByTask.append(to: taskId, .message(id: id, segmentIndex: activeBrief?.activeSegmentIndex ?? 1,
+            role: "user", text: text, thinking: "", images: images, timestamp: ISO8601Clock.nowString()))
+        return id
+    }
+
     public func sendPrompt(taskId: String, message: String, images: [PiImageContent] = []) {
         guard !changingSessions.contains(taskId) else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
-        acknowledgeReply(taskId)
-        loadTimelineIfNeeded(taskId)
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
-        timelineByTask.append(to: taskId,
-            .message(
-                id: "user-\(UUID().uuidString)",
-                segmentIndex: segIdx,
-                role: "user",
-                text: trimmed,
-                thinking: "",
-                images: images,
-                timestamp: ISO8601Clock.nowString()
-            )
-        )
+        let echo = appendSubmission(taskId, trimmed, images)
 
         if isTemporarySession(taskId) {
             pendingTemporaryPrompts.insert(taskId)
@@ -599,6 +597,7 @@ public final class PiTaskAppState {
                 _ = try await runtime.prompt(taskId: taskId, message: trimmed, images: images)
                 await refreshLiveModelLabel(for: taskId)
             } catch {
+                timelineByTask.cancelEcho(taskId, id: echo)
                 let diagnostic = PiInvocationFailure.diagnostic(error.localizedDescription)
                 timelineByTask.append(to: taskId, .message(id: UUID().uuidString, segmentIndex: segIdx, role: "error", text: diagnostic, thinking: "", images: [], timestamp: ISO8601Clock.nowString()))
                 markInvocationFailed(taskId, diagnostic)
@@ -847,24 +846,12 @@ public final class PiTaskAppState {
     public func sendSteer(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
-        acknowledgeReply(taskId)
-        loadTimelineIfNeeded(taskId)
-        let segIdx = activeBrief?.activeSegmentIndex ?? 1
-        timelineByTask.append(to: taskId,
-            .message(
-                id: "user-\(UUID().uuidString)",
-                segmentIndex: segIdx,
-                role: "user",
-                text: trimmed,
-                thinking: "",
-                images: images,
-                timestamp: ISO8601Clock.nowString()
-            )
-        )
+        let echo = appendSubmission(taskId, trimmed, images)
         Task {
             do {
                 _ = try await runtime.steer(taskId: taskId, message: trimmed, images: images)
             } catch {
+                timelineByTask.cancelEcho(taskId, id: echo)
                 self.errorBanner = error.localizedDescription
             }
         }
@@ -873,24 +860,12 @@ public final class PiTaskAppState {
     public func sendFollowUp(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
-        acknowledgeReply(taskId)
-        loadTimelineIfNeeded(taskId)
-        let segIdx = activeBrief?.activeSegmentIndex ?? 1
-        timelineByTask.append(to: taskId,
-            .message(
-                id: "user-\(UUID().uuidString)",
-                segmentIndex: segIdx,
-                role: "user",
-                text: trimmed,
-                thinking: "",
-                images: images,
-                timestamp: ISO8601Clock.nowString()
-            )
-        )
+        let echo = appendSubmission(taskId, trimmed, images)
         Task {
             do {
                 _ = try await runtime.followUp(taskId: taskId, message: trimmed, images: images)
             } catch {
+                timelineByTask.cancelEcho(taskId, id: echo)
                 self.errorBanner = error.localizedDescription
             }
         }
@@ -1300,6 +1275,7 @@ public final class PiTaskAppState {
         switch event {
         case let .statusChanged(taskId, status):
             streamStatusByTask[taskId] = status
+            if status == .stopped { timelineByTask.clearEchoes(taskId) }
 
         case let .deltaBatch(taskId, batch):
             if !batch.textDelta.isEmpty {
@@ -1321,29 +1297,10 @@ public final class PiTaskAppState {
             if let usage {
                 usageByTask[taskId] = usage
             }
+            if role == "user", timelineByTask.consumeEcho(taskId, text: Self.stripPiImageDimensionNotes(text)) { return }
             if !text.isEmpty || !thinking.isEmpty {
-                let existing = timelineByTask[taskId] ?? []
-                // Deduplicate echoed `role == "user"` message that was already optimistically appended in `sendPrompt`
-                // (Pi RPC may append `[Image: original WxH, displayed at ...]` notes to image-bearing user messages)
-                let isDuplicateUserEcho: Bool = {
-                    guard role == "user",
-                          case let .message(_, _, lastRole, lastText, _, lastImages, _) = existing.last,
-                          lastRole == "user"
-                    else { return false }
-                    let cleanedIncoming = Self.stripPiImageDimensionNotes(text)
-                    let cleanedLast = Self.stripPiImageDimensionNotes(lastText)
-                    if cleanedIncoming == cleanedLast { return true }
-                    if !lastImages.isEmpty, cleanedIncoming.isEmpty || cleanedIncoming.hasPrefix(cleanedLast) {
-                        return true
-                    }
-                    return false
-                }()
-                if !isDuplicateUserEcho {
-                    let segIdx = activeBrief?.activeSegmentIndex ?? 1
-                    timelineByTask.append(to: taskId,
-                        .message(id: "msg-\(UUID().uuidString)", segmentIndex: segIdx, role: role, text: text, thinking: thinking, images: [], timestamp: ISO8601Clock.nowString())
-                    )
-                }
+                timelineByTask.append(to: taskId, .message(id: "msg-\(UUID().uuidString)", segmentIndex: activeBrief?.activeSegmentIndex ?? 1,
+                    role: role, text: text, thinking: thinking, images: [], timestamp: ISO8601Clock.nowString()))
             }
 
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
@@ -1436,6 +1393,7 @@ public final class PiTaskAppState {
             refreshSessionStats(for: taskId)
 
         case let .agentEnded(taskId, projectId, finalText, failure):
+            timelineByTask.clearEchoes(taskId)
             retryProgressByTask[taskId] = nil
             if isTemporarySession(taskId) {
                 touchTemporarySession(taskId, message: nil)
@@ -1472,6 +1430,7 @@ public final class PiTaskAppState {
             wakeCostBaselineByTask[taskId] = currentCost
 
         case let .processExited(taskId, exitCode):
+            timelineByTask.clearEchoes(taskId)
             retryProgressByTask[taskId] = nil
             handleProcessExit(taskId: taskId, exitCode: exitCode)
         case .wakeCircuitBreakerTripped, .stderrLine:
