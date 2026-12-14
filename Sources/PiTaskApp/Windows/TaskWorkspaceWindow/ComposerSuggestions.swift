@@ -8,15 +8,12 @@ final class ComposerSuggestions {
     private weak var editor: NSTextView?
     private var owner = ""
     private var query = ""
-    private var files: [String] = []
-    private var scan: Task<Void, Never>?
     private(set) var results: [ComposerReference] = []
     private(set) var index = 0
     private(set) var visible = false
 
     func dismiss() {
-        scan?.cancel(); scan = nil
-        visible = false; results = []; files = []; index = 0; editor = nil
+        visible = false; results = []; index = 0; editor = nil
     }
 
     func update(_ view: NSTextView, id: String, state: PiTaskAppState) {
@@ -29,21 +26,12 @@ final class ComposerSuggestions {
         if visible, query == next, editor === view { return }
         owner = id; editor = view; query = next; visible = true; index = 0
         refresh(state)
-        guard scan == nil else { return }
-        let root = URL(fileURLWithPath: brief.taskDir, isDirectory: true)
-        scan = Task { [weak self] in
-            let worker = Task.detached(priority: .userInitiated) { ComposerReference.files(in: root) }
-            let paths = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            guard !Task.isCancelled, let self, self.owner == id else { return }
-            self.files = paths
-            self.refresh(state)
-        }
     }
 
     private func refresh(_ state: PiTaskAppState) {
         let active = results.indices.contains(index) ? results[index].id : nil
         results = ComposerReference.suggestions(query: query, projects: state.projects, recent: state.recentProjectIds,
-                                                tasks: state.taskDirectory, files: files)
+                                                tasks: state.taskDirectory, files: [])
         index = results.firstIndex { $0.id == active } ?? 0
     }
 
@@ -87,7 +75,7 @@ struct ComposerSuggestionList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(L10n.t("@项目　@任务　@文件", "@project:   @task:   @file:"))
+                Text(L10n.t("@项目　@任务", "@project:   @task:"))
                 Spacer()
                 Text("↑↓  ↩  Esc")
                 Button { suggestions.dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
@@ -110,7 +98,7 @@ struct ComposerSuggestionList: View {
                                 }.buttonStyle(.plain).id(i)
                             }
                         }
-                    }.frame(height: CGFloat(min(4, suggestions.results.count)) * 26)
+                    }.frame(height: CGFloat(min(8, suggestions.results.count)) * 26)
                     .onChange(of: suggestions.index) { _, i in proxy.scrollTo(i) }
                     .onChange(of: suggestions.results.first?.id) { _, _ in proxy.scrollTo(suggestions.index) }
                 }

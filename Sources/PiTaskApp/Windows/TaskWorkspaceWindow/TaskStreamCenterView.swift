@@ -591,7 +591,7 @@ struct TaskStreamCenterView: View {
                     if composerText.isEmpty && !isComposerIMEComposing {
                         Text(status == .running
                              ? L10n.t("输入插话纠偏指令（Enter 实时纠偏，Shift+Enter 换行，支持粘贴/拖入图片与文件）…", "Type to steer or queue follow-up…")
-                             : L10n.t("输入 @ 引用项目、任务或文件，Enter 发送，Shift+Enter 换行…", "Type @ to mention a project, task or file. Enter sends, Shift+Enter adds a line…"))
+                             : L10n.t("输入 @ 引用项目或任务，Enter 发送，Shift+Enter 换行…", "Type @ to mention a project or task. Enter sends, Shift+Enter adds a line…"))
                             .font(.system(size: 13.5))
                             .foregroundStyle(.secondary.opacity(0.7))
                             .padding(.horizontal, 14)
