@@ -16,7 +16,8 @@ swift build -c release
 BIN_DIR="$(swift build -c release --show-bin-path)"
 echo "==> Installing CLI -> $CLI_DEST"
 mkdir -p "$(dirname "$CLI_DEST")"
-cp -f "$BIN_DIR/pitask" "$CLI_DEST"
+rm -f "$CLI_DEST"
+cp "$BIN_DIR/pitask" "$CLI_DEST"
 chmod +x "$CLI_DEST"
 
 echo "==> Packaging PiTask.app -> $APP_DEST"
@@ -64,9 +65,9 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.0</string>
+  <string>0.4.0</string>
   <key>CFBundleVersion</key>
-  <string>3</string>
+  <string>4</string>
   <key>LSMinimumSystemVersion</key>
   <string>15.0</string>
   <key>NSHighResolutionCapable</key>
