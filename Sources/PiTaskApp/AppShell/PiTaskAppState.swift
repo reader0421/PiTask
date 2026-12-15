@@ -1194,9 +1194,29 @@ public final class PiTaskAppState {
 
     public func saveSecretSlot(id: String, values: [String: String]?, fileContent: String?, ttlSeconds: Int?) {
         do {
-            _ = try env.secrets.saveHumanInput(id: id, values: values, fileContent: fileContent, ttlSeconds: ttlSeconds)
+            let wasPending = allSecretSlots.first(where: { $0.id == id })?.status == .pending
+            let saved = try env.secrets.saveHumanInput(id: id, values: values, fileContent: fileContent, ttlSeconds: ttlSeconds)
             dismissedSecretSlotIds.remove(id)
             reloadAll()
+
+            if let tid = saved.taskId, !tid.isEmpty {
+                let stillPending = allSecretSlots.contains { $0.taskId == tid && $0.status == .pending }
+                if !stillPending && taskAttentionByTask[tid] == .secretRequested {
+                    taskAttentionByTask.removeValue(forKey: tid)
+                }
+
+                // Auto-notify the requesting session when a pending slot becomes ready and the session is idle
+                // (if the session is already running, e.g. blocked in wait_for_fill, do not interrupt it).
+                if wasPending {
+                    let status = streamStatusByTask[tid] ?? .stopped
+                    if status != .running && status != .relaying && status != .waitingInput {
+                        let keyList = saved.values.keys.sorted()
+                        let keySummary = keyList.isEmpty ? "" : " (keys: \(keyList.joined(separator: ", ")))"
+                        let notice = "[PiTask Secret Ready] Ephemeral secret slot \"\(saved.title)\" (id: \(saved.id)\(keySummary)) has been filled by the user and is now active. Continue the previous step using pitask_secret_exec(slot_id: \"\(saved.id)\", ...)."
+                        sendPrompt(taskId: tid, message: notice)
+                    }
+                }
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -1213,8 +1233,15 @@ public final class PiTaskAppState {
 
     public func deleteSecretSlot(id: String) {
         do {
+            let tid = allSecretSlots.first(where: { $0.id == id })?.taskId
             _ = try env.secrets.delete(id: id)
             reloadAll()
+            if let tid, !tid.isEmpty, taskAttentionByTask[tid] == .secretRequested {
+                let stillPending = allSecretSlots.contains { $0.taskId == tid && $0.status == .pending }
+                if !stillPending {
+                    taskAttentionByTask.removeValue(forKey: tid)
+                }
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -1222,6 +1249,9 @@ public final class PiTaskAppState {
 
     public func burnAllSecretSlots() {
         _ = env.secrets.deleteAll()
+        for (tid, state) in taskAttentionByTask where state == .secretRequested {
+            taskAttentionByTask.removeValue(forKey: tid)
+        }
         reloadAll()
     }
 
