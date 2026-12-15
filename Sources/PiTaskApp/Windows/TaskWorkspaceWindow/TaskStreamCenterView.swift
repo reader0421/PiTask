@@ -537,6 +537,30 @@ struct TaskStreamCenterView: View {
                 UserMessageBubble(text: text, images: images, timestamp: timestamp) { item in
                     previewImageItem = item
                 }
+            } else if role == "notice" {
+                let isErr = thinking == "error"
+                let isWarn = thinking == "warning"
+                let tint: Color = isErr ? PiTaskTheme.errorColor : (isWarn ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                let icon = isErr ? "xmark.circle.fill" : (isWarn ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: icon)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .padding(.top, 2)
+                    Text(verbatim: text)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(isErr ? PiTaskTheme.errorColor : .primary)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 10)
+                .padding(.vertical, 4)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(tint.opacity(0.45))
+                        .frame(width: 2)
+                }
             } else if role == "error" {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(L10n.t("Pi 调用失败", "Pi request failed"), systemImage: "exclamationmark.triangle.fill")

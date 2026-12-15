@@ -308,6 +308,7 @@ public struct ExtensionUIRequest: Codable, Sendable, Equatable, Identifiable {
     public var placeholder: String?
     public var prefill: String?
     public var statusText: String?
+    public var notifyType: String? = nil
 
     public var isBlocking: Bool {
         switch method {

@@ -920,7 +920,8 @@ public actor PiTaskStreamSession {
             options: options,
             placeholder: stringField(obj, "placeholder"),
             prefill: stringField(obj, "prefill"),
-            statusText: stringField(obj, "statusText")
+            statusText: stringField(obj, "statusText"),
+            notifyType: stringField(obj, "notifyType")
         )
     }
 

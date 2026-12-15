@@ -1471,6 +1471,20 @@ public final class PiTaskAppState {
                     "title": .string(req.title ?? ""),
                     "message": .string(req.message ?? ""),
                 ])
+            } else if req.method == "notify" {
+                let text = (req.message ?? req.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    let segIdx = activeBrief?.activeSegmentIndex ?? 1
+                    timelineByTask.append(to: taskId, .message(
+                        id: "notify-\(req.id)",
+                        segmentIndex: segIdx,
+                        role: "notice",
+                        text: text,
+                        thinking: req.notifyType ?? "info",
+                        images: [],
+                        timestamp: ISO8601Clock.nowString()
+                    ))
+                }
             }
 
         case let .uiRequestResolved(taskId, reqId):
