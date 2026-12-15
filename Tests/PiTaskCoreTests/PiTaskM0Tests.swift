@@ -653,9 +653,14 @@ struct PiTaskM0Tests {
         let arrival = try env.tasks.sendInbox(toTaskId: task.id, kind: .alert, summary: "Trigger check", level: .warn)
         let scheduled = try await coordinator.handleInboxArrival(arrival)
         #expect(scheduled == true)
-        try await Task.sleep(for: .milliseconds(120))
-
-        let unread = try env.tasks.listInbox(taskId: task.id, state: .unread)
+        var unread: [InboxMessage] = []
+        for _ in 0..<25 {
+            unread = try env.tasks.listInbox(taskId: task.id, state: .unread)
+            if unread.contains(where: { $0.ref.hasPrefix("budget:global:") && $0.level == .warn }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         #expect(unread.contains(where: { $0.ref.hasPrefix("budget:global:") && $0.level == .warn }))
     }
 }

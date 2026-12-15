@@ -1086,6 +1086,23 @@ struct PiTaskCLI {
                 print("Deleted log stream \(id)")
             }
 
+        case "clean", "purge":
+            let reconciled = (try? env.logs.reconcileExitedProcesses()) ?? 0
+            let removed: Int
+            if parsed.hasFlag("all-finished") || parsed.hasFlag("all") {
+                removed = try env.logs.purgeFinished(taskId: parsed.option("task"))
+            } else {
+                let days = parsed.option("days").flatMap(Int.init) ?? 14
+                removed = try env.logs.purgeExpired(olderThanDays: days)
+            }
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed")
+            struct LogCleanResult: Codable { let reconciled: Int; let removed: Int }
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(LogCleanResult(reconciled: reconciled, removed: removed))
+            } else {
+                print("Reconciled \(reconciled) exited stream(s), removed \(removed) finished log stream(s).")
+            }
+
         default:
             throw PiTaskError.invalidInput("Unknown `log` subcommand '\(sub)'.")
         }

@@ -66,6 +66,9 @@ public final class PiTaskAppState {
     var sessionRetentionDays = UserDefaults.standard.object(forKey: "PiTask.sessionRetentionDays") as? Int ?? 7 {
         didSet { UserDefaults.standard.set(max(0, sessionRetentionDays), forKey: "PiTask.sessionRetentionDays") }
     }
+    var logRetentionDays = UserDefaults.standard.object(forKey: "PiTask.logRetentionDays") as? Int ?? 14 {
+        didSet { UserDefaults.standard.set(max(0, logRetentionDays), forKey: "PiTask.logRetentionDays") }
+    }
     public var taskTree: [TaskTreeNode] = []
     public var allTaskTree: [TaskTreeNode] = []
     public var allTasks: [TaskRecord] = []
@@ -236,8 +239,12 @@ public final class PiTaskAppState {
         reloadAll()
         do { try env.sessions.resumePendingCleanup() } catch { errorBanner = error.localizedDescription }
         cleanExpiredSessions()
+        cleanExpiredLogStreams()
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.cleanExpiredSessions() }
+            Task { @MainActor in
+                self?.cleanExpiredSessions()
+                self?.cleanExpiredLogStreams()
+            }
         }
         remoteReplyBridge.setApprovalsEnabled(UserDefaults.standard.bool(forKey: Self.remoteApprovalsEnabledKey))
         remoteReplyBridge.setEnabled(UserDefaults.standard.bool(forKey: Self.remoteReplyEnabledKey))
@@ -777,17 +784,46 @@ public final class PiTaskAppState {
         (try? env.subscriptions.listDeliveries(subscriptionId: subscriptionId, limit: limit)) ?? []
     }
 
+    public func cleanExpiredLogStreams() {
+        let reconciled = (try? env.logs.reconcileExitedProcesses()) ?? 0
+        let purged = (try? env.logs.purgeExpired(olderThanDays: logRetentionDays)) ?? 0
+        if reconciled > 0 || purged > 0 {
+            reloadAll()
+        }
+    }
+
+    public func purgeFinishedLogStreams(taskId: String? = nil) {
+        do {
+            _ = try env.logs.reconcileExitedProcesses()
+            let removed = try env.logs.purgeFinished(taskId: taskId)
+            if removed > 0 {
+                reloadAll()
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
     private func startSubscriptionExpirySweeper() {
         subscriptionSweepTask?.cancel()
         subscriptionSweepTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard !Task.isCancelled, let self else { break }
+                var changed = false
+                if let reconciled = try? self.env.logs.reconcileExitedProcesses(), reconciled > 0 {
+                    changed = true
+                }
                 if let expired = try? self.env.subscriptions.sweepExpired(), !expired.isEmpty {
+                    changed = true
                     self.reloadAll()
                     for item in expired where item.onTimeout == .notify {
                         _ = await self.wakeCoordinator.handleSubscriptionTimeout(item)
                     }
+                    continue
+                }
+                if changed {
+                    self.reloadAll()
                 }
             }
         }

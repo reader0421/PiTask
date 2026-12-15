@@ -207,7 +207,17 @@ struct GlobalLogsWindowView: View {
                             showDot: true
                         )
                     }
+                    let finishedCount = appState.allLogStreams.filter { $0.status != .active }.count
+                    if finishedCount > 0 {
+                        Button {
+                            appState.purgeFinishedLogStreams()
+                        } label: {
+                            Label(L10n.t("清理已结束 (\(finishedCount))", "Clean Finished (\(finishedCount))"), systemImage: "trash")
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                    }
                     Button {
+                        appState.cleanExpiredLogStreams()
                         appState.reloadAll()
                     } label: {
                         Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")

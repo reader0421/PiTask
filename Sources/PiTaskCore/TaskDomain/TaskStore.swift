@@ -377,6 +377,8 @@ public final class TaskStore: Sendable {
                 "UPDATE tasks SET needs_review = 0 WHERE id = ?;",
                 bindings: [.text(task.id)]
             )
+            let logStore = LogStreamStore(db: db, paths: paths)
+            _ = try? logStore.finishForCompletedTask(taskId: task.id, now: now)
         }
 
         try snapshots.exportTasks(from: db)

@@ -280,4 +280,37 @@ struct SubscriptionTests {
             #expect(t1.elapsed < totalElapsed - 0.15)
         }
     }
+
+    @Test("LogStreamStore reconciles exited PIDs, finishes streams on task done, and purges expired/finished files")
+    func logStreamLifecycleAndCleanup() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Log Cleanup Task")
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+        // 1. Exited PID stream reconciles to finished
+        let deadPid: Int32 = 999_991
+        let s1 = try env.logs.create(taskId: task.id, title: "Dead PID Stream", pid: deadPid, now: t0)
+        try Data("hello\n".utf8).write(to: URL(fileURLWithPath: s1.filePath))
+        let reconciled = try env.logs.reconcileExitedProcesses(now: t0.addingTimeInterval(60))
+        #expect(reconciled == 1)
+        #expect(try env.logs.get(id: s1.id)?.status == .finished)
+
+        // 2. Expired finished stream is purged along with its disk file
+        let purged = try env.logs.purgeExpired(olderThanDays: 7, now: t0.addingTimeInterval(8 * 86_400))
+        #expect(purged == 1)
+        #expect(try env.logs.get(id: s1.id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: s1.filePath))
+
+        // 3. Task completion finishes remaining active stream without live PID, then purgeFinished removes it
+        let s2 = try env.logs.create(taskId: task.id, title: "Task Bound Stream", now: t0)
+        _ = try env.tasks.updateTask(task.id, status: .done, now: t0.addingTimeInterval(120))
+        #expect(try env.logs.get(id: s2.id)?.status == .finished)
+
+        let cleaned = try env.logs.purgeFinished(taskId: task.id)
+        #expect(cleaned == 1)
+        #expect(try env.logs.list(taskId: task.id, includeArchived: true).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: s2.filePath))
+    }
 }

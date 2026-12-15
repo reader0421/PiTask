@@ -289,6 +289,104 @@ public final class LogStreamStore: Sendable {
         }
     }
 
+    /// Transitions any `active` log stream whose registered POSIX PID has exited to `finished`.
+    @discardableResult
+    public func reconcileExitedProcesses(now: Date = Date()) throws -> Int {
+        let active = try list(status: .active, includeArchived: false)
+        let nowStr = ISO8601Clock.nowString(date: now)
+        var updated = 0
+        for rec in active {
+            guard let pid = rec.pid, LogStreamRecord.probeProcessAlive(pid) == false else { continue }
+            try db.execute(
+                """
+                UPDATE log_streams
+                SET status = 'finished', updated_at = ?, finished_at = COALESCE(finished_at, ?)
+                WHERE id = ? AND status = 'active';
+                """,
+                bindings: [.text(nowStr), .text(nowStr), .text(rec.id)]
+            )
+            updated += 1
+        }
+        return updated
+    }
+
+    /// Marks `active` streams without a live PID under a completed/archived task as `finished`.
+    @discardableResult
+    public func finishForCompletedTask(taskId: String, now: Date = Date()) throws -> Int {
+        let active = try list(taskId: taskId, status: .active, includeArchived: false)
+        let nowStr = ISO8601Clock.nowString(date: now)
+        var updated = 0
+        for rec in active {
+            if let pid = rec.pid, LogStreamRecord.probeProcessAlive(pid) == true {
+                continue
+            }
+            try db.execute(
+                """
+                UPDATE log_streams
+                SET status = 'finished', updated_at = ?, finished_at = COALESCE(finished_at, ?)
+                WHERE id = ? AND status = 'active';
+                """,
+                bindings: [.text(nowStr), .text(nowStr), .text(rec.id)]
+            )
+            updated += 1
+        }
+        return updated
+    }
+
+    /// Deletes non-active log streams (and their disk files) older than `days` days.
+    @discardableResult
+    public func purgeExpired(olderThanDays days: Int, now: Date = Date()) throws -> Int {
+        guard days > 0 else { return 0 }
+        let cutoff = ISO8601Clock.nowString(date: now.addingTimeInterval(-Double(days) * 86_400))
+        let rows = try db.query(
+            """
+            SELECT id, file_path FROM log_streams
+            WHERE status != 'active' AND COALESCE(finished_at, updated_at) <= ?;
+            """,
+            bindings: [.text(cutoff)]
+        )
+        guard !rows.isEmpty else { return 0 }
+        let fm = FileManager.default
+        var removed = 0
+        for row in rows {
+            let id = try row.string("id")
+            let path = try row.string("file_path")
+            try db.execute("DELETE FROM log_streams WHERE id = ?;", bindings: [.text(id)])
+            if fm.fileExists(atPath: path) {
+                try? fm.removeItem(atPath: path)
+            }
+            removed += 1
+        }
+        return removed
+    }
+
+    /// Deletes all finished/failed/archived log streams (and their disk files), optionally scoped to one task.
+    @discardableResult
+    public func purgeFinished(taskId: String? = nil) throws -> Int {
+        let rows: [SQLiteRow]
+        if let taskId, !taskId.isEmpty {
+            rows = try db.query(
+                "SELECT id, file_path FROM log_streams WHERE task_id = ? AND status != 'active';",
+                bindings: [.text(taskId)]
+            )
+        } else {
+            rows = try db.query("SELECT id, file_path FROM log_streams WHERE status != 'active';")
+        }
+        guard !rows.isEmpty else { return 0 }
+        let fm = FileManager.default
+        var removed = 0
+        for row in rows {
+            let id = try row.string("id")
+            let path = try row.string("file_path")
+            try db.execute("DELETE FROM log_streams WHERE id = ?;", bindings: [.text(id)])
+            if fm.fileExists(atPath: path) {
+                try? fm.removeItem(atPath: path)
+            }
+            removed += 1
+        }
+        return removed
+    }
+
     /// Reads the tail lines of a managed log stream without loading huge files into memory.
     public func tail(id: String, lines: Int = 100, maxBytes: Int = 256 * 1024) throws -> LogTailResult {
         let rec = try require(id: id)
