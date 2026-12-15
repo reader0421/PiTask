@@ -142,6 +142,13 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1060, height: 680)
 
+        Window(L10n.t("订阅通道", "Subscription Channels"), id: "global-subscriptions") {
+            GlobalSubscriptionsWindowView(appState: appState)
+                .pitaskWindowChrome()
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 980, height: 640)
+
         Window(L10n.t("代码", "Code"), id: "code-workspace") {
             CodeWorkspaceWindowView()
                 .environment(appState)

@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 6
+    public static let currentVersion: Int32 = 7
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -69,8 +69,56 @@ public enum PiTaskSchema {
                 }
                 try db.execute("PRAGMA user_version = 6;")
             }
+            current = 6
+        }
+        if current < 7 {
+            try db.inTransaction {
+                guard try db.userVersion() < 7 else { return }
+                let wakeCols = try db.query("PRAGMA table_info(task_wake_events)").map { try $0.string("name") }
+                if !wakeCols.contains("wake_source_kind") {
+                    try db.execute("ALTER TABLE task_wake_events ADD COLUMN wake_source_kind TEXT NOT NULL DEFAULT 'passive_inbox';")
+                }
+                try db.executeScript(schemaV7)
+                try db.execute("PRAGMA user_version = 7;")
+            }
         }
     }
+
+    private static let schemaV7 = """
+    CREATE TABLE IF NOT EXISTS task_subscriptions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'oneshot',
+        status TEXT NOT NULL DEFAULT 'active',
+        match_ref TEXT NOT NULL DEFAULT '',
+        resume_hint TEXT NOT NULL DEFAULT '',
+        max_deliveries INTEGER NOT NULL DEFAULT 30,
+        delivery_count INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        on_timeout TEXT NOT NULL DEFAULT 'notify',
+        fulfilled_at TEXT,
+        last_delivery_at TEXT,
+        last_summary TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_subscriptions_status_task ON task_subscriptions(status, task_id);
+    CREATE INDEX IF NOT EXISTS idx_task_subscriptions_expires ON task_subscriptions(status, expires_at);
+
+    CREATE TABLE IF NOT EXISTS task_subscription_deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id TEXT NOT NULL REFERENCES task_subscriptions(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        level TEXT NOT NULL DEFAULT 'ok',
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL DEFAULT 'external',
+        delivered_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_sub_deliveries_sub ON task_subscription_deliveries(subscription_id, id DESC);
+    """
 
     // Separate runtime FK: existing task rows, stream IDs and delete cascades stay untouched.
     private static let schemaV5 = """

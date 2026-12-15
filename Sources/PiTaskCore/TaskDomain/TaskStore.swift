@@ -368,6 +368,11 @@ public final class TaskStore: Sendable {
         // Purge task-scoped secrets marked purge_on_task_done when transitioning to done/archived
         if (task.status == .done || task.status == .archived) && (oldStatus != .done && oldStatus != .archived) {
             _ = secrets.purgeForCompletedTask(taskId: task.id)
+            let cancelNow = ISO8601Clock.nowString(date: now)
+            _ = try? db.execute(
+                "UPDATE task_subscriptions SET status = 'cancelled', updated_at = ? WHERE task_id = ? AND status = 'active';",
+                bindings: [.text(cancelNow), .text(task.id)]
+            )
         }
 
         try snapshots.exportTasks(from: db)

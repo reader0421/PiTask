@@ -191,11 +191,19 @@ public struct PiTaskToolCapsuleView: View {
     @State private var showRawJSON = false
 
     private let openOutput: ((String?) -> Void)?
-    public init(toolName: String, summary: String, isError: Bool = false, openOutput: ((String?) -> Void)? = nil) {
+    private let openSubscription: ((String?) -> Void)?
+    public init(
+        toolName: String,
+        summary: String,
+        isError: Bool = false,
+        openOutput: ((String?) -> Void)? = nil,
+        openSubscription: ((String?) -> Void)? = nil
+    ) {
         self.toolName = toolName
         self.summary = summary
         self.isError = isError
         self.openOutput = toolName == "pitask_log" && !isError ? openOutput : nil
+        self.openSubscription = toolName == "pitask_subscribe" && !isError ? openSubscription : nil
     }
 
     private var parsedJSON: [String: Any]? {
@@ -216,6 +224,9 @@ public struct PiTaskToolCapsuleView: View {
                 if let openOutput {
                     let record = parsedJSON?["data"] as? [String: Any] ?? parsedJSON
                     openOutput(record?["id"] as? String ?? record?["log_id"] as? String)
+                } else if let openSubscription {
+                    let subObj = parsedJSON?["subscription"] as? [String: Any] ?? parsedJSON
+                    openSubscription(subObj?["id"] as? String)
                 } else if canExpand {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         expanded.toggle()
@@ -246,7 +257,7 @@ public struct PiTaskToolCapsuleView: View {
                             .truncationMode(.tail)
                     }
                     Spacer(minLength: 4)
-                    if openOutput != nil {
+                    if openOutput != nil || openSubscription != nil {
                         Image(systemName: "arrow.up.forward.square")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.tertiary)
@@ -262,8 +273,8 @@ public struct PiTaskToolCapsuleView: View {
             .buttonStyle(.plain)
 
             .contextMenu {
-                if openOutput != nil && canExpand {
-                    Button(L10n.t("切换输出详情", "Toggle output details")) { expanded.toggle() }
+                if (openOutput != nil || openSubscription != nil) && canExpand {
+                    Button(L10n.t("切换详情", "Toggle details")) { expanded.toggle() }
                 }
             }
             if expanded && canExpand {
@@ -723,6 +734,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
         case "pitask_handoff": return "bolt.horizontal.circle.fill"
         case "pitask_log": return "terminal.fill"
+        case "pitask_subscribe": return "antenna.radiowaves.left.and.right"
         case "pitask_secret_request", "pitask_secret_exec": return "key.fill"
         default: return nil
         }
@@ -735,7 +747,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_checkpoint": return PiTaskTheme.okColor
         case "pitask_inbox_send", "pitask_inbox_ack", "pitask_subtask_spawn": return PiTaskTheme.warnColor
         case "pitask_handoff": return PiTaskModuleAccent.task.color
-        case "pitask_log", "pitask_secret_request", "pitask_secret_exec": return PiTaskTheme.accent
+        case "pitask_log", "pitask_subscribe", "pitask_secret_request", "pitask_secret_exec": return PiTaskTheme.accent
         default: return .secondary
         }
     }
@@ -744,7 +756,7 @@ public struct PiTaskToolCapsuleView: View {
         if isError { return PiTaskTheme.errorColor }
         switch toolName {
         case "pitask_milestone", "pitask_checkpoint", "pitask_inbox_send", "pitask_inbox_ack",
-             "pitask_subtask_spawn", "pitask_handoff", "pitask_log", "pitask_secret_request", "pitask_secret_exec":
+             "pitask_subtask_spawn", "pitask_handoff", "pitask_log", "pitask_subscribe", "pitask_secret_request", "pitask_secret_exec":
             return accentColor
         default:
             return .secondary
@@ -764,6 +776,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_list": return L10n.t("结构化清单", "Structured List")
         case "pitask_handoff": return L10n.t("结构化交接", "Structured Handoff")
         case "pitask_log": return L10n.t("实时输出", "Live Output")
+        case "pitask_subscribe": return L10n.t("订阅通道", "Subscription")
         case "pitask_history_search": return L10n.t("检索历史对话", "History Search")
         case "pitask_history_read": return L10n.t("展开历史片段", "History Read")
         case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")

@@ -1382,6 +1382,71 @@ function registerStreamTools(pi: any) {
   });
 
   pi.registerTool({
+    name: "pitask_subscribe",
+    label: "PiTask Subscription Channel",
+    description:
+      "Allocate and manage active subscription channels (oneshot or persistent) so external scripts, CI pipelines, or webhooks can push completion/progress events directly back into this task and wake it immediately without passive inbox budget caps. Call action='create' to get a channel ID and ready-to-use `emit_command` (`pitask sub emit <id> --summary ...`).",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["create", "list", "cancel"],
+          description: "Operation to perform on subscription channels",
+        },
+        title: { type: "string", description: "Human-readable channel title (required for action=create)" },
+        subscription_id: { type: "string", description: "Subscription ID (required for action=cancel; optional custom ID for create)" },
+        mode: {
+          type: "string",
+          enum: ["oneshot", "persistent"],
+          description: "oneshot (default, auto-closes after first delivery) or persistent (allows multiple deliveries until --close, max_deliveries, or TTL expiry)",
+        },
+        ttl: { type: "string", description: "Time-to-live before expiry, e.g. '30m', '2h', '1d' (default: '2h')" },
+        on_timeout: {
+          type: "string",
+          enum: ["notify", "silent"],
+          description: "notify (default, wakes task once on expiry) or silent (expires quietly)",
+        },
+        resume_hint: { type: "string", description: "Optional note reminding what to do when this subscription fires" },
+        match_ref: { type: "string", description: "Optional inbox ref (or prefix ending with '*') to also route matching inbox messages into this fast-path channel" },
+        max_deliveries: { type: "number", description: "Optional max delivery cap for persistent mode (default: 30)" },
+        status: {
+          type: "string",
+          enum: ["active", "fulfilled", "expired", "cancelled"],
+          description: "Optional status filter for action=list",
+        },
+        all_tasks: { type: "boolean", description: "When action=list, list subscriptions across all tasks" },
+      },
+      required: ["action"],
+    },
+    async execute(_id: string, params: any) {
+      if (params.action === "create") {
+        const args = ["sub", "create", "--task", PITASK_TASK_ID, "--title", String(params.title || "")];
+        if (params.subscription_id) args.push("--id", String(params.subscription_id));
+        if (params.mode) args.push("--mode", String(params.mode));
+        if (params.ttl) args.push("--ttl", String(params.ttl));
+        if (params.on_timeout) args.push("--on-timeout", String(params.on_timeout));
+        if (params.resume_hint) args.push("--resume-hint", String(params.resume_hint));
+        if (params.match_ref) args.push("--match-ref", String(params.match_ref));
+        if (typeof params.max_deliveries === "number" && Number.isFinite(params.max_deliveries)) {
+          args.push("--max-deliveries", String(Math.round(params.max_deliveries)));
+        }
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "list") {
+        const args = ["sub", "list"];
+        if (!params.all_tasks) args.push("--task", PITASK_TASK_ID);
+        if (params.status) args.push("--status", String(params.status));
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "cancel") {
+        return textResult(await runPiTask(["sub", "cancel", String(params.subscription_id || "")]));
+      }
+      throw new Error(`Unsupported pitask_subscribe action: ${params.action}`);
+    },
+  });
+
+  pi.registerTool({
     name: "pitask_history_search",
     label: "PiTask History Search",
     description:

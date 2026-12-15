@@ -590,10 +590,19 @@ struct TaskStreamCenterView: View {
         case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError, images, _):
             VStack(alignment: .leading, spacing: 8) {
                 if isPiTaskTool {
-                    PiTaskToolCapsuleView(toolName: toolName, summary: summary, isError: isError) { id in
-                        guard let task = appState.selectedTaskId else { return }
-                        appState.outputRequest = .init(task: task, stream: id)
-                    }
+                    PiTaskToolCapsuleView(
+                        toolName: toolName,
+                        summary: summary,
+                        isError: isError,
+                        openOutput: { id in
+                            guard let task = appState.selectedTaskId else { return }
+                            appState.outputRequest = .init(task: task, stream: id)
+                        },
+                        openSubscription: { id in
+                            guard let task = appState.selectedTaskId else { return }
+                            appState.subscriptionRequest = .init(task: task, subscriptionId: id)
+                        }
+                    )
                 } else {
                     StandardToolActivityRow(toolName: toolName, summary: summary, isError: isError)
                 }
@@ -624,9 +633,42 @@ struct TaskStreamCenterView: View {
     @ViewBuilder
     private func floatingComposer(taskId: String, status: TaskStreamStatus, hasAnchorRail: Bool) -> some View {
         let compacting = appState.isCompactingByTask[taskId] == true
+        let activeSubs = appState.activeSubscriptions(for: taskId)
         let isEmpty = compacting || (composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachedPaths.isEmpty)
 
         VStack(spacing: 0) {
+            if !compacting, let firstSub = activeSubs.first {
+                Button {
+                    appState.subscriptionRequest = .init(task: taskId, subscriptionId: firstSub.id)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(PiTaskTheme.accent)
+                        if activeSubs.count == 1 {
+                            Text(L10n.t("等待订阅 · \(firstSub.title)", "Waiting · \(firstSub.title)"))
+                                .fontWeight(.medium)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        } else {
+                            Text(L10n.t("等待 \(activeSubs.count) 个订阅通道 · \(firstSub.title)", "Waiting on \(activeSubs.count) subscriptions"))
+                                .fontWeight(.medium)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        Text("(\(firstSub.mode == .oneshot ? L10n.t("一次性", "1x") : L10n.t("持续", "∞")))")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 11.5))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(PiTaskTheme.accent.opacity(0.32), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.06), radius: 5, y: 2)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 7)
+            }
             if compacting {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)

@@ -80,6 +80,21 @@ public actor InboxWakeCoordinator {
             return false
         }
 
+        // 1b. Fast-path: if this inbox ref matches an active subscription channel, route through
+        // the active subscription wake path (bypasses manual policy, quiet hours, and daily budget).
+        if !result.message.ref.isEmpty,
+           let matched = try? env.subscriptions.matchAndEmitByRef(
+               taskId: result.message.toTaskId,
+               ref: result.message.ref,
+               summary: result.message.summary,
+               level: result.message.level,
+               actor: result.message.fromTaskId.isEmpty ? result.message.actor : result.message.fromTaskId,
+               now: nowProvider()
+           )
+        {
+            return await handleSubscriptionDelivery(matched)
+        }
+
         let targetTask = try env.tasks.requireTask(result.message.toTaskId)
         guard shouldWake(task: targetTask, message: result.message, override: wakeOverride) else {
             return false
@@ -148,6 +163,113 @@ public actor InboxWakeCoordinator {
         }
     }
 
+    /// Immediately wakes the task for an active subscription channel delivery.
+    /// Bypasses passive inbox budget limits, quiet hours, manual wake policy, and debounce.
+    /// Cost incurred by subscription wakes is tagged `wake_source_kind = 'subscription'` and excluded from passive daily budgets.
+    @discardableResult
+    public func handleSubscriptionDelivery(_ result: SubscriptionEmitResult) async -> Bool {
+        let sub = result.subscription
+        let delivery = result.delivery
+        let taskId = sub.taskId
+        guard let task = try? env.tasks.requireTask(taskId),
+              task.status != .archived, task.status != .done
+        else { return false }
+
+        let triggerSource = "sub:\(sub.id):\(delivery.sequence)"
+        if let existing = try? env.db.query(
+            "SELECT 1 FROM task_wake_events WHERE task_id = ? AND trigger_source = ? LIMIT 1;",
+            bindings: [.text(taskId), .text(triggerSource)]
+        ), !existing.isEmpty {
+            return false
+        }
+
+        let nowStr = ISO8601Clock.nowString(date: nowProvider())
+        do {
+            try env.db.execute(
+                "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd, wake_source_kind) VALUES (?, ?, ?, 0, 'subscription');",
+                bindings: [.text(taskId), .text(triggerSource), .text(nowStr)]
+            )
+        } catch { return false }
+
+        let wakeMessage = formatSubscriptionWakeMessage(result: result)
+        return await dispatchImmediateWake(taskId: taskId, wakeMessage: wakeMessage)
+    }
+
+    /// Wakes the task once when an active subscription expires with `on_timeout == .notify`.
+    @discardableResult
+    public func handleSubscriptionTimeout(_ expired: TaskSubscriptionRecord) async -> Bool {
+        guard expired.onTimeout == .notify else { return false }
+        let taskId = expired.taskId
+        guard let task = try? env.tasks.requireTask(taskId),
+              task.status != .archived, task.status != .done
+        else { return false }
+
+        let triggerSource = "sub-timeout:\(expired.id)"
+        if let existing = try? env.db.query(
+            "SELECT 1 FROM task_wake_events WHERE task_id = ? AND trigger_source = ? LIMIT 1;",
+            bindings: [.text(taskId), .text(triggerSource)]
+        ), !existing.isEmpty {
+            return false
+        }
+
+        let nowStr = ISO8601Clock.nowString(date: nowProvider())
+        do {
+            try env.db.execute(
+                "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd, wake_source_kind) VALUES (?, ?, ?, 0, 'subscription');",
+                bindings: [.text(taskId), .text(triggerSource), .text(nowStr)]
+            )
+        } catch { return false }
+
+        var lines: [String] = [
+            "[PiTask Subscription Expired] Active subscription channel timed out without receiving a completion event.",
+            "- Channel: \(expired.id) (\(expired.title))",
+            "- Mode: \(expired.mode.rawValue) | Deliveries received: \(expired.deliveryCount)",
+            "- Expired at: \(expired.expiresAt)",
+        ]
+        if !expired.resumeHint.isEmpty {
+            lines.append("- Resume hint: \(expired.resumeHint)")
+        }
+        return await dispatchImmediateWake(taskId: taskId, wakeMessage: lines.joined(separator: "\n"))
+    }
+
+    private func dispatchImmediateWake(taskId: String, wakeMessage: String) async -> Bool {
+        let currentStatus = await runtime.status(for: taskId)
+        do {
+            if currentStatus == .running {
+                _ = try await runtime.followUp(taskId: taskId, message: wakeMessage)
+                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "follow_up", unreadCount: 1))
+            } else {
+                _ = try await runtime.prompt(taskId: taskId, message: wakeMessage)
+                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "prompt", unreadCount: 1))
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func formatSubscriptionWakeMessage(result: SubscriptionEmitResult) -> String {
+        let sub = result.subscription
+        let d = result.delivery
+        let modeDesc = sub.mode == .oneshot
+            ? "oneshot (now closed)"
+            : "persistent (#\(d.sequence)/\(sub.maxDeliveries), \(result.channelClosed ? "now closed" : "still open"))"
+        var lines: [String] = [
+            "[PiTask Subscription Delivery] An active subscription channel you registered received an event.",
+            "- Channel: \(sub.id) — \(sub.title) [\(modeDesc)]",
+            "- Level: \(d.level.rawValue) | Actor: \(d.actor)",
+            "- Summary: \(d.summary)",
+        ]
+        if !d.payloadJson.isEmpty {
+            let trimmedPayload = String(d.payloadJson.prefix(4000))
+            lines.append("- Payload:\n\(trimmedPayload)")
+        }
+        if !sub.resumeHint.isEmpty {
+            lines.append("- Resume hint: \(sub.resumeHint)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     public func dailyWakeCost(taskId: String? = nil, now: Date = Date()) -> Double {
         let startOfDay = Calendar.current.startOfDay(for: now)
         let startStr = ISO8601Clock.nowString(date: startOfDay)
@@ -155,12 +277,12 @@ public actor InboxWakeCoordinator {
             let rows: [SQLiteRow]
             if let taskId {
                 rows = try env.db.query(
-                    "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM task_wake_events WHERE task_id = ? AND occurred_at >= ?;",
+                    "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM task_wake_events WHERE task_id = ? AND occurred_at >= ? AND wake_source_kind = 'passive_inbox';",
                     bindings: [.text(taskId), .text(startStr)]
                 )
             } else {
                 rows = try env.db.query(
-                    "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM task_wake_events WHERE occurred_at >= ?;",
+                    "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM task_wake_events WHERE occurred_at >= ? AND wake_source_kind = 'passive_inbox';",
                     bindings: [.text(startStr)]
                 )
             }
@@ -260,7 +382,7 @@ public actor InboxWakeCoordinator {
         let nowStr = ISO8601Clock.nowString(date: now)
         do {
             try env.db.execute(
-                "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd) VALUES (?, ?, ?, 0);",
+                "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd, wake_source_kind) VALUES (?, ?, ?, 0, 'passive_inbox');",
                 bindings: [.text(taskId), .text(triggerSource), .text(nowStr)]
             )
         } catch { return }

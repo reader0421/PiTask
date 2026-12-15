@@ -6,6 +6,7 @@ import SwiftUI
 private enum InspectorTab: String, CaseIterable, Identifiable {
     case overview
     case logs
+    case subscriptions
     case files
     case milestones
     case checkpoints
@@ -19,6 +20,7 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return L10n.t("概览", "Overview")
         case .logs: return L10n.t("输出", "Output")
+        case .subscriptions: return L10n.t("订阅", "Subs")
         case .files: return L10n.t("文件", "Files")
         case .milestones: return L10n.t("里程碑", "Milestones")
         case .checkpoints: return L10n.t("检查点", "Checkpoints")
@@ -164,6 +166,8 @@ struct TaskInspectorPaneView: View {
                                 overviewTab(brief)
                             case .logs:
                                 EmptyView()
+                            case .subscriptions:
+                                TaskSubscriptionsTabView(appState: appState, taskId: brief.task.id)
                             case .files:
                                 filesTab(brief)
                             case .milestones:
@@ -191,6 +195,10 @@ struct TaskInspectorPaneView: View {
                 guard !isStandaloneWindow, request?.task == brief.task.id else { return }
                 if temporary { sessionTab = .logs; appState.outputRequest = nil }
                 else { tab = .logs }
+            }
+            .onChange(of: appState.subscriptionRequest, initial: true) { _, request in
+                guard !isStandaloneWindow, request?.task == brief.task.id, !temporary else { return }
+                tab = .subscriptions
             }
             .onChange(of: appState.requestedInspectorFileURL) { _, _ in
                 consumeRequestedInspectorFile(taskDir: brief.taskDir)
@@ -254,6 +262,11 @@ struct TaskInspectorPaneView: View {
         case .logs:
             let count = appState.logStreams(for: brief.task.id).count
             return count > 0 ? "\(count)" : nil
+        case .subscriptions:
+            let active = appState.activeSubscriptions(for: brief.task.id).count
+            let total = appState.allSubscriptions.filter { $0.taskId == brief.task.id }.count
+            if active > 0 { return "\(active)" }
+            return total > 0 ? "\(total)" : nil
         case .files:
             let count = fileTreeNodes.reduce(0) { $0 + $1.fileCount }
             return count > 0 ? "\(count)" : nil

@@ -228,3 +228,44 @@ struct GlobalLogsWindowView: View {
         .frame(minWidth: 900, minHeight: 580)
     }
 }
+
+struct GlobalSubscriptionsWindowView: View {
+    @Bindable var appState: PiTaskAppState
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PiTaskWindowHeader(
+                title: L10n.t("订阅通道", "Subscription Channels"),
+                subtitle: L10n.t("跨任务主动订阅通道 · 收到投递立即唤醒（不占被动日预算）", "Active subscription channels across tasks · Instant wake without passive budget caps"),
+                module: .task
+            ) {
+                HStack(spacing: 6) {
+                    if appState.activeSubscriptionsCount > 0 {
+                        PiTaskStatusBadge(
+                            L10n.t("等待中 \(appState.activeSubscriptionsCount)", "Active \(appState.activeSubscriptionsCount)"),
+                            tone: .info,
+                            showDot: true
+                        )
+                    }
+                    Button {
+                        appState.reloadAll()
+                    } label: {
+                        Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut("r", modifiers: .command)
+                }
+            }
+
+            GlobalSubscriptionsView(appState: appState) { taskId in
+                appState.selectedTaskId = taskId
+                openWindow(id: "task-workspace")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(PiTaskTheme.canvasBackground)
+        .frame(minWidth: 900, minHeight: 580)
+    }
+}

@@ -83,6 +83,19 @@ struct TaskWorkspaceWindowView: View {
                     .buttonStyle(PiTaskGhostButtonStyle())
 
                     Button {
+                        openWindow(id: "global-subscriptions")
+                    } label: {
+                        Label(
+                            appState.activeSubscriptionsCount > 0
+                                ? L10n.t("订阅 (\(appState.activeSubscriptionsCount))", "Subs (\(appState.activeSubscriptionsCount))")
+                                : L10n.t("订阅", "Subs"),
+                            systemImage: "antenna.radiowaves.left.and.right"
+                        )
+                        .foregroundStyle(appState.activeSubscriptionsCount > 0 ? PiTaskTheme.accent : .primary)
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
+                    Button {
                         openWindow(id: "code-workspace")
                     } label: {
                         Label(L10n.t("代码", "Code"), systemImage: "chevron.left.forwardslash.chevron.right")
@@ -239,6 +252,13 @@ struct TaskWorkspaceWindowView: View {
         }
         .onChange(of: appState.requestedInspectorFileURL) { _, newURL in
             if newURL != nil, !showInspector {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    showInspector = true
+                }
+            }
+        }
+        .onChange(of: appState.subscriptionRequest) { _, req in
+            if req != nil, !showInspector {
                 withAnimation(.easeInOut(duration: 0.16)) {
                     showInspector = true
                 }

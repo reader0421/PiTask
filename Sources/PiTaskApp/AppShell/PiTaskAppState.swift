@@ -45,6 +45,7 @@ public final class PiTaskAppState {
         self?.handleRemoteReply(action) ?? .unavailable
     }
     private var runtimeEventTask: Task<Void, Never>?
+    private var subscriptionSweepTask: Task<Void, Never>?
     private var wakeCostBaselineByTask: [String: Double] = [:]
     private var notificationDelegate: PiTaskNotificationDelegate?
 
@@ -71,6 +72,7 @@ public final class PiTaskAppState {
     private(set) var taskDirectory: [TaskRecord] = []
     public var allInboxItems: [InboxMessage] = []
     public var allLogStreams: [LogStreamRecord] = []
+    public var allSubscriptions: [TaskSubscriptionRecord] = []
     public var allTodos: [TodoRecord] = []
     public var allLists: [GlobalListSummary] = []
     public var lastRefreshedAt: String?
@@ -147,6 +149,12 @@ public final class PiTaskAppState {
         let stream: String?
     }
     var outputRequest: OutputRequest?
+    struct SubscriptionRequest: Equatable {
+        let nonce = UUID()
+        let task: String
+        let subscriptionId: String?
+    }
+    var subscriptionRequest: SubscriptionRequest?
     struct ComposerInsertRequest: Equatable {
         let nonce = UUID()
         let taskId: String
@@ -185,6 +193,7 @@ public final class PiTaskAppState {
 
         startIPCServer()
         startRuntimeEventListener()
+        startSubscriptionExpirySweeper()
         setupSystemNotifications()
         Task { await self.scheduler.startTicker() }
         reloadAll()
@@ -205,6 +214,7 @@ public final class PiTaskAppState {
             MainActor.assumeIsolated {
                 self.sessionHotKey.disable()
                 self.remoteReplyBridge.setEnabled(false)
+                self.subscriptionSweepTask?.cancel()
                 self.ipcServer?.stop()
                 self.cleanupEphemeralPromptInspectFiles()
             }
@@ -270,6 +280,14 @@ public final class PiTaskAppState {
         allLogStreams.filter { $0.status == .active }.count
     }
 
+    public var activeSubscriptionsCount: Int {
+        allSubscriptions.filter { $0.status == .active }.count
+    }
+
+    public func activeSubscriptions(for taskId: String) -> [TaskSubscriptionRecord] {
+        allSubscriptions.filter { $0.taskId == taskId && $0.status == .active }
+    }
+
     public func logStreams(for taskId: String, includeArchived: Bool = false) -> [LogStreamRecord] {
         allLogStreams.filter { rec in
             rec.taskId == taskId && (includeArchived || rec.status != .archived)
@@ -315,6 +333,7 @@ public final class PiTaskAppState {
             taskDirectory = try projectIdFilter == nil ? allTasks : env.tasks.listTasks()
             allInboxItems = (try? env.tasks.listAllInbox(limit: 500)) ?? []
             allLogStreams = (try? env.logs.list(includeArchived: true)) ?? []
+            allSubscriptions = (try? env.subscriptions.list(limit: 500)) ?? []
             allTodos = (try? env.todos.list()) ?? []
             allLists = (try? env.lists.listAll(includeArchived: true)) ?? []
             let rawTree = includeArchived ? fullTree : try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: false)
@@ -624,6 +643,93 @@ public final class PiTaskAppState {
             reloadAll()
         } catch {
             errorBanner = error.localizedDescription
+        }
+    }
+
+    // MARK: - Subscription Channel Actions
+
+    @discardableResult
+    public func createSubscription(
+        taskId: String,
+        title: String,
+        mode: SubscriptionMode = .oneshot,
+        ttlSeconds: Int = 7200,
+        onTimeout: SubscriptionTimeoutBehavior = .notify,
+        resumeHint: String = "",
+        matchRef: String = "",
+        maxDeliveries: Int = 30
+    ) -> TaskSubscriptionRecord? {
+        do {
+            let rec = try env.subscriptions.create(
+                taskId: taskId,
+                title: title,
+                mode: mode,
+                ttlSeconds: ttlSeconds,
+                onTimeout: onTimeout,
+                resumeHint: resumeHint,
+                matchRef: matchRef,
+                maxDeliveries: maxDeliveries
+            )
+            reloadAll()
+            return rec
+        } catch {
+            errorBanner = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func emitSubscription(
+        id: String,
+        summary: String,
+        level: CheckpointLevel = .ok,
+        payloadJson: String = "",
+        closeChannel: Bool = false,
+        actor: String = "user"
+    ) {
+        do {
+            let result = try env.subscriptions.emit(
+                subscriptionId: id,
+                summary: summary,
+                level: level,
+                payloadJson: payloadJson,
+                closeChannel: closeChannel,
+                actor: actor
+            )
+            reloadAll()
+            Task {
+                _ = await self.wakeCoordinator.handleSubscriptionDelivery(result)
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func cancelSubscription(id: String) {
+        do {
+            _ = try env.subscriptions.cancel(id: id)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func loadSubscriptionDeliveries(subscriptionId: String, limit: Int = 50) -> [SubscriptionDeliveryRecord] {
+        (try? env.subscriptions.listDeliveries(subscriptionId: subscriptionId, limit: limit)) ?? []
+    }
+
+    private func startSubscriptionExpirySweeper() {
+        subscriptionSweepTask?.cancel()
+        subscriptionSweepTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                if let expired = try? self.env.subscriptions.sweepExpired(), !expired.isEmpty {
+                    self.reloadAll()
+                    for item in expired where item.onTimeout == .notify {
+                        _ = await self.wakeCoordinator.handleSubscriptionTimeout(item)
+                    }
+                }
+            }
         }
     }
 
@@ -1349,6 +1455,24 @@ public final class PiTaskAppState {
                 }
                 if frame.event == "secret_updated", let tid = frame.taskId, self.taskAttentionByTask[tid] == .secretRequested {
                     self.taskAttentionByTask.removeValue(forKey: tid)
+                }
+                if frame.event == "subscription_emitted", let subId = frame.slotId {
+                    if let sub = try? self.env.subscriptions.get(id: subId) {
+                        let deliveries = (try? self.env.subscriptions.listDeliveries(subscriptionId: subId, limit: 10)) ?? []
+                        let targetDelivery = frame.value.flatMap(Int64.init).flatMap { did in
+                            deliveries.first(where: { $0.id == did })
+                        } ?? deliveries.first
+                        if let delivery = targetDelivery {
+                            let emitResult = SubscriptionEmitResult(
+                                subscription: sub,
+                                delivery: delivery,
+                                channelClosed: sub.status != .active
+                            )
+                            Task {
+                                _ = await self.wakeCoordinator.handleSubscriptionDelivery(emitResult)
+                            }
+                        }
+                    }
                 }
                 if frame.event == "inbox_received", let tid = frame.taskId {
                     self.hooks.dispatch(event: "inbox.received", taskId: tid)
