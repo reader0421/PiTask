@@ -90,8 +90,56 @@ public enum SecretRedactor {
     }
 }
 
+public enum SecretStdinFormat: String, Codable, Sendable, CaseIterable {
+    case raw
+    case env
+    case json
+    case yaml
+}
+
+public struct ExtraSecretBinding: Codable, Sendable, Equatable {
+    public var slotId: String
+    public var format: SecretStdinFormat?
+    public var envVar: String?
+
+    enum CodingKeys: String, CodingKey {
+        case slotId = "slot_id"
+        case format
+        case envVar = "env_var"
+    }
+
+    public init(slotId: String, format: SecretStdinFormat? = nil, envVar: String? = nil) {
+        self.slotId = slotId
+        self.format = format
+        self.envVar = envVar
+    }
+
+    /// Parses `<slot_id>` (injects env vars for `.env` slot) or `<slot_id>:<raw|env|json|yaml|file>=<ENV_VAR>`.
+    public static func parse(_ spec: String) throws -> ExtraSecretBinding {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw PiTaskError.invalidInput("Extra secret binding cannot be empty.")
+        }
+        guard let colon = trimmed.firstIndex(of: ":") else {
+            return ExtraSecretBinding(slotId: trimmed)
+        }
+        let slotId = String(trimmed[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhs = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !slotId.isEmpty, let eq = rhs.firstIndex(of: "=") else {
+            throw PiTaskError.invalidInput("Invalid --extra-slot '\(spec)'. Expected <slot_id> or <slot_id>:<raw|env|json|yaml|file>=<ENV_VAR>.")
+        }
+        let fmtRaw = String(rhs[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let envVar = String(rhs[rhs.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedFmt = fmtRaw == "file" ? "raw" : fmtRaw
+        guard !envVar.isEmpty, let format = SecretStdinFormat(rawValue: normalizedFmt) else {
+            throw PiTaskError.invalidInput("Invalid --extra-slot format '\(fmtRaw)' in '\(spec)'. Expected raw|file|env|json|yaml.")
+        }
+        return ExtraSecretBinding(slotId: slotId, format: format, envVar: envVar)
+    }
+}
+
 /// Runs a child command with secrets injected from an `EphemeralConfigSlot`,
-/// single-invocation `0600` temp file cleanup, and automatic output redaction (`[REDACTED:<KEY>]`).
+/// single-invocation `0600` temp file cleanup, optional zero-disk stdin piping, and automatic output redaction (`[REDACTED:<KEY>]`).
 public final class SecretExecutor: Sendable {
     public let store: EphemeralConfigStore
     public let paths: PiTaskPaths
@@ -99,6 +147,19 @@ public final class SecretExecutor: Sendable {
     public init(store: EphemeralConfigStore, paths: PiTaskPaths) {
         self.store = store
         self.paths = paths
+    }
+
+    private func renderContent(for slot: EphemeralConfigSlot, format: SecretStdinFormat) -> (content: String, ext: String) {
+        switch format {
+        case .raw:
+            return (slot.kind == .file ? slot.fileContent : slot.renderDotEnv(), slot.fileExtension)
+        case .env:
+            return (slot.kind == .env ? slot.renderDotEnv() : slot.fileContent, "env")
+        case .json:
+            return (slot.renderJSON(), "json")
+        case .yaml:
+            return (slot.renderYAML(), "yaml")
+        }
     }
 
     public func execute(
@@ -109,6 +170,8 @@ public final class SecretExecutor: Sendable {
         jsonFileVar: String? = nil,
         yamlFileVar: String? = nil,
         fileVar: String? = nil,
+        stdinFormat: SecretStdinFormat? = nil,
+        extraSlots: [ExtraSecretBinding] = [],
         redactOutput: Bool = true,
         now: Date = Date()
     ) throws -> SecretExecResult {
@@ -125,6 +188,7 @@ public final class SecretExecutor: Sendable {
 
         var env = ProcessInfo.processInfo.environment
         var tempFilesToClean: [URL] = []
+        var allInjectedSlots: [EphemeralConfigSlot] = [slot]
         defer {
             for url in tempFilesToClean {
                 try? FileManager.default.removeItem(at: url)
@@ -137,27 +201,49 @@ public final class SecretExecutor: Sendable {
             }
         }
         if let envFileVar, !envFileVar.isEmpty {
-            let content = slot.kind == .env ? slot.renderDotEnv() : slot.fileContent
-            let tmpURL = try writeEphemeralTempFile(content: content, ext: "env")
+            let rendered = renderContent(for: slot, format: .env)
+            let tmpURL = try writeEphemeralTempFile(content: rendered.content, ext: rendered.ext)
             tempFilesToClean.append(tmpURL)
             env[envFileVar] = tmpURL.path
         }
         if let jsonFileVar, !jsonFileVar.isEmpty {
-            let tmpURL = try writeEphemeralTempFile(content: slot.renderJSON(), ext: "json")
+            let rendered = renderContent(for: slot, format: .json)
+            let tmpURL = try writeEphemeralTempFile(content: rendered.content, ext: rendered.ext)
             tempFilesToClean.append(tmpURL)
             env[jsonFileVar] = tmpURL.path
         }
         if let yamlFileVar, !yamlFileVar.isEmpty {
-            let tmpURL = try writeEphemeralTempFile(content: slot.renderYAML(), ext: "yaml")
+            let rendered = renderContent(for: slot, format: .yaml)
+            let tmpURL = try writeEphemeralTempFile(content: rendered.content, ext: rendered.ext)
             tempFilesToClean.append(tmpURL)
             env[yamlFileVar] = tmpURL.path
         }
-
         if let fileVar, !fileVar.isEmpty {
-            let content = slot.kind == .file ? slot.fileContent : slot.renderDotEnv()
-            let tmpURL = try writeEphemeralTempFile(content: content, ext: slot.fileExtension)
+            let rendered = renderContent(for: slot, format: .raw)
+            let tmpURL = try writeEphemeralTempFile(content: rendered.content, ext: rendered.ext)
             tempFilesToClean.append(tmpURL)
             env[fileVar] = tmpURL.path
+        }
+
+        for extra in extraSlots {
+            guard let extraSlot = try store.get(id: extra.slotId, now: now) else {
+                throw PiTaskError.notFound("Extra secret slot '\(extra.slotId)' does not exist or has expired.")
+            }
+            guard extraSlot.status == .ready, extraSlot.missingRequiredKeys.isEmpty else {
+                let missing = extraSlot.missingRequiredKeys.joined(separator: ", ")
+                throw PiTaskError.notReady("Extra secret slot '\(extra.slotId)' is pending human input (missing: \(missing)).")
+            }
+            allInjectedSlots.append(extraSlot)
+            if let format = extra.format, let targetVar = extra.envVar, !targetVar.isEmpty {
+                let rendered = renderContent(for: extraSlot, format: format)
+                let tmpURL = try writeEphemeralTempFile(content: rendered.content, ext: rendered.ext)
+                tempFilesToClean.append(tmpURL)
+                env[targetVar] = tmpURL.path
+            } else if extraSlot.kind == .env {
+                for (k, v) in extraSlot.resolvedEnvMap {
+                    env[k] = v
+                }
+            }
         }
 
         let process = Process()
@@ -166,6 +252,14 @@ public final class SecretExecutor: Sendable {
         process.environment = env
         if let workingDirectory, !workingDirectory.isEmpty {
             process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory, isDirectory: true)
+        }
+
+        let stdinData: Data? = stdinFormat.map { Data(renderContent(for: slot, format: $0).content.utf8) }
+        var stdinPipe: Pipe?
+        if stdinData != nil {
+            let pipe = Pipe()
+            process.standardInput = pipe
+            stdinPipe = pipe
         }
 
         let stdoutPipe = Pipe()
@@ -194,7 +288,17 @@ public final class SecretExecutor: Sendable {
         } catch {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
+            try? stdinPipe?.fileHandleForWriting.close()
             throw PiTaskError.processError("Failed to launch command '\(command.joined(separator: " "))': \(error.localizedDescription)")
+        }
+
+        if let stdinData, let writeHandle = stdinPipe?.fileHandleForWriting {
+            DispatchQueue.global(qos: .userInitiated).async {
+                if !stdinData.isEmpty {
+                    try? writeHandle.write(contentsOf: stdinData)
+                }
+                try? writeHandle.close()
+            }
         }
 
         process.waitUntilExit()
@@ -211,7 +315,9 @@ public final class SecretExecutor: Sendable {
         var redactedCount = 0
 
         if redactOutput {
-            let rules = SecretRedactor.buildRules(from: slot)
+            let rules = allInjectedSlots
+                .flatMap { SecretRedactor.buildRules(from: $0) }
+                .sorted { $0.needle.count > $1.needle.count }
             let outRes = SecretRedactor.redact(stdoutText, using: rules)
             let errRes = SecretRedactor.redact(stderrText, using: rules)
             stdoutText = outRes.text

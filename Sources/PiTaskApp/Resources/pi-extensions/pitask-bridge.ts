@@ -1244,6 +1244,16 @@ function registerSecretExec(pi: any) {
         json_file_var: { type: "string", description: "Inject temp .json file path into this env var" },
         yaml_file_var: { type: "string", description: "Inject temp .yaml file path into this env var" },
         file_var: { type: "string", description: "Inject raw slot file path into this env var" },
+        stdin_format: {
+          type: "string",
+          enum: ["raw", "env", "json", "yaml"],
+          description: "Pipe the slot content directly to child process stdin in this format (zero temp files on disk)",
+        },
+        extra_slots: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional additional slots to inject in the same invocation: '<slot_id>' or '<slot_id>:<raw|file|env|json|yaml>=<ENV_VAR>'",
+        },
       },
       required: ["slot_id", "command"],
     },
@@ -1254,6 +1264,12 @@ function registerSecretExec(pi: any) {
       if (params.json_file_var) args.push("--json-file-var", params.json_file_var);
       if (params.yaml_file_var) args.push("--yaml-file-var", params.yaml_file_var);
       if (params.file_var) args.push("--file-var", params.file_var);
+      if (params.stdin_format) args.push("--stdin-format", String(params.stdin_format));
+      if (Array.isArray(params.extra_slots)) {
+        for (const spec of params.extra_slots) {
+          args.push("--extra-slot", String(spec));
+        }
+      }
       args.push("--", ...params.command);
       return textResult(await runPiTask(args));
     },

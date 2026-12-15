@@ -175,4 +175,44 @@ struct SubscriptionTests {
         try env.sessions.setNeedsReview(session.id, needsReview: false)
         #expect(try env.sessions.require(session.id).needsReview == false)
     }
+
+    @Test("SecretExecutor pipes stdin directly without temp files and injects extra slots with combined redaction")
+    func secretExecStdinAndExtraSlots() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        _ = try env.secrets.requestSlot(
+            id: "slot-primary",
+            title: "Primary Env",
+            kind: .env,
+            fields: [.init(key: "DB_PASS", sensitive: true, required: true)]
+        )
+        _ = try env.secrets.saveHumanInput(id: "slot-primary", values: ["DB_PASS": "SuperSecretPass999"], fileContent: nil, ttlSeconds: 3600)
+
+        _ = try env.secrets.requestSlot(id: "slot-cert", title: "Extra File", kind: .file, fileExtension: "txt")
+        _ = try env.secrets.saveHumanInput(id: "slot-cert", values: nil, fileContent: "CERT_BODY_XYZ789", ttlSeconds: 3600)
+
+        // 1. Direct JSON stdin piping (and output redaction)
+        let stdinRes = try env.secretExecutor.execute(
+            slotId: "slot-primary",
+            command: ["/bin/cat"],
+            stdinFormat: .json
+        )
+        #expect(stdinRes.exitCode == 0)
+        #expect(stdinRes.stdout.contains("DB_PASS"))
+        #expect(!stdinRes.stdout.contains("SuperSecretPass999"))
+        #expect(stdinRes.redactedCount >= 1)
+
+        // 2. Multi-slot injection with extra_slots + combined redaction
+        let extra = try ExtraSecretBinding.parse("slot-cert:file=MY_CERT")
+        let multiRes = try env.secretExecutor.execute(
+            slotId: "slot-primary",
+            command: ["/bin/sh", "-c", "printf '%s|%s' \"$DB_PASS\" \"$(cat \"$MY_CERT\")\""],
+            extraSlots: [extra]
+        )
+        #expect(multiRes.exitCode == 0)
+        #expect(!multiRes.stdout.contains("SuperSecretPass999"))
+        #expect(!multiRes.stdout.contains("CERT_BODY_XYZ789"))
+        #expect(multiRes.redactedCount >= 2)
+    }
 }

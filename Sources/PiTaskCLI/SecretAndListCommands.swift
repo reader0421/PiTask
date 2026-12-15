@@ -245,6 +245,15 @@ enum SecretCommands {
                 throw PiTaskError.invalidInput("Missing command after `--`. Example: pitask secret exec <slot-id> -- env")
             }
             let redact = !parsed.hasFlag("no-redact")
+            let stdinFormat: SecretStdinFormat? = try parsed.option("stdin-format").map { raw in
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let normalized = clean == "file" ? "raw" : clean
+                guard let fmt = SecretStdinFormat(rawValue: normalized) else {
+                    throw PiTaskError.invalidInput("Invalid --stdin-format '\(raw)'. Expected raw|env|json|yaml.")
+                }
+                return fmt
+            } ?? (parsed.hasFlag("pipe-stdin") ? .raw : nil)
+            let extraSlots = try parsed.optionList("extra-slot").map(ExtraSecretBinding.parse)
             let result = try env.secretExecutor.execute(
                 slotId: id,
                 command: parsed.passthrough,
@@ -253,6 +262,8 @@ enum SecretCommands {
                 jsonFileVar: parsed.option("json-file-var"),
                 yamlFileVar: parsed.option("yaml-file-var"),
                 fileVar: parsed.option("file-var"),
+                stdinFormat: stdinFormat,
+                extraSlots: extraSlots,
                 redactOutput: redact
             )
             if parsed.jsonOutput {
