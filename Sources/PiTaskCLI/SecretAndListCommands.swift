@@ -254,6 +254,17 @@ enum SecretCommands {
                 return fmt
             } ?? (parsed.hasFlag("pipe-stdin") ? .raw : nil)
             let extraSlots = try parsed.optionList("extra-slot").map(ExtraSecretBinding.parse)
+            let streamLive = !parsed.jsonOutput
+            var stdoutHandler: (@Sendable (String) -> Void)?
+            var stderrHandler: (@Sendable (String) -> Void)?
+            if streamLive {
+                stdoutHandler = { chunk in
+                    FileHandle.standardOutput.write(Data(chunk.utf8))
+                }
+                stderrHandler = { chunk in
+                    FileHandle.standardError.write(Data(chunk.utf8))
+                }
+            }
             let result = try env.secretExecutor.execute(
                 slotId: id,
                 command: parsed.passthrough,
@@ -264,17 +275,13 @@ enum SecretCommands {
                 fileVar: parsed.option("file-var"),
                 stdinFormat: stdinFormat,
                 extraSlots: extraSlots,
-                redactOutput: redact
+                redactOutput: redact,
+                onStdout: stdoutHandler,
+                onStderr: stderrHandler,
+                forwardSignals: true
             )
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(result)
-            } else {
-                if !result.stdout.isEmpty {
-                    FileHandle.standardOutput.write(Data(result.stdout.utf8))
-                }
-                if !result.stderr.isEmpty {
-                    FileHandle.standardError.write(Data(result.stderr.utf8))
-                }
             }
             if result.exitCode != 0 {
                 Foundation.exit(result.exitCode)

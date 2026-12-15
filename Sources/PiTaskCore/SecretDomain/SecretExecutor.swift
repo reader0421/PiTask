@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct SecretExecResult: Codable, Sendable, Equatable {
@@ -90,6 +91,105 @@ public enum SecretRedactor {
     }
 }
 
+/// Line-oriented streaming redactor that emits complete redacted lines immediately while the child
+/// process is still running, holding back partial lines (and UTF-8 split bytes) so secrets split
+/// across pipe read chunks are never leaked.
+public final class StreamingSecretRedactor: @unchecked Sendable {
+    private let lock = NSLock()
+    private let rules: [SecretRedactor.Rule]
+    private let maxLineNeedleCount: Int
+    private var pendingBytes = Data()
+    private var pendingText = ""
+    private var redactedCount = 0
+
+    public init(rules: [SecretRedactor.Rule]) {
+        self.rules = rules
+        let longest = rules
+            .filter { !$0.needle.contains("\n") }
+            .map { $0.needle.count }
+            .max() ?? 0
+        self.maxLineNeedleCount = max(1, longest)
+    }
+
+    public func process(chunk: Data) -> String {
+        guard !chunk.isEmpty else { return "" }
+        lock.lock()
+        defer { lock.unlock() }
+
+        pendingBytes.append(chunk)
+        let decoded = drainValidUTF8Prefix()
+        if !decoded.isEmpty {
+            pendingText.append(decoded)
+        }
+        return emitAvailable(flushAll: false)
+    }
+
+    public func finish() -> (text: String, redactedCount: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if !pendingBytes.isEmpty {
+            pendingText.append(String(decoding: pendingBytes, as: UTF8.self))
+            pendingBytes.removeAll(keepingCapacity: false)
+        }
+        let tail = emitAvailable(flushAll: true)
+        return (tail, redactedCount)
+    }
+
+    private func drainValidUTF8Prefix() -> String {
+        guard !pendingBytes.isEmpty else { return "" }
+        if let str = String(data: pendingBytes, encoding: .utf8) {
+            pendingBytes.removeAll(keepingCapacity: true)
+            return str
+        }
+        let maxHoldback = min(3, pendingBytes.count)
+        for trim in 1...maxHoldback {
+            let cut = pendingBytes.count - trim
+            if cut == 0 { return "" }
+            let prefix = pendingBytes.subdata(in: 0..<cut)
+            if let str = String(data: prefix, encoding: .utf8) {
+                pendingBytes = pendingBytes.subdata(in: cut..<pendingBytes.count)
+                return str
+            }
+        }
+        let lossy = String(decoding: pendingBytes, as: UTF8.self)
+        pendingBytes.removeAll(keepingCapacity: true)
+        return lossy
+    }
+
+    private func emitAvailable(flushAll: Bool) -> String {
+        guard !pendingText.isEmpty else { return "" }
+
+        let segmentToEmit: String
+        if flushAll {
+            segmentToEmit = pendingText
+            pendingText = ""
+        } else if let lastNewline = pendingText.lastIndex(of: "\n") {
+            let splitIdx = pendingText.index(after: lastNewline)
+            segmentToEmit = String(pendingText[..<splitIdx])
+            pendingText = String(pendingText[splitIdx...])
+        } else {
+            let maxLineBuffer = max(4096, maxLineNeedleCount * 2)
+            if pendingText.count > maxLineBuffer {
+                let keepCount = maxLineNeedleCount
+                let cutIdx = pendingText.index(pendingText.endIndex, offsetBy: -keepCount)
+                segmentToEmit = String(pendingText[..<cutIdx])
+                pendingText = String(pendingText[cutIdx...])
+            } else {
+                return ""
+            }
+        }
+
+        guard !segmentToEmit.isEmpty else { return "" }
+        if rules.isEmpty {
+            return segmentToEmit
+        }
+        let redacted = SecretRedactor.redact(segmentToEmit, using: rules)
+        redactedCount += redacted.count
+        return redacted.text
+    }
+}
+
 public enum SecretStdinFormat: String, Codable, Sendable, CaseIterable {
     case raw
     case env
@@ -173,6 +273,9 @@ public final class SecretExecutor: Sendable {
         stdinFormat: SecretStdinFormat? = nil,
         extraSlots: [ExtraSecretBinding] = [],
         redactOutput: Bool = true,
+        onStdout: (@Sendable (String) -> Void)? = nil,
+        onStderr: (@Sendable (String) -> Void)? = nil,
+        forwardSignals: Bool = false,
         now: Date = Date()
     ) throws -> SecretExecResult {
         guard !command.isEmpty else {
@@ -267,19 +370,33 @@ public final class SecretExecutor: Sendable {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        let stdoutBox = DataAccumulator()
-        let stderrBox = DataAccumulator()
+        let combinedRules: [SecretRedactor.Rule] = redactOutput
+            ? allInjectedSlots
+                .flatMap { SecretRedactor.buildRules(from: $0) }
+                .sorted { $0.needle.count > $1.needle.count }
+            : []
+
+        let stdoutRedactor = StreamingSecretRedactor(rules: combinedRules)
+        let stderrRedactor = StreamingSecretRedactor(rules: combinedRules)
+        let stdoutCollector = StringAccumulator()
+        let stderrCollector = StringAccumulator()
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
-            if !chunk.isEmpty {
-                stdoutBox.append(chunk)
+            guard !chunk.isEmpty else { return }
+            let emitted = stdoutRedactor.process(chunk: chunk)
+            if !emitted.isEmpty {
+                stdoutCollector.append(emitted)
+                onStdout?(emitted)
             }
         }
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
-            if !chunk.isEmpty {
-                stderrBox.append(chunk)
+            guard !chunk.isEmpty else { return }
+            let emitted = stderrRedactor.process(chunk: chunk)
+            if !emitted.isEmpty {
+                stderrCollector.append(emitted)
+                onStderr?(emitted)
             }
         }
 
@@ -290,6 +407,29 @@ public final class SecretExecutor: Sendable {
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             try? stdinPipe?.fileHandleForWriting.close()
             throw PiTaskError.processError("Failed to launch command '\(command.joined(separator: " "))': \(error.localizedDescription)")
+        }
+
+        var signalSources: [DispatchSourceSignal] = []
+        if forwardSignals {
+            let childPid = process.processIdentifier
+            for sig in [SIGINT, SIGTERM] {
+                Darwin.signal(sig, SIG_IGN)
+                let src = DispatchSource.makeSignalSource(signal: sig, queue: DispatchQueue.global(qos: .userInitiated))
+                src.setEventHandler {
+                    _ = Darwin.kill(childPid, sig)
+                }
+                src.resume()
+                signalSources.append(src)
+            }
+        }
+        defer {
+            for src in signalSources {
+                src.cancel()
+            }
+            if forwardSignals {
+                Darwin.signal(SIGINT, SIG_DFL)
+                Darwin.signal(SIGTERM, SIG_DFL)
+            }
         }
 
         if let stdinData, let writeHandle = stdinPipe?.fileHandleForWriting {
@@ -306,30 +446,42 @@ public final class SecretExecutor: Sendable {
         stderrPipe.fileHandleForReading.readabilityHandler = nil
 
         let trailingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        if !trailingOut.isEmpty { stdoutBox.append(trailingOut) }
-        let trailingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        if !trailingErr.isEmpty { stderrBox.append(trailingErr) }
-
-        var stdoutText = String(data: stdoutBox.snapshot(), encoding: .utf8) ?? ""
-        var stderrText = String(data: stderrBox.snapshot(), encoding: .utf8) ?? ""
-        var redactedCount = 0
-
-        if redactOutput {
-            let rules = allInjectedSlots
-                .flatMap { SecretRedactor.buildRules(from: $0) }
-                .sorted { $0.needle.count > $1.needle.count }
-            let outRes = SecretRedactor.redact(stdoutText, using: rules)
-            let errRes = SecretRedactor.redact(stderrText, using: rules)
-            stdoutText = outRes.text
-            stderrText = errRes.text
-            redactedCount = outRes.count + errRes.count
+        if !trailingOut.isEmpty {
+            let emitted = stdoutRedactor.process(chunk: trailingOut)
+            if !emitted.isEmpty {
+                stdoutCollector.append(emitted)
+                onStdout?(emitted)
+            }
+        }
+        let finalOut = stdoutRedactor.finish()
+        if !finalOut.text.isEmpty {
+            stdoutCollector.append(finalOut.text)
+            onStdout?(finalOut.text)
         }
 
+        let trailingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        if !trailingErr.isEmpty {
+            let emitted = stderrRedactor.process(chunk: trailingErr)
+            if !emitted.isEmpty {
+                stderrCollector.append(emitted)
+                onStderr?(emitted)
+            }
+        }
+        let finalErr = stderrRedactor.finish()
+        if !finalErr.text.isEmpty {
+            stderrCollector.append(finalErr.text)
+            onStderr?(finalErr.text)
+        }
+
+        let exitCode: Int32 = process.terminationReason == .uncaughtSignal
+            ? 128 + process.terminationStatus
+            : process.terminationStatus
+
         return SecretExecResult(
-            exitCode: process.terminationStatus,
-            stdout: stdoutText,
-            stderr: stderrText,
-            redactedCount: redactedCount
+            exitCode: exitCode,
+            stdout: stdoutCollector.snapshot(),
+            stderr: stderrCollector.snapshot(),
+            redactedCount: finalOut.redactedCount + finalErr.redactedCount
         )
     }
 
@@ -346,19 +498,19 @@ public final class SecretExecutor: Sendable {
     }
 }
 
-private final class DataAccumulator: @unchecked Sendable {
+private final class StringAccumulator: @unchecked Sendable {
     private let lock = NSLock()
-    private var data = Data()
+    private var buffer = ""
 
-    func append(_ chunk: Data) {
+    func append(_ chunk: String) {
         lock.lock()
-        data.append(chunk)
+        buffer.append(chunk)
         lock.unlock()
     }
 
-    func snapshot() -> Data {
+    func snapshot() -> String {
         lock.lock()
         defer { lock.unlock() }
-        return data
+        return buffer
     }
 }

@@ -215,4 +215,69 @@ struct SubscriptionTests {
         #expect(!multiRes.stdout.contains("CERT_BODY_XYZ789"))
         #expect(multiRes.redactedCount >= 2)
     }
+
+    @Test("StreamingSecretRedactor streams redacted lines while child is alive without leaking split secrets or UTF-8")
+    func streamingSecretRedactionLiveAndCrossChunk() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Unit test cross-chunk secret split & split multi-byte UTF-8
+        let rule = SecretRedactor.Rule(needle: "TOP_SECRET_VALUE_9876", replacement: "[REDACTED:TOKEN]")
+        let redactor = StreamingSecretRedactor(rules: [rule])
+        let fullBytes = Array("进度：TOP_SECRET_VALUE_9876 完成\n".utf8)
+        // Split right inside a 3-byte Chinese UTF-8 char and inside the secret
+        let p1 = redactor.process(chunk: Data(fullBytes[0..<4]))
+        let p2 = redactor.process(chunk: Data(fullBytes[4..<18]))
+        let p3 = redactor.process(chunk: Data(fullBytes[18...]))
+        let tail = redactor.finish()
+        let combined = p1 + p2 + p3 + tail.text
+        #expect(p1.isEmpty && p2.isEmpty)
+        #expect(combined == "进度：[REDACTED:TOKEN] 完成\n")
+        #expect(!combined.contains("TOP_SECRET_VALUE_9876"))
+        #expect(tail.redactedCount == 1)
+
+        // 2. End-to-end live streaming with interleaved stdout/stderr while child is alive + non-zero exit code
+        _ = try env.secrets.requestSlot(id: "slot-stream", title: "Stream Slot", kind: .file, fileExtension: "json")
+        _ = try env.secrets.saveHumanInput(
+            id: "slot-stream",
+            values: nil,
+            fileContent: "{\"admin_token\":\"LIVE_STREAM_SECRET_555\"}",
+            ttlSeconds: 3600
+        )
+
+        final class EventTimestamps: @unchecked Sendable {
+            let lock = NSLock()
+            var items: [(stream: String, elapsed: TimeInterval, text: String)] = []
+            func record(_ stream: String, _ elapsed: TimeInterval, _ text: String) {
+                lock.lock()
+                items.append((stream, elapsed, text))
+                lock.unlock()
+            }
+        }
+        let log = EventTimestamps()
+        let start = Date()
+        let res = try env.secretExecutor.execute(
+            slotId: "slot-stream",
+            command: [
+                "/bin/bash", "-c",
+                "echo 'tick1 LIVE_STREAM_SECRET_555'; echo 'err1 LIVE_STREAM_SECRET_555' >&2; sleep 0.35; echo 'tick2 ok'; exit 7",
+            ],
+            jsonFileVar: "DUMMY_CFG_JSON",
+            onStdout: { chunk in log.record("out", Date().timeIntervalSince(start), chunk) },
+            onStderr: { chunk in log.record("err", Date().timeIntervalSince(start), chunk) }
+        )
+        let totalElapsed = Date().timeIntervalSince(start)
+        #expect(res.exitCode == 7)
+        #expect(!res.stdout.contains("LIVE_STREAM_SECRET_555"))
+        #expect(!res.stderr.contains("LIVE_STREAM_SECRET_555"))
+        #expect(res.redactedCount >= 2)
+        // Verify tick1 arrived BEFORE the 0.35s sleep finished (i.e. while child was still alive)
+        let tick1 = log.items.first { $0.text.contains("tick1") }
+        let tick2 = log.items.first { $0.text.contains("tick2") }
+        #expect(tick1 != nil && tick2 != nil)
+        if let t1 = tick1, let t2 = tick2 {
+            #expect(t2.elapsed - t1.elapsed >= 0.2)
+            #expect(t1.elapsed < totalElapsed - 0.15)
+        }
+    }
 }
