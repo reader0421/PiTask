@@ -209,4 +209,31 @@ public final class ProjectStore: Sendable {
         try CanonicalJSON.atomicWrite(project, to: fileURL(forSlug: project.slug))
         return project
     }
+
+    /// Returns a flattened repository catalog across all (or one specified) projects.
+    public func listRepositories(projectRef: String? = nil, includeArchived: Bool = false) throws -> [ProjectRepositoryCatalogItem] {
+        let projects: [ProjectDefinition]
+        if let ref = projectRef?.trimmingCharacters(in: .whitespacesAndNewlines), !ref.isEmpty {
+            let one = try resolveProject(ref, includeArchived: true)
+            projects = [one]
+        } else {
+            projects = try list(includeArchived: includeArchived)
+        }
+        let fm = FileManager.default
+        return projects.flatMap { project in
+            project.repositories.map { repo in
+                ProjectRepositoryCatalogItem(
+                    projectId: project.id,
+                    projectSlug: project.slug,
+                    projectName: project.name,
+                    projectArchived: project.archived,
+                    repoId: repo.id,
+                    slug: repo.slug,
+                    name: repo.name,
+                    path: repo.path,
+                    exists: fm.fileExists(atPath: repo.path)
+                )
+            }
+        }
+    }
 }

@@ -81,4 +81,28 @@ struct ProjectDiscoveryTests {
             #expect(String(decoding: response, as: UTF8.self).contains(expected))
         }
     }
+
+    @Test func flattenedRepositoryCatalogAndWorkspaceInfo() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        let active = try env.projects.create(slug: "alpha", name: "Alpha")
+        try env.projects.addRepository(to: active.id, slug: "web", name: "Web", path: root.path)
+        let archived = try env.projects.create(slug: "legacy", name: "Legacy")
+        try env.projects.addRepository(to: archived.id, slug: "old", name: "Old", path: root.appendingPathComponent("missing").path)
+        try env.projects.update(archived.id, archived: true)
+
+        let activeRepos = try env.projects.listRepositories()
+        #expect(activeRepos.count == 1)
+        #expect(activeRepos.first?.projectId == active.id)
+        #expect(activeRepos.first?.slug == "web")
+        #expect(activeRepos.first?.exists == true)
+
+        let allRepos = try env.projects.listRepositories(includeArchived: true)
+        #expect(allRepos.count == 2)
+        #expect(allRepos.first(where: { $0.slug == "old" })?.exists == false)
+
+        let info = WorkspaceInfo(paths: paths)
+        #expect(info.projectsDir == paths.projectsDir.path)
+        #expect(info.schemaVersion == PiTaskSchema.currentVersion)
+    }
 }

@@ -170,3 +170,57 @@ public struct ProjectDefinition: Codable, Sendable, Equatable, Identifiable {
         self.updatedAt = updatedAt
     }
 }
+
+/// Flattened, read-only repository catalog entry for external tools consuming PiTask as the project SSOT.
+public struct ProjectRepositoryCatalogItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(projectId):\(repoId)" }
+    public var projectId: String
+    public var projectSlug: String
+    public var projectName: String
+    public var projectArchived: Bool
+    public var repoId: String
+    public var slug: String
+    public var name: String
+    public var path: String
+    public var exists: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case projectId = "project_id"
+        case projectSlug = "project_slug"
+        case projectName = "project_name"
+        case projectArchived = "project_archived"
+        case repoId = "repo_id"
+        case slug
+        case name
+        case path
+        case exists
+    }
+}
+
+/// Stable workspace directory and schema metadata exposed by `pitask workspace info --json`.
+public struct WorkspaceInfo: Codable, Sendable, Equatable {
+    public var dataDir: String
+    public var projectsDir: String
+    public var appSupportDir: String
+    public var sqlitePath: String
+    public var socketPath: String
+    public var schemaVersion: Int32
+
+    enum CodingKeys: String, CodingKey {
+        case dataDir = "data_dir"
+        case projectsDir = "projects_dir"
+        case appSupportDir = "app_support_dir"
+        case sqlitePath = "sqlite_path"
+        case socketPath = "socket_path"
+        case schemaVersion = "schema_version"
+    }
+
+    public init(paths: PiTaskPaths, schemaVersion: Int32 = PiTaskSchema.currentVersion) {
+        self.dataDir = paths.dataDir.path
+        self.projectsDir = paths.projectsDir.path
+        self.appSupportDir = paths.appSupportDir.path
+        self.sqlitePath = paths.sqliteFile.path
+        self.socketPath = paths.socketFile.path
+        self.schemaVersion = schemaVersion
+    }
+}

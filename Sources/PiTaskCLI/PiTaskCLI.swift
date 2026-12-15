@@ -40,6 +40,8 @@ struct PiTaskCLI {
         switch command {
         case "init":
             try handleInit(parsed)
+        case "workspace":
+            try handleWorkspace(parsed)
         case "doctor":
             try handleDoctor(parsed)
         case "rebuild":
@@ -114,6 +116,25 @@ struct PiTaskCLI {
         }
     }
 
+    private static func handleWorkspace(_ parsed: ParsedArgs) throws {
+        let sub = parsed.positionals.count > 1 ? parsed.positionals[1] : "info"
+        guard sub == "info" else {
+            throw PiTaskError.invalidInput("Unknown `workspace` subcommand '\(sub)'. Expected info.")
+        }
+        let env = try makeEnvironment(parsed, initializeStorage: false)
+        let info = WorkspaceInfo(paths: env.paths)
+        if parsed.jsonOutput {
+            try CLIOutput.printJSON(info)
+        } else {
+            print("Data Dir:       \(info.dataDir)")
+            print("Projects Dir:   \(info.projectsDir)")
+            print("App Support:    \(info.appSupportDir)")
+            print("SQLite:         \(info.sqlitePath)")
+            print("Socket:         \(info.socketPath)")
+            print("Schema Version: v\(info.schemaVersion)")
+        }
+    }
+
     private static func handleDoctor(_ parsed: ParsedArgs) throws {
         let env = try makeEnvironment(parsed, initializeStorage: true)
         let report = try PiTaskDoctor.run(env: env)
@@ -160,6 +181,22 @@ struct PiTaskCLI {
                 for p in projects {
                     let archivedTag = p.archived ? " [archived]" : ""
                     print("\(p.slug)\t\(p.name)\t(\(p.repositories.count) repos)\(archivedTag)")
+                }
+            }
+
+        case "repos":
+            let repos = try env.projects.listRepositories(
+                projectRef: parsed.option("project"),
+                includeArchived: parsed.hasFlag("all") || parsed.hasFlag("include-archived")
+            )
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(repos)
+            } else if repos.isEmpty {
+                print("No repositories registered.")
+            } else {
+                for r in repos {
+                    let statusTag = r.exists ? "" : " [missing]"
+                    print("\(r.projectSlug)/\(r.slug)\t\(r.projectId)\t\(r.repoId)\t\(r.path)\(statusTag)")
                 }
             }
 
@@ -222,6 +259,7 @@ struct PiTaskCLI {
                 aliases: parsed.options["alias"],
                 externalRefs: try parsed.options["external-ref"].map(ProjectStore.parseExternalRefs)
             )
+            notifyProjectChanged(env: env, action: "created", project: project)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(project)
             } else {
@@ -239,6 +277,7 @@ struct PiTaskCLI {
                 aliases: parsed.options["alias"],
                 externalRefs: try parsed.options["external-ref"].map(ProjectStore.parseExternalRefs)
             )
+            notifyProjectChanged(env: env, action: "updated", project: project)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(project)
             } else {
@@ -248,6 +287,7 @@ struct PiTaskCLI {
         case "archive":
             let id = try parsed.requirePositional(2, label: "project-slug-or-id")
             let project = try env.projects.update(id, archived: true)
+            notifyProjectChanged(env: env, action: "archived", project: project)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(project)
             } else {
@@ -268,6 +308,7 @@ struct PiTaskCLI {
                     path: repoPath,
                     defaultOpenerId: parsed.option("opener")
                 )
+                notifyProjectChanged(env: env, action: "repo_added", project: project)
                 if parsed.jsonOutput {
                     try CLIOutput.printJSON(project)
                 } else {
@@ -276,6 +317,7 @@ struct PiTaskCLI {
             case "remove":
                 let repoSlug = try parsed.requirePositional(4, label: "repo-slug")
                 let project = try env.projects.removeRepository(from: projectId, repoIdentifier: repoSlug)
+                notifyProjectChanged(env: env, action: "repo_removed", project: project)
                 if parsed.jsonOutput {
                     try CLIOutput.printJSON(project)
                 } else {
@@ -288,6 +330,23 @@ struct PiTaskCLI {
         default:
             throw PiTaskError.invalidInput("Unknown `project` subcommand '\(sub)'.")
         }
+    }
+
+    private static func notifyProjectChanged(env: PiTaskEnvironment, action: String, project: ProjectDefinition) {
+        UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "project_updated")
+        let dispatcher = HookDispatcher(paths: env.paths)
+        dispatcher.dispatch(
+            event: "project.updated",
+            projectId: project.id,
+            payload: [
+                "action": .string(action),
+                "project_id": .string(project.id),
+                "project_slug": .string(project.slug),
+                "project_name": .string(project.name),
+                "archived": .bool(project.archived),
+                "repository_count": .number(Double(project.repositories.count)),
+            ]
+        )
     }
 
     // MARK: - Task Commands

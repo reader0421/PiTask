@@ -1402,6 +1402,12 @@ public final class PiTaskAppState {
             let resolvedSlug = cleanSlug.isEmpty ? "repo-\(Int.random(in: 100...999))" : cleanSlug
             let resolvedName = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? dirName
             let updated = try env.projects.addRepository(to: projectRef, slug: resolvedSlug, name: resolvedName, path: trimmedPath)
+            hooks.dispatch(event: "project.updated", projectId: updated.id, payload: [
+                "action": .string("repo_added"),
+                "project_id": .string(updated.id),
+                "project_slug": .string(updated.slug),
+                "repository_count": .number(Double(updated.repositories.count)),
+            ])
             reloadAll()
             return updated.repositories.first { $0.slug == resolvedSlug.lowercased() }
         } catch {
@@ -1412,7 +1418,13 @@ public final class PiTaskAppState {
 
     public func removeProjectRepository(projectRef: String, repoRef: String) {
         do {
-            _ = try env.projects.removeRepository(from: projectRef, repoIdentifier: repoRef)
+            let updated = try env.projects.removeRepository(from: projectRef, repoIdentifier: repoRef)
+            hooks.dispatch(event: "project.updated", projectId: updated.id, payload: [
+                "action": .string("repo_removed"),
+                "project_id": .string(updated.id),
+                "project_slug": .string(updated.slug),
+                "repository_count": .number(Double(updated.repositories.count)),
+            ])
             repoScanItems.removeAll { $0.repositoryId == repoRef || $0.repositorySlug == repoRef }
             reloadAll()
         } catch {
