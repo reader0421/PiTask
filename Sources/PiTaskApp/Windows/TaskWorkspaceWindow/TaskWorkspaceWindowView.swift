@@ -96,6 +96,13 @@ struct TaskWorkspaceWindowView: View {
                     .buttonStyle(PiTaskGhostButtonStyle())
 
                     Button {
+                        openWindow(id: "global-usage")
+                    } label: {
+                        Label(L10n.t("用量", "Usage"), systemImage: "chart.bar.xaxis")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
+                    Button {
                         openWindow(id: "code-workspace")
                     } label: {
                         Label(L10n.t("代码", "Code"), systemImage: "chevron.left.forwardslash.chevron.right")

@@ -313,4 +313,46 @@ struct SubscriptionTests {
         #expect(try env.logs.list(taskId: task.id, includeArchived: true).isEmpty)
         #expect(!FileManager.default.fileExists(atPath: s2.filePath))
     }
+
+    @Test("TokenUsageAggregator aggregates daily, model, project, and task token counts with streaks")
+    func tokenUsageAggregation() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-usage-tests-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let t1Dir = root.appendingPathComponent("T-1", isDirectory: true)
+        let t2Dir = root.appendingPathComponent("T-2", isDirectory: true)
+        try FileManager.default.createDirectory(at: t1Dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: t2Dir, withIntermediateDirectories: true)
+
+        let line1 = #"{"type":"message","timestamp":"2026-12-14T10:00:00Z","message":{"role":"assistant","provider":"openai","model":"gpt-x","usage":{"input":1000,"output":200,"cacheRead":5000,"cacheWrite":0,"totalTokens":6200}}}"#
+        let line2 = #"{"type":"message","timestamp":"2026-12-15T10:00:00Z","message":{"role":"assistant","provider":"google","model":"gemini-x","usage":{"input":500,"output":100,"cacheRead":2000,"cacheWrite":0,"totalTokens":2600}}}"#
+        try (line1 + "\n").write(to: t1Dir.appendingPathComponent("segment-0001.jsonl"), atomically: true, encoding: .utf8)
+        try (line2 + "\n").write(to: t2Dir.appendingPathComponent("segment-0001.jsonl"), atomically: true, encoding: .utf8)
+
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = ISO8601Clock.parse("2026-12-15T12:00:00Z")!
+
+        let report = TokenUsageAggregator.aggregate(
+            streamsDirectory: root,
+            taskProjectMap: ["T-1": "proj-a", "T-2": "proj-a"],
+            projectNames: ["proj-a": "Alpha"],
+            calendar: utcCal,
+            now: now
+        )
+        #expect(report.totalTokens == 8800)
+        #expect(report.totalInput == 1500)
+        #expect(report.totalCacheRead == 7000)
+        #expect(report.totalOutput == 300)
+        #expect(report.totalTurns == 2)
+        #expect(report.activeDays == 2)
+        #expect(report.currentStreak == 2)
+        #expect(report.longestStreak == 2)
+        #expect(report.byModel.count == 2)
+        #expect(report.byProject.count == 1)
+        #expect(report.byProject.first?.projectName == "Alpha")
+        #expect(report.byProject.first?.taskCount == 2)
+        #expect(report.byTask.count == 2)
+    }
 }

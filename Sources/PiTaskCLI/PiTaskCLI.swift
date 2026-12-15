@@ -66,6 +66,8 @@ struct PiTaskCLI {
             try handleLog(parsed)
         case "sub", "subscribe":
             try handleSubscription(parsed)
+        case "usage":
+            try handleUsage(parsed)
         case "history":
             try handleHistory(parsed)
         case "secret":
@@ -1262,6 +1264,37 @@ struct PiTaskCLI {
 
         default:
             throw PiTaskError.invalidInput("Unknown `sub` subcommand '\(sub)'. Expected create|emit|list|deliveries|cancel.")
+        }
+    }
+
+    private static func handleUsage(_ parsed: ParsedArgs) throws {
+        let env = try makeEnvironment(parsed, initializeStorage: false)
+        let days = parsed.option("days").flatMap(Int.init)
+        let tasks = (try? env.tasks.listTasks()) ?? []
+        let projects = (try? env.projects.list(includeArchived: true)) ?? []
+        let taskProjectMap = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0.projectId) })
+        var projectNames: [String: String] = [:]
+        for p in projects {
+            projectNames[p.id] = p.name
+            projectNames[p.slug] = p.name
+        }
+        let report = TokenUsageAggregator.aggregate(
+            paths: env.paths,
+            taskProjectMap: taskProjectMap,
+            projectNames: projectNames,
+            days: days
+        )
+        if parsed.jsonOutput {
+            try CLIOutput.printJSON(report)
+        } else {
+            print("Total Tokens: \(report.totalTokens) (\(report.totalTurns) turns, \(report.activeDays) active days, streak \(report.currentStreak)d)")
+            print("  Input: \(report.totalInput) | Cache Read: \(report.totalCacheRead) | Cache Write: \(report.totalCacheWrite) | Output: \(report.totalOutput)")
+            if !report.daily.isEmpty {
+                print("\nDaily:")
+                for d in report.daily.suffix(14) {
+                    print("  \(d.date)  total=\(d.total)  in=\(d.input)  cache_read=\(d.cacheRead)  out=\(d.output)  turns=\(d.turns)")
+                }
+            }
         }
     }
 

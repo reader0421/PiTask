@@ -149,6 +149,13 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 980, height: 640)
 
+        Window(L10n.t("Token 用量", "Token Usage"), id: "global-usage") {
+            TokenUsageWindowView(appState: appState)
+                .pitaskWindowChrome()
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1020, height: 680)
+
         Window(L10n.t("代码", "Code"), id: "code-workspace") {
             CodeWorkspaceWindowView()
                 .environment(appState)
