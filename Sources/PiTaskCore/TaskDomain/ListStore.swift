@@ -226,6 +226,60 @@ public final class ListStore: Sendable {
         return try getList(id: listId)!
     }
 
+    public func archiveItem(listId: Int64, recordId: Int64, actor: String = "ui", now: Date = Date()) throws {
+        let existingRows = try db.query(
+            "SELECT revision FROM list_records WHERE id = ? AND list_id = ?;",
+            bindings: [.integer(recordId), .integer(listId)]
+        )
+        guard let existing = existingRows.first else {
+            throw PiTaskError.notFound("List record #\(recordId) not found in list #\(listId).")
+        }
+        let nextRev = try existing.int("revision") + 1
+        let nowStr = ISO8601Clock.nowString(date: now)
+        try db.inTransaction {
+            try db.execute(
+                """
+                UPDATE list_records
+                SET state = 'archived', revision = ?, updated_at = ?
+                WHERE id = ? AND list_id = ?;
+                """,
+                bindings: [.integer(Int64(nextRev)), .text(nowStr), .integer(recordId), .integer(listId)]
+            )
+            try db.execute(
+                """
+                INSERT INTO list_revisions (list_id, record_id, revision, action, actor, occurred_at, changes_json)
+                VALUES (?, ?, ?, 'archive_record', ?, ?, '{"state":"archived"}');
+                """,
+                bindings: [.integer(listId), .integer(recordId), .integer(Int64(nextRev)), .text(actor), .text(nowStr)]
+            )
+        }
+        try snapshots.exportLists(from: db)
+    }
+
+    public func listRevisions(listId: Int64, limit: Int = 150) throws -> [ListRevisionRecord] {
+        let rows = try db.query(
+            """
+            SELECT * FROM list_revisions
+            WHERE list_id = ?
+            ORDER BY id DESC
+            LIMIT ?;
+            """,
+            bindings: [.integer(listId), .integer(Int64(max(1, limit)))]
+        )
+        return try rows.map { row in
+            ListRevisionRecord(
+                id: try row.int64("id"),
+                listId: try row.int64("list_id"),
+                recordId: try row.optionalInt64("record_id"),
+                revision: try row.int("revision"),
+                action: try row.string("action"),
+                actor: try row.string("actor"),
+                occurredAt: try row.string("occurred_at"),
+                changesJson: try row.string("changes_json")
+            )
+        }
+    }
+
     public func stats(listId: Int64, groupBy fieldName: String? = nil) throws -> ListStats {
         guard let list = try getList(id: listId) else {
             throw PiTaskError.notFound("Structured list #\(listId) not found.")

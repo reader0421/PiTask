@@ -584,6 +584,36 @@ public final class PiTaskAppState {
         (try? env.lists.listItems(listId: listId, includeArchived: includeArchived)) ?? []
     }
 
+    public func loadListRevisions(listId: Int64, limit: Int = 150) -> [ListRevisionRecord] {
+        (try? env.lists.listRevisions(listId: listId, limit: limit)) ?? []
+    }
+
+    @discardableResult
+    public func upsertListItem(listId: Int64, recordId: Int64? = nil, data: [String: JSONValue]) -> Bool {
+        do {
+            _ = try env.lists.upsertItem(listId: listId, recordId: recordId, data: data, actor: "user")
+            activeListsRecords[listId] = loadListItems(listId: listId)
+            reloadAll()
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func archiveListItem(listId: Int64, recordId: Int64) -> Bool {
+        do {
+            try env.lists.archiveItem(listId: listId, recordId: recordId, actor: "user")
+            activeListsRecords[listId] = loadListItems(listId: listId)
+            reloadAll()
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
     public func listStats(listId: Int64, groupBy: String? = nil) -> ListStats? {
         try? env.lists.stats(listId: listId, groupBy: groupBy)
     }

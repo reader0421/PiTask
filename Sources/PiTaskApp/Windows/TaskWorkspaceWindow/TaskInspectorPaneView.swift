@@ -1372,35 +1372,8 @@ struct TaskInspectorPaneView: View {
                 }
 
                 if let summary = activeSummary {
-                    let records = appState.activeListsRecords[summary.id] ?? appState.loadListItems(listId: summary.id)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(summary.list.title)
-                                .font(.system(size: 12.5, weight: .semibold))
-                            if summary.list.state == .archived {
-                                PiTaskStatusBadge(L10n.t("已归档", "Archived"), tone: .neutral)
-                            }
-                            Spacer()
-                            PiTaskStatusBadge("\(summary.activeRecords) 条", tone: .neutral)
-                        }
-                        if records.isEmpty {
-                            Text(L10n.t("（暂无记录）", "(No records)"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(records.prefix(20)) { rec in
-                                let rowText = rec.data.sorted { $0.key < $1.key }
-                                    .map { "\($0.key): \($0.value.displayString)" }
-                                    .joined(separator: " · ")
-                                Text("#\(rec.id) \(rowText)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .padding(.vertical, 3)
-                                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
-                            }
-                        }
-                    }
+                    Divider()
+                    StructuredListBrowserView(appState: appState, summary: summary)
                 }
             }
         }

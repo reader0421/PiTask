@@ -433,6 +433,28 @@ public struct ListRecordItem: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct ListRevisionRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int64
+    public var listId: Int64
+    public var recordId: Int64?
+    public var revision: Int
+    public var action: String
+    public var actor: String
+    public var occurredAt: String
+    public var changesJson: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case listId = "list_id"
+        case recordId = "record_id"
+        case revision
+        case action
+        case actor
+        case occurredAt = "occurred_at"
+        case changesJson = "changes_json"
+    }
+}
+
 public struct ListStats: Codable, Sendable, Equatable {
     public var listId: Int64
     public var key: String
