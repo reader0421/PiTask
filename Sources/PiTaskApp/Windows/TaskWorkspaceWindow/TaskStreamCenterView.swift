@@ -467,6 +467,16 @@ struct TaskStreamCenterView: View {
                 PiTaskStatusBadge(L10n.t("压缩中…", "Compacting…"), tone: .warn, showDot: true)
             }
 
+            if appState.needsReview(for: taskId) {
+                Button {
+                    appState.markReviewed(taskId)
+                } label: {
+                    Label(L10n.t("已处理", "Mark Reviewed"), systemImage: "checkmark")
+                }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.warnColor))
+                .help(L10n.t("清除「待你处理」提醒（发送新回复也会自动清除）", "Clear \"Needs Review\" status (sending a reply also clears it)"))
+            }
+
             let compactHeaderActions = streamPaneWidth < 660
             Button {
                 appState.compactSession(for: taskId)
@@ -1054,7 +1064,6 @@ struct TaskStreamCenterView: View {
         guard appState.selectedTaskId == taskId else { return }
         let viewing = follow.following && windowActivity == .key
         appState.followingTaskId = viewing ? taskId : nil
-        if viewing && NSApp.isActive { appState.acknowledgeReply(taskId) }
     }
 
     private func resumeFollow(_ proxy: ScrollViewProxy, _ taskId: String) {

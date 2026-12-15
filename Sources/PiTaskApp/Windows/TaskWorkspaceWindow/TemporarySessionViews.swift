@@ -70,11 +70,28 @@ struct TemporarySessionSidebar: View {
     }
 
     private func sessionRow(_ session: TemporarySessionRecord) -> some View {
-        HStack(spacing: 5) {
+        let attention = appState.taskAttentionByTask[session.id]
+        return HStack(spacing: 5) {
             Button { appState.selectedTaskId = session.id } label: {
                 HStack(spacing: 6) {
                     StreamStatusDot(status: appState.streamStatusByTask[session.id] ?? .stopped)
                     Text(session.displayTitle).lineLimit(1)
+                    Spacer(minLength: 2)
+                    if attention == .errored {
+                        Text(L10n.t("异常", "Error"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(PiTaskTheme.errorColor.opacity(0.18), in: Capsule())
+                            .foregroundStyle(PiTaskTheme.errorColor)
+                    } else if attention == .completed {
+                        Text(L10n.t("待处理", "Review"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(PiTaskTheme.warnColor.opacity(0.18), in: Capsule())
+                            .foregroundStyle(PiTaskTheme.warnColor)
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                 .contentShape(Rectangle())
@@ -94,6 +111,21 @@ struct TemporarySessionSidebar: View {
         .buttonStyle(.plain)
         .font(.callout)
         .pitaskSidebarRow(isSelected: appState.selectedTaskId == session.id)
+        .contextMenu {
+            if appState.needsReview(for: session.id) {
+                Button(L10n.t("标记已处理", "Mark Reviewed")) {
+                    appState.markReviewed(session.id)
+                }
+            } else {
+                Button(L10n.t("标为待处理", "Mark Needs Review")) {
+                    appState.setNeedsReview(session.id, true)
+                }
+            }
+            Divider()
+            Button(L10n.catalog(session.pinned ? "Unpin" : "Pin to keep")) {
+                appState.toggleSessionPin(session.id)
+            }
+        }
     }
 }
 

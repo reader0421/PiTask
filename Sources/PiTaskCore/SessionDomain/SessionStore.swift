@@ -6,12 +6,45 @@ public struct TemporarySessionRecord: Identifiable, Codable, Sendable, Equatable
     public let path: String
     public let projectIds: [String]
     public let pinned: Bool
+    public let needsReview: Bool
     public let createdAt: String
     public let updatedAt: String
 
     enum CodingKeys: String, CodingKey {
         case id, title, path, pinned
-        case projectIds = "project_ids", createdAt = "created_at", updatedAt = "updated_at"
+        case projectIds = "project_ids", needsReview = "needs_review", createdAt = "created_at", updatedAt = "updated_at"
+    }
+
+    public init(
+        id: String,
+        title: String,
+        path: String,
+        projectIds: [String],
+        pinned: Bool,
+        needsReview: Bool = false,
+        createdAt: String,
+        updatedAt: String
+    ) {
+        self.id = id
+        self.title = title
+        self.path = path
+        self.projectIds = projectIds
+        self.pinned = pinned
+        self.needsReview = needsReview
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        path = try c.decode(String.self, forKey: .path)
+        projectIds = try c.decode([String].self, forKey: .projectIds)
+        pinned = try c.decode(Bool.self, forKey: .pinned)
+        needsReview = try c.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
     func expired(days: Int, now: Date) -> Bool {
@@ -43,8 +76,17 @@ public final class SessionStore: Sendable {
         try SessionFiles.validate(id)
         return try TemporarySessionRecord(id: id, title: row.string("title"), path: "sessions/temporary/\(id)",
                                           projectIds: Self.references(row),
-                                          pinned: row.bool("pinned"), createdAt: row.string("created_at"),
+                                          pinned: row.bool("pinned"),
+                                          needsReview: (try? row.bool("needs_review")) ?? false,
+                                          createdAt: row.string("created_at"),
                                           updatedAt: row.string("updated_at"))
+    }
+
+    public func setNeedsReview(_ id: String, needsReview: Bool) throws {
+        try db.execute(
+            "UPDATE temporary_sessions SET needs_review = ? WHERE id = ?;",
+            bindings: [.integer(needsReview ? 1 : 0), .text(id)]
+        )
     }
 
     @discardableResult

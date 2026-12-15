@@ -373,6 +373,10 @@ public final class TaskStore: Sendable {
                 "UPDATE task_subscriptions SET status = 'cancelled', updated_at = ? WHERE task_id = ? AND status = 'active';",
                 bindings: [.text(cancelNow), .text(task.id)]
             )
+            _ = try? db.execute(
+                "UPDATE tasks SET needs_review = 0 WHERE id = ?;",
+                bindings: [.text(task.id)]
+            )
         }
 
         try snapshots.exportTasks(from: db)
@@ -947,6 +951,13 @@ public final class TaskStore: Sendable {
         return false
     }
 
+    public func setNeedsReview(taskId: String, needsReview: Bool) throws {
+        try db.execute(
+            "UPDATE tasks SET needs_review = ? WHERE id = ?;",
+            bindings: [.integer(needsReview ? 1 : 0), .text(taskId)]
+        )
+    }
+
     private func decodeTask(_ row: SQLiteRow) throws -> TaskRecord {
         TaskRecord(
             launch: try TaskLaunchOptions.decode(row),
@@ -959,6 +970,7 @@ public final class TaskStore: Sendable {
             path: try row.string("path"),
             archiveNote: try row.string("archive_note"),
             sortOrder: try row.int("sort_order"),
+            needsReview: (try? row.bool("needs_review")) ?? false,
             createdAt: try row.string("created_at"),
             updatedAt: try row.string("updated_at")
         )

@@ -20,6 +20,7 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
     public var path: String
     public var archiveNote: String
     public var sortOrder: Int
+    public var needsReview: Bool = false
     public var createdAt: String
     public var updatedAt: String
 
@@ -34,8 +35,56 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         case path
         case archiveNote = "archive_note"
         case sortOrder = "sort_order"
+        case needsReview = "needs_review"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+    }
+
+    public init(
+        launch: TaskLaunchOptions? = nil,
+        id: String,
+        parentId: String?,
+        projectId: String,
+        title: String,
+        status: TaskStatus,
+        wakePolicy: WakePolicy,
+        path: String,
+        archiveNote: String,
+        sortOrder: Int,
+        needsReview: Bool = false,
+        createdAt: String,
+        updatedAt: String
+    ) {
+        self.launch = launch
+        self.id = id
+        self.parentId = parentId
+        self.projectId = projectId
+        self.title = title
+        self.status = status
+        self.wakePolicy = wakePolicy
+        self.path = path
+        self.archiveNote = archiveNote
+        self.sortOrder = sortOrder
+        self.needsReview = needsReview
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        launch = try c.decodeIfPresent(TaskLaunchOptions.self, forKey: .launch)
+        id = try c.decode(String.self, forKey: .id)
+        parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
+        projectId = try c.decode(String.self, forKey: .projectId)
+        title = try c.decode(String.self, forKey: .title)
+        status = try c.decode(TaskStatus.self, forKey: .status)
+        wakePolicy = try c.decode(WakePolicy.self, forKey: .wakePolicy)
+        path = try c.decode(String.self, forKey: .path)
+        archiveNote = try c.decode(String.self, forKey: .archiveNote)
+        sortOrder = try c.decode(Int.self, forKey: .sortOrder)
+        needsReview = try c.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 }
 

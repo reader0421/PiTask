@@ -24,6 +24,7 @@ struct TaskTreeSidebarView: View {
     @AppStorage(TaskTreeDisplayMode.storageKey) private var displayModeRaw: String = TaskTreeDisplayMode.compact.rawValue
     @State private var searchText = ""
     @State private var selectedStatuses: Set<TaskStatus> = [.active, .todo]
+    @State private var needsReviewOnly = false
     @State private var expandedTaskIDs: Set<String> = []
     @State private var showNewTaskSheet = false
     @State private var newTaskParentId: String?
@@ -45,12 +46,19 @@ struct TaskTreeSidebarView: View {
             nodes.compactMap { node in
                 let filteredChildren = filterNodes(node.children)
                 let matchesStatus = selectedStatuses.contains(node.task.status)
+                let matchesReview: Bool
+                if needsReviewOnly {
+                    let att = appState.taskAttentionByTask[node.task.id]
+                    matchesReview = (att == .completed || att == .errored || att == .needsInput || att == .secretRequested)
+                } else {
+                    matchesReview = true
+                }
                 let matchesQuery = q.isEmpty
                     || node.task.id.lowercased().contains(q)
                     || node.task.title.lowercased().contains(q)
                     || (node.latestCheckpoint?.summary.lowercased().contains(q) ?? false)
                     || (node.activeMilestoneTitle?.lowercased().contains(q) ?? false)
-                if (matchesStatus && matchesQuery) || !filteredChildren.isEmpty {
+                if (matchesStatus && matchesReview && matchesQuery) || !filteredChildren.isEmpty {
                     var copy = node
                     copy.children = filteredChildren
                     return copy
@@ -131,12 +139,36 @@ struct TaskTreeSidebarView: View {
             // Multi-select Status Filter Chips (Workbench style)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
+                    let reviewCount = appState.allTasks.filter {
+                        ($0.status == .active || $0.status == .todo) && appState.taskAttentionByTask[$0.id] != nil
+                    }.count
+                    if reviewCount > 0 || needsReviewOnly {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                needsReviewOnly.toggle()
+                                if needsReviewOnly {
+                                    selectedStatuses = [.active, .todo]
+                                }
+                            }
+                        } label: {
+                            filterCountChip(
+                                title: L10n.t("待处理", "Review"),
+                                count: reviewCount,
+                                color: PiTaskTheme.warnColor,
+                                isSelected: needsReviewOnly
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.t("仅查看等待你人工处理或确认的任务", "Filter tasks waiting for your review or input"))
+                    }
+
                     ForEach([TaskStatus.active, .todo, .done, .archived], id: \.self) { status in
-                        let isSelected = selectedStatuses.contains(status)
+                        let isSelected = !needsReviewOnly && selectedStatuses.contains(status)
                         let count = appState.allTasks.filter { $0.status == status }.count
                         let color = statusFilterColor(status)
                         Button {
                             withAnimation(.easeOut(duration: 0.14)) {
+                                needsReviewOnly = false
                                 if isSelected {
                                     selectedStatuses.remove(status)
                                     if selectedStatuses.isEmpty {
@@ -468,17 +500,22 @@ private struct WorkbenchStyleTaskTreeRow: View {
                                 .background(PiTaskTheme.errorColor.opacity(0.18), in: Capsule())
                                 .foregroundStyle(PiTaskTheme.errorColor)
                         } else if attentionState == .completed {
-                            Text(L10n.t("有新回复", "Done"))
+                            Text(L10n.t("待处理", "Review"))
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
-                                .background(PiTaskTheme.okColor.opacity(0.18), in: Capsule())
-                                .foregroundStyle(PiTaskTheme.okColor)
+                                .background(PiTaskTheme.warnColor.opacity(0.18), in: Capsule())
+                                .foregroundStyle(PiTaskTheme.warnColor)
+                        } else if !appState.activeSubscriptions(for: node.task.id).isEmpty {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(PiTaskTheme.accent.opacity(0.8))
+                                .help(L10n.t("正在等待外部订阅通道回调", "Waiting on active subscription channel"))
                         } else if hasDescendantAttention {
                             Circle()
-                                .fill(PiTaskTheme.okColor)
+                                .fill(PiTaskTheme.warnColor)
                                 .frame(width: 7, height: 7)
-                                .help(L10n.t("子任务有新回复或待处理提醒", "A subtask has a new reply or needs attention"))
+                                .help(L10n.t("子任务待你处理或待确认", "A subtask needs your review or input"))
                         }
 
                         if displayMode == .compact {
@@ -659,6 +696,16 @@ private struct WorkbenchStyleTaskTreeRow: View {
             )
             .onHover { isHovered = $0 }
             .contextMenu {
+                if appState.needsReview(for: node.task.id) {
+                    Button(L10n.t("标记已处理", "Mark Reviewed")) {
+                        appState.markReviewed(node.task.id)
+                    }
+                } else if node.task.status == .active || node.task.status == .todo {
+                    Button(L10n.t("标为待处理", "Mark Needs Review")) {
+                        appState.setNeedsReview(node.task.id, true)
+                    }
+                }
+                Divider()
                 Button(L10n.t("在独立窗口打开详情", "Open Detail in New Window")) {
                     openWindow(id: "task-detail", value: node.task.id)
                 }

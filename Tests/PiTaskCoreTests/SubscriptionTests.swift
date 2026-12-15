@@ -151,4 +151,28 @@ struct SubscriptionTests {
         #expect(matched?.subscription.id == sub.id)
         #expect(matched?.subscription.status == .fulfilled)
     }
+
+    @Test("needs_review persists across tasks and temporary sessions and clears on task completion")
+    func needsReviewPersistence() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Review Persistence Task")
+        #expect(try env.tasks.requireTask(task.id).needsReview == false)
+
+        try env.tasks.setNeedsReview(taskId: task.id, needsReview: true)
+        #expect(try env.tasks.requireTask(task.id).needsReview == true)
+
+        // Marking task done automatically clears needs_review
+        _ = try env.tasks.updateTask(task.id, status: .done)
+        #expect(try env.tasks.requireTask(task.id).needsReview == false)
+
+        // Temporary session also persists needs_review
+        let session = try env.sessions.create()
+        #expect(try env.sessions.require(session.id).needsReview == false)
+        try env.sessions.setNeedsReview(session.id, needsReview: true)
+        #expect(try env.sessions.require(session.id).needsReview == true)
+        try env.sessions.setNeedsReview(session.id, needsReview: false)
+        #expect(try env.sessions.require(session.id).needsReview == false)
+    }
 }

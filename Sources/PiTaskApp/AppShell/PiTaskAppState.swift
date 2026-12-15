@@ -15,6 +15,7 @@ public enum TaskAttentionState: String, Sendable, Equatable {
 
 public enum TaskStatusFilter: String, CaseIterable, Identifiable {
     case activeAndTodo = "Active"
+    case needsReview = "NeedsReview"
     case done = "Done"
     case archived = "Archived"
     public var id: String { rawValue }
@@ -82,7 +83,6 @@ public final class PiTaskAppState {
         didSet {
             if selectedTaskId != oldValue {
                 if let newId = selectedTaskId {
-                    if NSApp.isActive { acknowledgeReply(newId) }
                     if isTemporarySession(newId) { touchTemporarySession(newId, message: nil) }
                 }
                 reloadSelectedTaskContext()
@@ -102,9 +102,46 @@ public final class PiTaskAppState {
     public var taskAttentionByTask: [String: TaskAttentionState] = [:]
     var followingTaskId: String?
 
+    func needsReview(for taskId: String) -> Bool {
+        taskAttentionByTask[taskId] == .completed || taskAttentionByTask[taskId] == .errored
+    }
+
+    public var needsReviewCount: Int {
+        let activeTaskIds = Set(allTasks.filter { $0.status == .active || $0.status == .todo }.map(\.id))
+        let sessionIds = Set(temporarySessions.map(\.id))
+        let eligible = activeTaskIds.union(sessionIds)
+        return taskAttentionByTask.filter { eligible.contains($0.key) && ($0.value == .completed || $0.value == .errored) }.count
+    }
+
+    public func setNeedsReview(_ taskId: String, _ needsReview: Bool) {
+        persistNeedsReview(taskId, needsReview)
+        if needsReview {
+            if taskAttentionByTask[taskId] != .needsInput && taskAttentionByTask[taskId] != .secretRequested && taskAttentionByTask[taskId] != .errored {
+                taskAttentionByTask[taskId] = .completed
+            }
+        } else {
+            if taskAttentionByTask[taskId] == .completed || taskAttentionByTask[taskId] == .errored {
+                taskAttentionByTask.removeValue(forKey: taskId)
+            }
+        }
+        if statusFilter == .needsReview {
+            taskTree = filterTree(allTaskTree, by: statusFilter)
+        }
+    }
+
+    public func markReviewed(_ taskId: String) {
+        setNeedsReview(taskId, false)
+    }
+
     func acknowledgeReply(_ taskId: String) {
-        if taskAttentionByTask[taskId] == .completed || taskAttentionByTask[taskId] == .errored {
-            taskAttentionByTask.removeValue(forKey: taskId)
+        markReviewed(taskId)
+    }
+
+    private func persistNeedsReview(_ taskId: String, _ needsReview: Bool) {
+        if isTemporarySession(taskId) {
+            try? env.sessions.setNeedsReview(taskId, needsReview: needsReview)
+        } else {
+            try? env.tasks.setNeedsReview(taskId: taskId, needsReview: needsReview)
         }
     }
 
@@ -336,6 +373,7 @@ public final class PiTaskAppState {
             allSubscriptions = (try? env.subscriptions.list(limit: 500)) ?? []
             allTodos = (try? env.todos.list()) ?? []
             allLists = (try? env.lists.listAll(includeArchived: true)) ?? []
+            syncPersistedNeedsReview()
             let rawTree = includeArchived ? fullTree : try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: false)
             taskTree = filterTree(rawTree, by: statusFilter)
             allSecretSlots = try env.secrets.list()
@@ -394,11 +432,33 @@ public final class PiTaskAppState {
         }
     }
 
+    private func syncPersistedNeedsReview() {
+        for task in allTasks {
+            if task.status == .done || task.status == .archived {
+                if taskAttentionByTask[task.id] == .completed || taskAttentionByTask[task.id] == .errored {
+                    taskAttentionByTask.removeValue(forKey: task.id)
+                }
+            } else if task.needsReview && taskAttentionByTask[task.id] == nil {
+                taskAttentionByTask[task.id] = .completed
+            }
+        }
+        for session in temporarySessions {
+            if session.needsReview && taskAttentionByTask[session.id] == nil {
+                taskAttentionByTask[session.id] = .completed
+            }
+        }
+    }
+
     private func filterTree(_ nodes: [TaskTreeNode], by filter: TaskStatusFilter) -> [TaskTreeNode] {
         nodes.compactMap { node in
             let matches: Bool
             switch filter {
             case .activeAndTodo: matches = (node.task.status == .active || node.task.status == .todo)
+            case .needsReview:
+                matches = (node.task.status == .active || node.task.status == .todo)
+                    && (needsReview(for: node.task.id)
+                        || taskAttentionByTask[node.task.id] == .needsInput
+                        || taskAttentionByTask[node.task.id] == .secretRequested)
             case .done: matches = (node.task.status == .done)
             case .archived: matches = (node.task.status == .archived)
             }
@@ -1509,6 +1569,7 @@ public final class PiTaskAppState {
         switch event {
         case let .statusChanged(taskId, status):
             streamStatusByTask[taskId] = status
+            if status == .running { markReviewed(taskId) }
             if status == .stopped { timelineByTask.clearEchoes(taskId) }
 
         case let .deltaBatch(taskId, batch):
@@ -1694,17 +1755,20 @@ public final class PiTaskAppState {
             let taskName = taskTitle(for: taskId)
             let hasPendingBlock = !(pendingUIRequestsByTask[taskId]?.isEmpty ?? true)
                 || taskAttentionByTask[taskId] == .secretRequested
-            if !hasPendingBlock && !isViewingLatest(taskId) {
-                taskAttentionByTask[taskId] = .completed
-                let notifExcerpt = lastExcerpt.isEmpty
-                    ? "任务已回复，点击查看详情"
-                    : String(lastExcerpt.prefix(120))
-                postSystemNotification(
-                    identifier: "agent-\(taskId)-\(Int(Date().timeIntervalSince1970))",
-                    title: "PiTask · \(taskName)",
-                    body: notifExcerpt,
-                    taskId: taskId
-                )
+            let hasActiveSubscriptions = !activeSubscriptions(for: taskId).isEmpty
+            if !hasPendingBlock && !hasActiveSubscriptions {
+                setNeedsReview(taskId, true)
+                if !isViewingLatest(taskId) {
+                    let notifExcerpt = lastExcerpt.isEmpty
+                        ? "任务已回复，点击查看详情"
+                        : String(lastExcerpt.prefix(120))
+                    postSystemNotification(
+                        identifier: "agent-\(taskId)-\(Int(Date().timeIntervalSince1970))",
+                        title: "PiTask · \(taskName)",
+                        body: notifExcerpt,
+                        taskId: taskId
+                    )
+                }
             }
             dispatchWorkspaceHook(event: "pi.agent_ended", projectId: projectId, taskId: taskId, payload: [
                 "task_title": .string(taskName),
@@ -1715,6 +1779,7 @@ public final class PiTaskAppState {
     private func handleProcessExit(taskId: String, exitCode: Int32) {
             if exitCode != 0 {
                 taskAttentionByTask[taskId] = .errored
+                persistNeedsReview(taskId, true)
                 let taskName = taskTitle(for: taskId)
                 postSystemNotification(
                     identifier: "exit-\(taskId)-\(Int(Date().timeIntervalSince1970))",
@@ -1734,10 +1799,13 @@ public final class PiTaskAppState {
     }
 
     private func markInvocationFailed(_ taskId: String, _ diagnostic: String) {
-        guard !isViewingLatest(taskId), taskAttentionByTask[taskId] != .needsInput,
+        guard taskAttentionByTask[taskId] != .needsInput,
               taskAttentionByTask[taskId] != .secretRequested else { return }
         taskAttentionByTask[taskId] = .errored
-        postSystemNotification(identifier: "model-error-\(taskId)", title: "PiTask · \(taskTitle(for: taskId))", body: diagnostic, taskId: taskId)
+        persistNeedsReview(taskId, true)
+        if !isViewingLatest(taskId) {
+            postSystemNotification(identifier: "model-error-\(taskId)", title: "PiTask · \(taskTitle(for: taskId))", body: diagnostic, taskId: taskId)
+        }
     }
 
     private func setupSystemNotifications() {
