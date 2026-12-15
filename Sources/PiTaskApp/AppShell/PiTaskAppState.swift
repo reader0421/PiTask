@@ -639,10 +639,36 @@ public final class PiTaskAppState {
         return id
     }
 
+    public func isExtensionSlashCommand(_ message: String) -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), trimmed.count > 1 else { return false }
+        let afterSlash = trimmed.dropFirst()
+        let cmdName = String(afterSlash.prefix { !$0.isWhitespace })
+        guard !cmdName.isEmpty else { return false }
+        return availableCommands.contains { $0.source == "extension" && $0.name == cmdName }
+    }
+
+    public func executeExtensionCommand(taskId: String, commandText: String) {
+        let trimmed = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                _ = try await runtime.prompt(taskId: taskId, message: trimmed)
+                await refreshLiveModelLabel(for: taskId)
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
     public func sendPrompt(taskId: String, message: String, images: [PiImageContent] = []) {
         guard !changingSessions.contains(taskId) else { return }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
+        if images.isEmpty && isExtensionSlashCommand(trimmed) {
+            executeExtensionCommand(taskId: taskId, commandText: trimmed)
+            return
+        }
         let segIdx = activeBrief?.activeSegmentIndex ?? 1
         let echo = appendSubmission(taskId, trimmed, images)
 
@@ -908,6 +934,10 @@ public final class PiTaskAppState {
     public func sendSteer(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
+        if images.isEmpty && isExtensionSlashCommand(trimmed) {
+            executeExtensionCommand(taskId: taskId, commandText: trimmed)
+            return
+        }
         let echo = appendSubmission(taskId, trimmed, images)
         Task {
             do {
@@ -922,6 +952,10 @@ public final class PiTaskAppState {
     public func sendFollowUp(taskId: String, message: String, images: [PiImageContent] = []) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
+        if images.isEmpty && isExtensionSlashCommand(trimmed) {
+            executeExtensionCommand(taskId: taskId, commandText: trimmed)
+            return
+        }
         let echo = appendSubmission(taskId, trimmed, images)
         Task {
             do {
