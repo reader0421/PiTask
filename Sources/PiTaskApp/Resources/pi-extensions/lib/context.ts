@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 export const PITASK_RULES_TEXT = [
   "## PiTask Operating Rules",
-  "1. Keep scratch files, investigation scripts, and temporary outputs inside the current Task Dir (cwd); NEVER pollute bound business repositories with task drafts.",
+  "1. Document & artifact placement: default to the current Task Dir (cwd / artifacts/) for task-scoped work (drafts, investigation notes, logs, probe scripts, one-off reports, handoff notes). Only write to a bound repository (e.g. docs/, AGENTS.md, specs/ADRs) when a document is a finalized, long-lived project truth that future tasks and collaborators depend on; once promoted to the repo, do not keep duplicate copies in the Task Dir.",
   "2. Persist key progress using pitask_milestone, pitask_checkpoint, pitask_todo, and pitask_list.",
   "3. For parallel or deep side-investigations, spawn a real subtask via pitask_subtask_spawn.",
   "4. For recurring or one-shot background checks, create and manage 0-Token shell scheduled jobs via pitask_job_create, pitask_job_list, and pitask_job_manage.",
