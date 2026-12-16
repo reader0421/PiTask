@@ -2,60 +2,79 @@ import SwiftUI
 import PiTaskCore
 import PiTaskDesignSystem
 
-private extension TemporarySessionRecord {
+extension TemporarySessionRecord {
     var displayTitle: String { title.isEmpty ? L10n.catalog("Temporary Session") : title }
 }
 
 struct TemporarySessionSidebar: View {
     let appState: PiTaskAppState
-    @State private var showAll = false
-    @State private var pinnedOnly = false
+    let sessions: [TemporarySessionRecord]
+    let revealMatches: Bool
+    @State private var expanded = false
+    @State private var hoveredId: String?
     @State private var discard: TemporarySessionRecord?
 
     var body: some View {
-        let sessions = appState.temporarySessions.sorted { $0.updatedAt > $1.updatedAt }
-        let rows = pinnedOnly ? sessions.filter(\.pinned) : showAll ? sessions : Array(sessions.prefix(5))
-        VStack(spacing: 3) {
-            HStack {
-                Text(L10n.catalog("Temporary Session"))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                if sessions.count > 5 || pinnedOnly {
-                    Button(L10n.catalog(showAll || pinnedOnly ? "Recent" : "All")) {
-                        showAll = !(showAll || pinnedOnly)
-                        pinnedOnly = false
+        let ordered = sessions.sorted { lhs, rhs in
+            // Viewing refreshes retention, not the position of the row under the pointer.
+            if lhs.pinned != rhs.pinned { return lhs.pinned }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+            return lhs.id > rhs.id
+        }
+        let hasAttention = sessions.contains { appState.taskAttentionByTask[$0.id] != nil }
+
+        VStack(alignment: .leading, spacing: 2) {
+            if !ordered.isEmpty {
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 14, height: 14)
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(L10n.t("临时会话", "Temporary Sessions"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text("\(ordered.count)")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 0.5)
+                            .background(PiTaskTheme.inputBackground, in: Capsule())
+                        Spacer(minLength: 4)
+                        if !expanded && hasAttention {
+                            Circle()
+                                .fill(PiTaskTheme.warnColor)
+                                .frame(width: 7, height: 7)
+                                .help(L10n.t("有临时会话待你处理", "A temporary session needs your review"))
+                        }
+                    }
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if expanded {
+                    ForEach(ordered, id: \.id) { session in
+                        sessionRow(session)
                     }
                 }
-                if pinnedOnly || sessions.contains(where: \.pinned) {
-                    Button { pinnedOnly.toggle() } label: {
-                        Image(systemName: pinnedOnly ? "pin.fill" : "pin")
-                    }
-                    .help(L10n.catalog("Pinned Sessions"))
-                }
-            }
-            .buttonStyle(.borderless)
-            .font(.callout.weight(.medium))
-            .padding(.horizontal, 6)
-            if pinnedOnly && rows.isEmpty {
-                Text(L10n.catalog("No pinned sessions")).foregroundStyle(.secondary).font(.caption)
-            } else if rows.count <= 5 {
-                VStack(spacing: 4) {
-                    ForEach(rows, id: \.id) { session in sessionRow(session) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(rows, id: \.id) { session in sessionRow(session) }
-                    }
-                }
-                .frame(height: 186)
-                .id([showAll, pinnedOnly])
             }
         }
-        .padding(.horizontal, 6)
-        .onChange(of: appState.selectedTaskId) { _, id in
-            if let id, sessions.contains(where: { $0.id == id && !$0.pinned }) { pinnedOnly = false }
+        .onChange(of: appState.selectedTaskId, initial: true) { _, id in
+            if let id, sessions.contains(where: { $0.id == id }) {
+                expanded = true
+            }
+        }
+        .onChange(of: revealMatches, initial: true) { _, reveal in
+            if reveal { expanded = true }
         }
         .alert(L10n.catalog("Discard session?"), isPresented: Binding(
             get: { discard != nil }, set: { if !$0 { discard = nil } }
@@ -71,12 +90,24 @@ struct TemporarySessionSidebar: View {
 
     private func sessionRow(_ session: TemporarySessionRecord) -> some View {
         let attention = appState.taskAttentionByTask[session.id]
+        let isHovered = hoveredId == session.id
+        let isSelected = appState.selectedTaskId == session.id
+
         return HStack(spacing: 5) {
             Button { appState.selectedTaskId = session.id } label: {
                 HStack(spacing: 6) {
+                    Color.clear.frame(width: 14)
                     StreamStatusDot(status: appState.streamStatusByTask[session.id] ?? .stopped)
-                    Text(session.displayTitle).lineLimit(1)
+                    Text(session.displayTitle)
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.9))
+                        .lineLimit(1)
                     Spacer(minLength: 2)
+                    if session.pinned && !isHovered {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(PiTaskTheme.accent.opacity(0.7))
+                    }
                     if attention == .errored {
                         Text(L10n.t("异常", "Error"))
                             .font(.system(size: 9.5, weight: .semibold))
@@ -93,24 +124,37 @@ struct TemporarySessionSidebar: View {
                             .foregroundStyle(PiTaskTheme.warnColor)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .help(session.displayTitle + "\n" + session.updatedAt)
-            Button { appState.toggleSessionPin(session.id) } label: {
-                Image(systemName: session.pinned ? "pin.fill" : "pin")
-                    .foregroundStyle(session.pinned ? PiTaskTheme.accent : Color.secondary)
+
+            if isHovered {
+                Button { appState.toggleSessionPin(session.id) } label: {
+                    Image(systemName: session.pinned ? "pin.slash" : "pin")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(session.pinned ? PiTaskTheme.accent : Color.secondary)
+                }
+                .help(L10n.catalog(session.pinned ? "Unpin" : "Pin to keep"))
+
+                Button { discard = session } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                .help(L10n.catalog("Discard"))
+                .disabled(appState.isSessionProtected(session.id))
             }
-            .help(L10n.catalog(session.pinned ? "Unpin" : "Pin to keep"))
-            Button { discard = session } label: {
-                Image(systemName: "trash").foregroundStyle(.secondary)
-            }
-            .help(L10n.catalog("Discard"))
-            .disabled(appState.isSessionProtected(session.id))
         }
         .buttonStyle(.plain)
-        .font(.callout)
-        .pitaskSidebarRow(isSelected: appState.selectedTaskId == session.id)
+        .pitaskSidebarRow(isSelected: isSelected)
+        .onHover { hovering in
+            if hovering {
+                hoveredId = session.id
+            } else if hoveredId == session.id {
+                hoveredId = nil
+            }
+        }
         .contextMenu {
             if appState.needsReview(for: session.id) {
                 Button(L10n.t("标记已处理", "Mark Reviewed")) {
@@ -124,6 +168,11 @@ struct TemporarySessionSidebar: View {
             Divider()
             Button(L10n.catalog(session.pinned ? "Unpin" : "Pin to keep")) {
                 appState.toggleSessionPin(session.id)
+            }
+            if !appState.isSessionProtected(session.id) {
+                Button(L10n.catalog("Discard"), role: .destructive) {
+                    discard = session
+                }
             }
         }
     }

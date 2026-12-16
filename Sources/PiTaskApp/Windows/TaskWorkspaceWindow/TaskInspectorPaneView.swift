@@ -148,7 +148,9 @@ struct TaskInspectorPaneView: View {
                     Rectangle()
                         .fill(PiTaskTheme.subtleBorder)
                         .frame(height: 1)
-                    standaloneFilesSplitTab(brief)
+                    if scannedTaskDir == brief.taskDir {
+                        standaloneFilesSplitTab(brief).id(brief.task.id)
+                    }
                 } else if temporary && (visibleTab == .logs || visibleTab == .overview) {
                     TemporarySessionInspector(appState: appState, brief: brief, output: visibleTab == .logs)
                         .id(brief.task.id + visibleTab.rawValue)
@@ -169,7 +171,9 @@ struct TaskInspectorPaneView: View {
                             case .subscriptions:
                                 TaskSubscriptionsTabView(appState: appState, taskId: brief.task.id)
                             case .files:
-                                filesTab(brief)
+                                if scannedTaskDir == brief.taskDir {
+                                    filesTab(brief).id(brief.task.id)
+                                }
                             case .milestones:
                                 milestonesTab(brief)
                             case .checkpoints:
@@ -200,14 +204,13 @@ struct TaskInspectorPaneView: View {
                 guard !isStandaloneWindow, request?.task == brief.task.id, !temporary else { return }
                 tab = .subscriptions
             }
-            .onChange(of: appState.requestedInspectorFileURL) { _, _ in
-                consumeRequestedInspectorFile(taskDir: brief.taskDir)
-            }
             .onChange(of: brief.taskDir) { _, newDir in
-                selectedFileURL = nil
                 selectedListID = nil
                 checkpointVisibleLimit = 20
                 syncFileTreeIfNeeded(taskDir: newDir)
+            }
+            .onChange(of: appState.requestedInspectorFileURL) { _, _ in
+                consumeRequestedInspectorFile(taskDir: brief.taskDir)
             }
             .onChange(of: appState.turnEndedCounter) { _, _ in
                 rescanFileTree(taskDir: brief.taskDir)
@@ -246,6 +249,7 @@ struct TaskInspectorPaneView: View {
     }
 
     private func rescanFileTree(taskDir: String) {
+        if scannedTaskDir != taskDir { selectedFileURL = nil }
         let dirURL = URL(fileURLWithPath: taskDir, isDirectory: true)
         if FileManager.default.fileExists(atPath: dirURL.path) {
             fileTreeNodes = TaskFileNode.scan(rootURL: dirURL)
@@ -421,13 +425,17 @@ struct TaskInspectorPaneView: View {
                 .popover(isPresented: $showProjectPopover, arrowEdge: .bottom) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 2) {
-                            projectPopoverOption(title: L10n.t("未关联项目", "No Project"), isSelected: brief.task.projectId.isEmpty) {
+                            let source = try? appState.env.tasks.taskWithProjectSource(brief.task.id)
+                            let automatic = brief.task.projectId.isEmpty || source?.ancestor != nil
+                            let defaultTitle = brief.task.parentId == nil ? L10n.t("未关联项目", "No Project")
+                                : L10n.t("继承父任务项目", "Inherit parent project")
+                            projectPopoverOption(title: defaultTitle, isSelected: automatic) {
                                 appState.updateTaskProject(taskId: brief.task.id, projectId: "")
                                 showProjectPopover = false
                             }
                             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 3)
                             ForEach(appState.projects.filter { !$0.archived }) { project in
-                                let isSelected = brief.task.projectId == project.id || brief.task.projectId == project.slug
+                                let isSelected = !automatic && (brief.task.projectId == project.id || brief.task.projectId == project.slug)
                                 projectPopoverOption(title: project.name, isSelected: isSelected) {
                                     appState.updateTaskProject(taskId: brief.task.id, projectId: project.id)
                                     showProjectPopover = false

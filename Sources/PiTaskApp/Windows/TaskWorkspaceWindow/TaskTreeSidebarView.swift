@@ -40,6 +40,15 @@ struct TaskTreeSidebarView: View {
         selectedStatuses.count == TaskStatus.allCases.count
     }
 
+    private var selectedProjectFilterLabel: String {
+        switch appState.projectFilter {
+        case .all: return L10n.t("全部项目", "All Projects")
+        case .none: return L10n.t("无归属项目", "No Project")
+        case let .project(pid):
+            return appState.projects.first(where: { $0.id == pid })?.name ?? L10n.t("全部项目", "All Projects")
+        }
+    }
+
     private var filteredTree: [TaskTreeNode] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         func filterNodes(_ nodes: [TaskTreeNode]) -> [TaskTreeNode] {
@@ -94,18 +103,38 @@ struct TaskTreeSidebarView: View {
             .padding(.top, 10)
 
             HStack(spacing: 6) {
+                if !appState.projects.isEmpty {
+                    Menu {
+                        Picker(selection: $appState.projectFilter) {
+                            Text(L10n.t("全部项目", "All Projects")).tag(ProjectFilter.all)
+                            Text(L10n.t("无归属项目", "No Project")).tag(ProjectFilter.none)
+                            ForEach(appState.projects.filter { !$0.archived }) { project in
+                                Text(project.name).tag(ProjectFilter.project(project.id))
+                            }
+                        } label: { EmptyView() }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Label(selectedProjectFilterLabel, systemImage: "folder")
+                            .lineLimit(1)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .foregroundStyle(appState.projectFilter == .all ? Color.secondary : PiTaskTheme.accent)
+                    .help(selectedProjectFilterLabel)
+                    .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
+                }
+                Spacer(minLength: 0)
                 Button { appState.createTemporarySession() } label: {
-                    Label(L10n.catalog("New Temporary Session"), systemImage: "plus.bubble")
-                        .frame(maxWidth: .infinity, minHeight: 18)
+                    Image(systemName: "plus.bubble").frame(width: 16, height: 16)
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
+                .accessibilityLabel(L10n.catalog("New Temporary Session"))
                 .help(L10n.catalog("New Temporary Session") + " (⇧⌘N)")
                 Button {
                     newTaskParentId = nil
                     showNewTaskSheet = true
                 } label: {
                     Label(L10n.catalog("New Task"), systemImage: "plus")
-                        .frame(maxWidth: .infinity, minHeight: 18)
+                        .fixedSize()
                 }
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
                 .keyboardShortcut("n", modifiers: .command)
@@ -113,35 +142,17 @@ struct TaskTreeSidebarView: View {
             }
             .padding(.horizontal, 10)
 
-            if !appState.temporarySessions.isEmpty {
-                TemporarySessionSidebar(appState: appState)
+            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sessions = appState.temporarySessions.filter { session in
+                query.isEmpty || session.displayTitle.localizedCaseInsensitiveContains(query)
+                    || session.id.localizedCaseInsensitiveContains(query)
             }
-            Divider()
-
-            // Optional Project Filter
-            if !appState.projects.isEmpty {
-                let projectOptions: [PiTaskSelectOption<ProjectFilter>] = [
-                    PiTaskSelectOption(.all, title: L10n.t("全部项目", "All Projects")),
-                    PiTaskSelectOption(.none, title: L10n.t("无归属项目", "No Project")),
-                ] + appState.projects.filter { !$0.archived }.map {
-                    PiTaskSelectOption(.project($0.id), title: $0.name)
-                }
-                PiTaskSelect(
-                    selection: $appState.projectFilter,
-                    options: projectOptions,
-                    icon: "folder",
-                    compact: true
-                )
-                .padding(.horizontal, 10)
-                .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
-            }
-
-            // Multi-select Status Filter Chips (Workbench style)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
+            let visibleSessions = sessions.filter { !needsReviewOnly || appState.taskAttentionByTask[$0.id] != nil }
+            let tree = filteredTree
+            PiTaskFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
                     let reviewCount = appState.allTasks.filter {
                         ($0.status == .active || $0.status == .todo) && appState.taskAttentionByTask[$0.id] != nil
-                    }.count
+                    }.count + appState.temporarySessions.filter { appState.taskAttentionByTask[$0.id] != nil }.count
                     if reviewCount > 0 || needsReviewOnly {
                         Button {
                             withAnimation(.easeOut(duration: 0.14)) {
@@ -191,6 +202,7 @@ struct TaskTreeSidebarView: View {
 
                     Button {
                         withAnimation(.easeOut(duration: 0.14)) {
+                            needsReviewOnly = false
                             if isAllStatusesSelected {
                                 selectedStatuses = [.active, .todo]
                             } else {
@@ -202,20 +214,16 @@ struct TaskTreeSidebarView: View {
                             title: L10n.t("全部", "All"),
                             count: appState.allTasks.count,
                             color: PiTaskModuleAccent.task.color,
-                            isSelected: isAllStatusesSelected
+                            isSelected: !needsReviewOnly && isAllStatusesSelected
                         )
                     }
                     .buttonStyle(.plain)
                     .help(isAllStatusesSelected ? L10n.t("再次点击恢复默认（进行中 + 待办）", "Click again for default (Active + Todo)") : L10n.t("选中全部状态", "Show all statuses"))
-                }
-                .padding(.horizontal, 10)
             }
+            .padding(.horizontal, 10)
+            .fixedSize(horizontal: false, vertical: true)
 
-            Rectangle()
-                .fill(PiTaskTheme.subtleBorder)
-                .frame(height: 1)
-
-            if filteredTree.isEmpty {
+            if tree.isEmpty && visibleSessions.isEmpty {
                 PiTaskEmptyState(
                     icon: "checklist",
                     title: L10n.t("暂无匹配任务", "No Matching Tasks"),
@@ -225,8 +233,12 @@ struct TaskTreeSidebarView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: displayMode == .compact ? 4 : 3) {
-                        let rootSiblingIds = filteredTree.map(\.task.id)
-                        ForEach(filteredTree) { node in
+                        if !visibleSessions.isEmpty {
+                            TemporarySessionSidebar(appState: appState, sessions: visibleSessions,
+                                                    revealMatches: !query.isEmpty || needsReviewOnly)
+                        }
+                        let rootSiblingIds = tree.map(\.task.id)
+                        ForEach(tree) { node in
                             WorkbenchStyleTaskTreeRow(
                                 node: node,
                                 depth: 0,
@@ -328,6 +340,7 @@ struct TaskTreeSidebarView: View {
                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
             Text("\(count)")
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .fixedSize()
                 .padding(.horizontal, 4.5)
                 .padding(.vertical, 0.5)
                 .background(
@@ -335,6 +348,7 @@ struct TaskTreeSidebarView: View {
                     in: Capsule()
                 )
         }
+        .fixedSize()
         .foregroundStyle(isSelected ? color : .secondary)
         .padding(.horizontal, 7.5)
         .padding(.vertical, 4)
@@ -922,7 +936,9 @@ private struct CreateTaskSheetView: View {
                 PiTaskFormField(L10n.t("关联项目（可选）", "Project (Optional)")) {
                     PiTaskSelect(
                         selection: $selectedProjectId,
-                        options: [PiTaskSelectOption("", title: L10n.t("无归属项目", "No Project"))]
+                        options: [PiTaskSelectOption("", title: parentId.isEmpty
+                            ? L10n.t("无归属项目", "No Project")
+                            : L10n.t("继承父任务项目", "Inherit parent project"))]
                             + appState.projects.filter { !$0.archived }.map { PiTaskSelectOption($0.id, title: "\($0.name) (\($0.slug))") },
                         icon: "folder",
                         compact: true

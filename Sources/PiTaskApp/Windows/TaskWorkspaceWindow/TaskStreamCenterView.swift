@@ -43,7 +43,7 @@ struct TaskStreamCenterView: View {
     @State private var highlightedEntryId: String?
     @State private var streamPaneWidth: CGFloat = 820
     @State private var follow = StreamFollowPolicy()
-    @State private var pendingScrollTaskId: String?
+    @State private var pendingScroll: UUID?
     @Environment(\.controlActiveState) private var windowActivity
     @State private var sendRevision = 0
     @State private var hasScrollableOverflow: Bool = false
@@ -214,7 +214,7 @@ struct TaskStreamCenterView: View {
                                 // Reserve breathing room beneath the floating composer pill
                                 Color.clear
                                     .frame(height: composerHeight + (attachedPaths.isEmpty ? 108 : 156))
-                                    .id("stream-bottom")
+                                    .id("stream-bottom-\(taskId)")
                             }
                             .frame(maxWidth: readingColumnMaxWidth, alignment: .leading)
                             .padding(.leading, hasAnchorRail ? 48 : 28)
@@ -225,6 +225,7 @@ struct TaskStreamCenterView: View {
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         .defaultScrollAnchor(.bottom, for: .alignment)
                         .onScrollPhaseChange { _, phase in
+                            guard appState.selectedTaskId == taskId else { return }
                             let interacting = phase == .tracking || phase == .interacting || phase == .decelerating
                             follow.setInteracting(interacting)
                             if phase == .idle && follow.following { scheduleBottom(proxy, taskId) }
@@ -240,14 +241,17 @@ struct TaskStreamCenterView: View {
                             if hasScrollableOverflow != next.hasOverflow { hasScrollableOverflow = next.hasOverflow }
                             if next.remaining > 1 && old.bottom != next.bottom { scheduleBottom(proxy, taskId) }
                         }
-                        .id("stream-scroll-\(taskId)")
-                        .onAppear { resumeFollow(proxy, taskId) }
+                        .onAppear {
+                            guard appState.selectedTaskId == taskId else { return }
+                            pendingScroll = nil
+                            highlightedEntryId = nil
+                            resumeFollow(proxy, taskId)
+                        }
                         .onDisappear {
                             if appState.followingTaskId == taskId { appState.followingTaskId = nil }
                         }
                         .onChange(of: windowActivity) { _, _ in syncAttention(taskId) }
                         .onChange(of: follow.following) { _, _ in syncAttention(taskId) }
-                        .onChange(of: taskId) { _, newTaskId in resumeFollow(proxy, newTaskId) }
                         .onChange(of: sendRevision) { _, _ in resumeFollow(proxy, taskId) }
                         .onChange(of: timeline.count) { _, _ in scheduleBottom(proxy, taskId) }
                         .overlay(alignment: .leading) {
@@ -310,6 +314,8 @@ struct TaskStreamCenterView: View {
                         .animation(.easeOut(duration: 0.16), value: follow.following)
                     }
                 }
+                // The proxy and lazy layout belong to the same conversation. Keep drafts outside.
+                .id(taskId)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { streamPaneWidth = $0 }
             .onAppear {
@@ -1073,13 +1079,15 @@ struct TaskStreamCenterView: View {
     }
 
     private func scheduleBottom(_ proxy: ScrollViewProxy, _ taskId: String) {
-        guard follow.following, !follow.interacting, pendingScrollTaskId != taskId else { return }
-        pendingScrollTaskId = taskId
+        guard appState.selectedTaskId == taskId, follow.following, !follow.interacting, pendingScroll == nil else { return }
+        // A → B → A can queue two different readers for the same task ID.
+        let ticket = UUID()
+        pendingScroll = ticket
         DispatchQueue.main.async {
-            guard pendingScrollTaskId == taskId else { return }
-            pendingScrollTaskId = nil
+            guard pendingScroll == ticket else { return }
+            pendingScroll = nil
             guard follow.following, !follow.interacting, appState.selectedTaskId == taskId else { return }
-            proxy.scrollTo("stream-bottom", anchor: .bottom)
+            proxy.scrollTo("stream-bottom-\(taskId)", anchor: .bottom)
         }
     }
 
