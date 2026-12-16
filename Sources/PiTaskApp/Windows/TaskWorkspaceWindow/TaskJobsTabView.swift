@@ -170,7 +170,7 @@ struct TaskJobsTabView: View {
                 if !job.nextRunAt.isEmpty {
                     GridRow {
                         Text(L10n.t("下次执行", "Next run")).foregroundStyle(.secondary)
-                        Text(job.nextRunAt).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                        Text(ISO8601Clock.formatLocal(job.nextRunAt)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                     }
                 }
                 pathRow(L10n.t("工作目录", "Directory"), info.directory)
@@ -201,7 +201,7 @@ struct TaskJobsTabView: View {
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text(run.startedAt)
+                            Text(ISO8601Clock.formatLocal(run.startedAt))
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }

@@ -73,6 +73,18 @@ extension PiTaskAppState {
     }
 
     @discardableResult
+    public func updateTodo(id: String, title: String, note: String? = nil, dueAt: String? = nil) -> Bool {
+        do {
+            _ = try env.todos.update(id: id, title: title, note: note, dueAt: dueAt)
+            reloadAll()
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
     public func upsertListItem(listId: Int64, recordId: Int64? = nil, data: [String: JSONValue]) -> Bool {
         do {
             _ = try env.lists.upsertItem(listId: listId, recordId: recordId, data: data, actor: "user")

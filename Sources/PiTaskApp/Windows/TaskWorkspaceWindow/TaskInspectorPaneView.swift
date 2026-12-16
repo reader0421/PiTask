@@ -57,6 +57,7 @@ struct TaskInspectorPaneView: View {
     var preferSplitFilesLayout: Bool = false
 
     @State private var sessionTab: InspectorTab = .files
+    @State private var editingTodoId: String? = nil
 
     private var useSplitFilesLayout: Bool {
         (isStandaloneWindow || preferSplitFilesLayout) && tab == .files
@@ -1237,15 +1238,33 @@ struct TaskInspectorPaneView: View {
             }
         }()
 
-        HStack(spacing: 6) {
-            PiTaskTextField(L10n.t("新建待办事项…", "New todo item…"), text: $newTodoTitle)
-            Button(L10n.t("添加", "Add")) {
-                let t = newTodoTitle
-                newTodoTitle = ""
-                appState.addTodo(taskId: brief.task.id, title: t)
+        VStack(alignment: .leading, spacing: 6) {
+            TodoMultilineInput(
+                placeholder: L10n.t("新建待办事项…（支持多行，⌘↩ 快速添加）", "New todo item… (multi-line, ⌘↩ to add)"),
+                text: $newTodoTitle,
+                minLines: 2,
+                maxLines: 5,
+                onSubmit: {
+                    let t = newTodoTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !t.isEmpty else { return }
+                    newTodoTitle = ""
+                    appState.addTodo(taskId: brief.task.id, title: t)
+                }
+            )
+            HStack {
+                Text(L10n.t("点击下方待办可快速编辑", "Click any todo below to quick-edit"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button(L10n.t("添加", "Add")) {
+                    let t = newTodoTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !t.isEmpty else { return }
+                    newTodoTitle = ""
+                    appState.addTodo(taskId: brief.task.id, title: t)
+                }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+                .disabled(newTodoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
-            .disabled(newTodoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
 
         if !taskTodos.isEmpty {
@@ -1274,64 +1293,92 @@ struct TaskInspectorPaneView: View {
             .frame(minHeight: 180)
         } else {
             ForEach(displayedTodos) { td in
-                let isClosed = td.status != .open
-                HStack(alignment: .top, spacing: 8) {
-                    Button {
-                        appState.updateTodoStatus(id: td.id, status: td.status == .open ? .done : .open)
-                    } label: {
-                        Image(systemName: td.status == .done ? "checkmark.circle.fill" : (td.status == .dismissed ? "minus.circle.fill" : "circle"))
-                            .font(.system(size: 14))
-                            .foregroundStyle(td.status == .done ? PiTaskTheme.okColor : .secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help(td.status == .open ? L10n.t("标记为已完成", "Mark Done") : L10n.t("重新打开", "Reopen"))
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(td.title)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .strikethrough(isClosed, color: .secondary)
-                                .foregroundStyle(isClosed ? .secondary : .primary)
-                                .textSelection(.enabled)
-                            if td.status == .dismissed {
-                                PiTaskStatusBadge(L10n.t("已取消", "Dismissed"), tone: .neutral)
+                if editingTodoId == td.id {
+                    TodoInlineEditor(
+                        todo: td,
+                        onSave: { title, note, dueAt in
+                            if appState.updateTodo(id: td.id, title: title, note: note, dueAt: dueAt) {
+                                editingTodoId = nil
                             }
-                        }
-                        if !td.note.isEmpty {
-                            Text(td.note)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 8) {
-                            if !td.dueAt.isEmpty {
-                                Text(L10n.t("截止：\(td.dueAt)", "Due: \(td.dueAt)"))
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(isClosed ? .secondary : PiTaskTheme.warnColor)
-                            }
-                            if isClosed, !td.updatedAt.isEmpty {
-                                Text(L10n.t("完结：\(PiTaskTimeFormat.shortTimestamp(td.updatedAt))", "Closed: \(PiTaskTimeFormat.shortTimestamp(td.updatedAt))"))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-
-                    Spacer()
-
-                    if td.status == .open {
+                        },
+                        onCancel: { editingTodoId = nil }
+                    )
+                } else {
+                    let isClosed = td.status != .open
+                    HStack(alignment: .top, spacing: 8) {
                         Button {
-                            appState.updateTodoStatus(id: td.id, status: .dismissed)
+                            appState.updateTodoStatus(id: td.id, status: td.status == .open ? .done : .open)
                         } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                            Image(systemName: td.status == .done ? "checkmark.circle.fill" : (td.status == .dismissed ? "minus.circle.fill" : "circle"))
+                                .font(.system(size: 14))
+                                .foregroundStyle(td.status == .done ? PiTaskTheme.okColor : .secondary)
                         }
                         .buttonStyle(.plain)
-                        .help(L10n.t("取消此待办", "Dismiss Todo"))
+                        .help(td.status == .open ? L10n.t("标记为已完成", "Mark Done") : L10n.t("重新打开", "Reopen"))
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(td.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .strikethrough(isClosed, color: .secondary)
+                                    .foregroundStyle(isClosed ? .secondary : .primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if td.status == .dismissed {
+                                    PiTaskStatusBadge(L10n.t("已取消", "Dismissed"), tone: .neutral)
+                                }
+                            }
+                            if !td.note.isEmpty {
+                                Text(td.note)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            HStack(spacing: 8) {
+                                if !td.dueAt.isEmpty {
+                                    Text(L10n.t("截止：\(td.dueAt)", "Due: \(td.dueAt)"))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(isClosed ? .secondary : PiTaskTheme.warnColor)
+                                }
+                                if isClosed, !td.updatedAt.isEmpty {
+                                    Text(L10n.t("完结：\(PiTaskTimeFormat.shortTimestamp(td.updatedAt))", "Closed: \(PiTaskTimeFormat.shortTimestamp(td.updatedAt))"))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            editingTodoId = td.id
+                        }
+
+                        HStack(spacing: 6) {
+                            Button {
+                                editingTodoId = td.id
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.t("编辑待办", "Edit Todo"))
+
+                            if td.status == .open {
+                                Button {
+                                    appState.updateTodoStatus(id: td.id, status: .dismissed)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(L10n.t("取消此待办", "Dismiss Todo"))
+                            }
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .pitaskCard(padding: 10)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .pitaskCard(padding: 10)
             }
         }
     }

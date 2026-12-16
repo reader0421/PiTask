@@ -106,6 +106,59 @@ public final class TodoStore: Sendable {
         return try decodeTodo(first)
     }
 
+    @discardableResult
+    public func update(
+        id: String,
+        title: String? = nil,
+        note: String? = nil,
+        dueAt: String? = nil,
+        now: Date = Date()
+    ) throws -> TodoRecord {
+        var sets: [String] = []
+        var bindings: [SQLiteValue] = []
+        if let title {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw PiTaskError.invalidInput("Todo title cannot be empty.")
+            }
+            sets.append("title = ?")
+            bindings.append(.text(trimmed))
+        }
+        if let note {
+            sets.append("note = ?")
+            bindings.append(.text(note.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        if let dueAt {
+            sets.append("due_at = ?")
+            bindings.append(.text(dueAt.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        guard !sets.isEmpty else {
+            let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(id)])
+            guard let first = rows.first else {
+                throw PiTaskError.notFound("Todo not found: '\(id)'")
+            }
+            return try decodeTodo(first)
+        }
+        let nowStr = ISO8601Clock.nowString(date: now)
+        sets.append("updated_at = ?")
+        bindings.append(.text(nowStr))
+        bindings.append(.text(id))
+        try snapshots.mutate(.todos, in: db) {
+            try db.execute(
+                "UPDATE todos SET \(sets.joined(separator: ", ")) WHERE id = ?;",
+                bindings: bindings
+            )
+            guard try db.changes() > 0 else {
+                throw PiTaskError.notFound("Todo not found: '\(id)'")
+            }
+        }
+        let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(id)])
+        guard let first = rows.first else {
+            throw PiTaskError.notFound("Todo '\(id)' not found.")
+        }
+        return try decodeTodo(first)
+    }
+
     private func decodeTodo(_ row: SQLiteRow) throws -> TodoRecord {
         TodoRecord(
             id: try row.string("id"),

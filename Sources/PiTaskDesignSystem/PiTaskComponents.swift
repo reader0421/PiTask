@@ -644,6 +644,7 @@ public struct PiTaskTextField: View {
     private let placeholder: String
     @Binding private var text: String
     private let monospaced: Bool
+    @FocusState private var isFocused: Bool
 
     public init(_ placeholder: String, text: Binding<String>, monospaced: Bool = false) {
         self.placeholder = placeholder
@@ -654,7 +655,9 @@ public struct PiTaskTextField: View {
     public var body: some View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
+            .focused($isFocused)
             .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 13))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(
@@ -663,8 +666,10 @@ public struct PiTaskTextField: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(PiTaskTheme.strongBorder, lineWidth: 1)
+                    .stroke(isFocused ? PiTaskTheme.accent.opacity(0.65) : PiTaskTheme.strongBorder, lineWidth: 1)
             )
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused = true }
     }
 }
 

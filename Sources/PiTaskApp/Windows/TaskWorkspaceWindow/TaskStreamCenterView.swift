@@ -161,6 +161,17 @@ struct TaskStreamCenterView: View {
                                         guard let currentTask = appState.selectedTaskId else { return }
                                         appState.subscriptionRequest = .init(task: currentTask, subscriptionId: id)
                                     },
+                                    onOpenMarkdownReader: { entryId, text, timestamp in
+                                        let docId = appState.registerMarkdownReaderDocument(
+                                            id: "\(taskId)::\(entryId)",
+                                            taskId: taskId,
+                                            markdown: text,
+                                            baseDirectory: brief.taskDir,
+                                            timestamp: timestamp,
+                                            isLiveStreaming: false
+                                        )
+                                        openWindow(id: "markdown-reader", value: docId)
+                                    },
                                     failureHint: failureHint
                                 )
                                 .equatable()
@@ -177,6 +188,17 @@ struct TaskStreamCenterView: View {
                                     },
                                     onOpenLocalPath: { path, line in
                                         openLocalPathInApp(path: path, line: line, taskDir: brief.taskDir)
+                                    },
+                                    onOpenMarkdownReader: { liveText in
+                                        let docId = appState.registerMarkdownReaderDocument(
+                                            id: "\(taskId)::live",
+                                            taskId: taskId,
+                                            markdown: liveText,
+                                            baseDirectory: brief.taskDir,
+                                            timestamp: "",
+                                            isLiveStreaming: true
+                                        )
+                                        openWindow(id: "markdown-reader", value: docId)
                                     }
                                 )
 
@@ -1163,6 +1185,7 @@ private struct UserMessageBubble: View {
 // MARK: - Frameless Editorial Assistant Turn (Big Three Style)
 
 private struct AssistantMessageView: View {
+    let entryId: String
     let text: String
     let thinking: String
     let images: [PiImageContent]
@@ -1170,11 +1193,13 @@ private struct AssistantMessageView: View {
     let baseDirectory: String
     let onPreviewImage: (MediaPreviewItem) -> Void
     let onOpenLocalPath: (String, Int?) -> Void
+    let onOpenMarkdownReader: (String, String, String) -> Void
     @State private var isHovered = false
     @State private var copied = false
 
     var body: some View {
         let timeLabel = PiTaskTimeFormat.shortTimestamp(timestamp)
+        let shouldCollapse = !text.isEmpty && LongMarkdownDocumentPolicy.shouldCollapse(text)
         VStack(alignment: .leading, spacing: 5) {
             if !thinking.isEmpty {
                 ThinkingBlockView(thinking: thinking)
@@ -1182,7 +1207,17 @@ private struct AssistantMessageView: View {
             if !images.isEmpty {
                 MessageImagesGridView(images: images, onPreviewImage: onPreviewImage)
             }
-            if !text.isEmpty {
+            if shouldCollapse {
+                LongMarkdownEntryCard(
+                    text: text,
+                    isStreaming: false,
+                    onOpenReader: { onOpenMarkdownReader(entryId, text, timestamp) },
+                    onCopyMarkdown: {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                )
+            } else if !text.isEmpty {
                 StreamingMarkdownView(
                     text,
                     baseDirectory: baseDirectory,
@@ -1255,16 +1290,28 @@ private struct LiveAssistantStreamView: View {
     let liveTopGap: CGFloat
     let onPreviewImage: (_ title: String, _ image: NSImage, _ filePath: String?) -> Void
     let onOpenLocalPath: (_ path: String, _ line: Int?) -> Void
+    let onOpenMarkdownReader: (_ liveText: String) -> Void
 
     var body: some View {
         let liveText = appState.streamingTextByTask[taskId] ?? ""
         let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
         if status == .running || !liveText.isEmpty || !liveThinking.isEmpty {
+            let shouldCollapse = !liveText.isEmpty && LongMarkdownDocumentPolicy.shouldCollapse(liveText)
             VStack(alignment: .leading, spacing: 6) {
                 if !liveThinking.isEmpty {
                     ThinkingBlockView(thinking: liveThinking)
                 }
-                if !liveText.isEmpty {
+                if shouldCollapse {
+                    LongMarkdownEntryCard(
+                        text: liveText,
+                        isStreaming: status == .running,
+                        onOpenReader: { onOpenMarkdownReader(liveText) },
+                        onCopyMarkdown: {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(liveText, forType: .string)
+                        }
+                    )
+                } else if !liveText.isEmpty {
                     StreamingMarkdownView(
                         liveText,
                         baseDirectory: taskDir,
@@ -1307,6 +1354,7 @@ private struct TimelineHistoryRowsView: View, Equatable {
     let onOpenLocalPath: (String, Int?) -> Void
     let onOpenOutput: (String?) -> Void
     let onOpenSubscription: (String?) -> Void
+    let onOpenMarkdownReader: (String, String, String) -> Void
     let failureHint: (String) -> String
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1363,6 +1411,7 @@ private struct TimelineHistoryRowsView: View, Equatable {
                 onOpenLocalPath: onOpenLocalPath,
                 onOpenOutput: onOpenOutput,
                 onOpenSubscription: onOpenSubscription,
+                onOpenMarkdownReader: onOpenMarkdownReader,
                 failureHint: failureHint
             )
             .equatable()
@@ -1416,6 +1465,7 @@ private struct TimelineHistoryRowItemView: View, Equatable {
     let onOpenLocalPath: (String, Int?) -> Void
     let onOpenOutput: (String?) -> Void
     let onOpenSubscription: (String?) -> Void
+    let onOpenMarkdownReader: (String, String, String) -> Void
     let failureHint: (String) -> String
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1501,13 +1551,15 @@ private struct TimelineHistoryRowItemView: View, Equatable {
                 .background(PiTaskTheme.errorColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             } else {
                 AssistantMessageView(
+                    entryId: entry.id,
                     text: text,
                     thinking: thinking,
                     images: images,
                     timestamp: timestamp,
                     baseDirectory: taskDir,
                     onPreviewImage: onPreviewImage,
-                    onOpenLocalPath: onOpenLocalPath
+                    onOpenLocalPath: onOpenLocalPath,
+                    onOpenMarkdownReader: onOpenMarkdownReader
                 )
             }
 

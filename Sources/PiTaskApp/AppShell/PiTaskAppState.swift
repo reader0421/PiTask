@@ -217,10 +217,40 @@ public final class PiTaskAppState {
     // Feedback
     public var errorBanner: String?
     public var infoNotice: String?
+    public var markdownReaderDocuments: [String: MarkdownReaderDocument] = [:]
     @ObservationIgnored private var infoNoticeDismissTask: Task<Void, Never>?
     public var errorMessage: String? {
         get { errorBanner }
         set { errorBanner = newValue }
+    }
+
+    @discardableResult
+    public func registerMarkdownReaderDocument(
+        id: String,
+        taskId: String,
+        markdown: String,
+        baseDirectory: String?,
+        timestamp: String,
+        isLiveStreaming: Bool
+    ) -> String {
+        let taskTitle = allTasks.first(where: { $0.id == taskId })?.title
+            ?? temporarySessions.first(where: { $0.id == taskId })?.title
+            ?? taskId
+        let summary = LongMarkdownDocumentPolicy.summarize(
+            markdown,
+            fallbackTitle: L10n.t("Markdown 文档", "Markdown Document")
+        )
+        markdownReaderDocuments[id] = MarkdownReaderDocument(
+            id: id,
+            title: summary.title,
+            taskId: taskId,
+            taskTitle: taskTitle,
+            markdown: markdown,
+            baseDirectory: baseDirectory,
+            timestamp: timestamp,
+            isLiveStreaming: isLiveStreaming
+        )
+        return id
     }
 
     public func showInfoNotice(_ text: String, durationSeconds: Double = 4.0) {

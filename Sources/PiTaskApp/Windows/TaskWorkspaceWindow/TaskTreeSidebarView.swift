@@ -947,12 +947,13 @@ private struct CreateTaskSheetView: View {
             }
 
             PiTaskFormField(L10n.t("归属父任务（可选）", "Parent Task (Optional)")) {
-                PiTaskSelect(
+                TaskPickerButton(
                     selection: $parentId,
-                    options: [PiTaskSelectOption("", title: L10n.t("无（根任务）", "None (Root Task)"))]
-                        + appState.allTasks.filter { $0.status != .archived }.map { PiTaskSelectOption($0.id, title: "\($0.id) · \($0.title)") },
+                    tasks: appState.allTasks,
+                    projects: appState.projects,
+                    noneLabel: L10n.t("无（根任务）", "None (Root Task)"),
                     icon: "checklist",
-                    compact: true
+                    defaultProjectFilter: selectedProjectId
                 )
             }
 

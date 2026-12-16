@@ -110,6 +110,15 @@ struct PiTaskApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 820, height: 720)
 
+        WindowGroup(L10n.t("Markdown 阅读器", "Markdown Reader"), id: "markdown-reader", for: String.self) { $docId in
+            if let docId {
+                MarkdownReaderWindowView(appState: appState, documentId: docId)
+                    .pitaskWindowChrome()
+            }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 880, height: 760)
+
         Window(L10n.t("收件箱", "Inbox"), id: "global-inbox") {
             GlobalInboxWindowView(appState: appState)
                 .pitaskWindowChrome()

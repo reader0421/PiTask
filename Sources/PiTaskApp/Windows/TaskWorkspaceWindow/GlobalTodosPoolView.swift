@@ -14,6 +14,7 @@ struct GlobalTodosPoolView: View {
     @State private var newDue = ""
     @State private var newProjectId = ""
     @State private var newTaskId = ""
+    @State private var editingTodoId: String? = nil
 
     private let activeBuckets: [TodoDueBucket] = [.overdue, .today, .soon, .later, .unscheduled]
 
@@ -115,26 +116,45 @@ struct GlobalTodosPoolView: View {
             VStack(alignment: .leading, spacing: 12) {
                 // Quick Add Bar
                 VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        PiTaskTextField(L10n.t("添加新待办事项...", "Add a new todo item..."), text: $newTitle)
-                        PiTaskTextField(L10n.t("到期 YYYY-MM-DD HH:MM", "Due YYYY-MM-DD HH:MM"), text: $newDue, monospaced: true)
-                            .frame(width: 175)
-                        Button {
-                            let cleanTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !cleanTitle.isEmpty else { return }
-                            appState.addTodo(
-                                taskId: newTaskId.isEmpty ? nil : newTaskId,
-                                title: cleanTitle,
-                                projectId: newProjectId,
-                                dueAt: newDue.trimmingCharacters(in: .whitespacesAndNewlines)
-                            )
-                            newTitle = ""
-                            newDue = ""
-                        } label: {
-                            Label(L10n.t("添加", "Add"), systemImage: "plus")
+                    HStack(alignment: .top, spacing: 8) {
+                        TodoMultilineInput(
+                            placeholder: L10n.t("添加新待办事项…（支持多行，⌘↩ 快速添加）", "Add a new todo item… (multi-line, ⌘↩ to add)"),
+                            text: $newTitle,
+                            minLines: 2,
+                            maxLines: 5,
+                            onSubmit: {
+                                let cleanTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !cleanTitle.isEmpty else { return }
+                                appState.addTodo(
+                                    taskId: newTaskId.isEmpty ? nil : newTaskId,
+                                    title: cleanTitle,
+                                    projectId: newProjectId,
+                                    dueAt: newDue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                )
+                                newTitle = ""
+                                newDue = ""
+                            }
+                        )
+                        VStack(alignment: .trailing, spacing: 6) {
+                            PiTaskTextField(L10n.t("到期 YYYY-MM-DD HH:MM", "Due YYYY-MM-DD HH:MM"), text: $newDue, monospaced: true)
+                                .frame(width: 175)
+                            Button {
+                                let cleanTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !cleanTitle.isEmpty else { return }
+                                appState.addTodo(
+                                    taskId: newTaskId.isEmpty ? nil : newTaskId,
+                                    title: cleanTitle,
+                                    projectId: newProjectId,
+                                    dueAt: newDue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                )
+                                newTitle = ""
+                                newDue = ""
+                            } label: {
+                                Label(L10n.t("添加", "Add"), systemImage: "plus")
+                            }
+                            .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+                            .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                        .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
-                        .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
                     HStack(spacing: 8) {
@@ -147,14 +167,15 @@ struct GlobalTodosPoolView: View {
                         )
                         .frame(maxWidth: 220)
 
-                        PiTaskSelect(
+                        TaskPickerButton(
                             selection: $newTaskId,
-                            options: [PiTaskSelectOption("", title: L10n.t("关联任务：无（独立待办）", "Task: None (Standalone)"))]
-                                + appState.allTasks.filter { $0.status != .archived }.map { PiTaskSelectOption($0.id, title: "\($0.id) · \($0.title)") },
+                            tasks: appState.allTasks,
+                            projects: appState.projects,
+                            noneLabel: L10n.t("关联任务：无（独立待办）", "Task: None (Standalone)"),
                             icon: "checklist",
-                            compact: true
+                            defaultProjectFilter: newProjectId
                         )
-                        .frame(maxWidth: 320)
+                        .frame(maxWidth: 340)
 
                         Spacer()
                     }
@@ -197,57 +218,91 @@ struct GlobalTodosPoolView: View {
         }
     }
 
+    @ViewBuilder
     private func todoRow(_ todo: TodoRecord) -> some View {
-        let isClosed = todo.status != .open
-        return HStack(alignment: .center, spacing: 10) {
-            Button {
-                appState.updateTodoStatus(id: todo.id, status: isClosed ? .open : .done)
-            } label: {
-                Image(systemName: todo.status == .done ? "checkmark.circle.fill" : (todo.status == .dismissed ? "minus.circle.fill" : "circle"))
-                    .font(.system(size: 15))
-                    .foregroundStyle(todo.status == .done ? PiTaskTheme.okColor : .secondary)
-            }
-            .buttonStyle(.plain)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(todo.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .strikethrough(isClosed)
-                    .foregroundStyle(isClosed ? .secondary : .primary)
-
-                HStack(spacing: 8) {
-                    if !todo.dueAt.isEmpty {
-                        Text(todo.dueAt)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(bucketColor(todo.dueBucket))
+        if editingTodoId == todo.id {
+            TodoInlineEditor(
+                todo: todo,
+                onSave: { title, note, dueAt in
+                    if appState.updateTodo(id: todo.id, title: title, note: note, dueAt: dueAt) {
+                        editingTodoId = nil
                     }
-                    if let tid = todo.taskId, !tid.isEmpty {
-                        Button {
-                            onJumpToTask(tid)
-                        } label: {
-                            let label = taskByID[tid].map { "\(tid) · \($0.title)" } ?? tid
-                            PiTaskStatusBadge(label, tone: .info)
+                },
+                onCancel: { editingTodoId = nil }
+            )
+        } else {
+            let isClosed = todo.status != .open
+            HStack(alignment: .top, spacing: 10) {
+                Button {
+                    appState.updateTodoStatus(id: todo.id, status: isClosed ? .open : .done)
+                } label: {
+                    Image(systemName: todo.status == .done ? "checkmark.circle.fill" : (todo.status == .dismissed ? "minus.circle.fill" : "circle"))
+                        .font(.system(size: 15))
+                        .foregroundStyle(todo.status == .done ? PiTaskTheme.okColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(todo.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .strikethrough(isClosed)
+                        .foregroundStyle(isClosed ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if !todo.note.isEmpty {
+                        Text(todo.note)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    HStack(spacing: 8) {
+                        if !todo.dueAt.isEmpty {
+                            Text(todo.dueAt)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(bucketColor(todo.dueBucket))
                         }
-                        .buttonStyle(.plain)
+                        if let tid = todo.taskId, !tid.isEmpty {
+                            Button {
+                                onJumpToTask(tid)
+                            } label: {
+                                let label = taskByID[tid].map { "\($0.title) · \(tid)" } ?? tid
+                                PiTaskStatusBadge(label, tone: .info)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if !todo.projectId.isEmpty,
+                           let proj = appState.projects.first(where: { $0.id == todo.projectId || $0.slug == todo.projectId })
+                        {
+                            PiTaskStatusBadge(proj.name, tone: .neutral)
+                        }
                     }
-                    if !todo.projectId.isEmpty,
-                       let proj = appState.projects.first(where: { $0.id == todo.projectId || $0.slug == todo.projectId })
-                    {
-                        PiTaskStatusBadge(proj.name, tone: .neutral)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    editingTodoId = todo.id
+                }
+
+                HStack(spacing: 6) {
+                    Button {
+                        editingTodoId = todo.id
+                    } label: {
+                        Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
+                    if !isClosed {
+                        Button(L10n.t("忽略", "Dismiss")) {
+                            appState.updateTodoStatus(id: todo.id, status: .dismissed)
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
                     }
                 }
             }
-
-            Spacer()
-
-            if !isClosed {
-                Button(L10n.t("忽略", "Dismiss")) {
-                    appState.updateTodoStatus(id: todo.id, status: .dismissed)
-                }
-                .buttonStyle(PiTaskGhostButtonStyle())
-            }
+            .pitaskCard(padding: 10)
         }
-        .pitaskCard(padding: 10)
     }
 
     private func bucketFilterButton(title: String, count: Int, color: Color, isSelected: Bool, action: @escaping () -> Void) -> some View {

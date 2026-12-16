@@ -249,7 +249,7 @@ struct SchedulerWindowView: View {
                                                     .font(.system(size: 11, design: .monospaced))
                                                     .foregroundStyle(.secondary)
                                                 Spacer()
-                                                Text(run.startedAt).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                                                Text(ISO8601Clock.formatLocal(run.startedAt)).font(.system(size: 10.5)).foregroundStyle(.tertiary)
                                             }
                                             Text(run.summary).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
                                         }

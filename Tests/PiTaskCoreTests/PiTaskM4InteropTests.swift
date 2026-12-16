@@ -730,6 +730,28 @@ struct PiTaskM4InteropTests {
         #expect(!enPrompt.contains(secretVal))
     }
 
+    @Test("TodoStore.update persists edited title, note, and due date and rejects empty title")
+    func todoStoreUpdateFields() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-TODO", title: "Todo Edit Test")
+        let created = try env.todos.add(title: "Initial title", taskId: task.id, actor: "user")
+        let updated = try env.todos.update(
+            id: created.id,
+            title: "Updated multi-line\ntodo title",
+            note: "Extra context",
+            dueAt: "2026-12-20"
+        )
+        #expect(updated.title == "Updated multi-line\ntodo title")
+        #expect(updated.note == "Extra context")
+        #expect(updated.dueAt == "2026-12-20")
+
+        #expect(throws: Error.self) {
+            _ = try env.todos.update(id: created.id, title: "   ")
+        }
+    }
+
     @Test("PiTaskURLRoute parses all pitask:// deep-link routes")
     func urlSchemeRouteParsing() throws {
         #expect(PiTaskURLRoute.parse(URL(string: "pitask://task/T-101?tab=milestones")!) == .task(taskId: "T-101", tab: "milestones"))

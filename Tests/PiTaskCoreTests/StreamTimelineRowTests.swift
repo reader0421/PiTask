@@ -57,4 +57,26 @@ struct StreamTimelineRowTests {
         let alreadyVisibleLimit = StreamTimelineWindow.limitToInclude(rowIndex: 130, totalCount: 150, currentLimit: 60, margin: 10)
         #expect(alreadyVisibleLimit == 60)
     }
+
+    @Test func longMarkdownPolicyCollapsesAndSummarizesFast() {
+        let short = "Short reply with **bold** text."
+        #expect(!LongMarkdownDocumentPolicy.shouldCollapse(short))
+
+        let manyLines = (1...50).map { "Line \($0)" }.joined(separator: "\n")
+        #expect(LongMarkdownDocumentPolicy.shouldCollapse(manyLines))
+
+        let longReport = """
+        # Architecture Review Report
+
+        This report summarizes the **key findings** from our audit.
+        Second line of summary for preview extraction.
+
+        """ + String(repeating: "Detailed analysis paragraph content. ", count: 120)
+        #expect(LongMarkdownDocumentPolicy.shouldCollapse(longReport))
+        let summary = LongMarkdownDocumentPolicy.summarize(longReport)
+        #expect(summary.title == "Architecture Review Report")
+        #expect(summary.preview.contains("key findings"))
+        #expect(summary.characterCount == longReport.count)
+        #expect(summary.lineCount >= 5)
+    }
 }
