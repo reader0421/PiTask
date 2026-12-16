@@ -1249,32 +1249,49 @@ public struct InlineExtensionUICard: View {
     }
 
     public var body: some View {
+        let displayTitle = request.title ?? L10n.t("需要确认操作", "Action Required")
+        let trimmedMessage = (request.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let showMessage = !trimmedMessage.isEmpty && trimmedMessage != displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: "hand.raised.fill")
-                    .foregroundStyle(.orange)
-                Text(request.title ?? L10n.t("需要确认 (\(request.method))", "Action Required (\(request.method))"))
-                    .font(.headline)
-                Spacer()
+            HStack(spacing: 7) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(PiTaskTheme.warnColor)
+                Text(displayTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text(L10n.t("待确认", "Approval"))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PiTaskTheme.warnColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(PiTaskTheme.warnColor.opacity(0.12), in: Capsule())
             }
 
-            if let message = request.message, !message.isEmpty {
-                Text(message)
-                    .font(.subheadline)
+            if showMessage {
+                Text(trimmedMessage)
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             switch request.method {
             case "confirm":
-                HStack {
-                    Button(L10n.t("拒绝", "Reject"), role: .cancel) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(L10n.t("拒绝", "Reject")) {
                         onRespond(ExtensionUIResponse(id: request.id, confirmed: false))
                     }
-                    Spacer()
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
                     Button(L10n.t("同意并继续", "Approve & Continue")) {
                         onRespond(ExtensionUIResponse(id: request.id, confirmed: true))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.accent))
                 }
 
             case "select":
@@ -1286,41 +1303,57 @@ public struct InlineExtensionUICard: View {
                     }
                     .pickerStyle(.radioGroup)
                 }
-                HStack {
-                    Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(L10n.t("取消", "Cancel")) {
                         onRespond(ExtensionUIResponse(id: request.id, cancelled: true))
                     }
-                    Spacer()
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
                     Button(L10n.t("提交", "Submit")) {
                         onRespond(ExtensionUIResponse(id: request.id, value: selectedOption))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.accent))
                 }
 
             default: // input / editor
                 TextEditor(text: $textInput)
-                    .font(.body.monospaced())
+                    .font(.system(size: 12.5, design: .monospaced))
                     .frame(minHeight: 64, maxHeight: 140)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
-                HStack {
-                    Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(L10n.t("取消", "Cancel")) {
                         onRespond(ExtensionUIResponse(id: request.id, cancelled: true))
                     }
-                    Spacer()
+                    .buttonStyle(PiTaskGhostButtonStyle())
+
                     Button(L10n.t("提交", "Submit")) {
                         onRespond(ExtensionUIResponse(id: request.id, value: textInput))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.accent))
                 }
             }
         }
-        .padding(14)
-        .background(Color.orange.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .padding(.vertical, 12)
+        .background(PiTaskTheme.cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(PiTaskTheme.warnColor.opacity(0.85))
+                .frame(width: 3)
+                .padding(.vertical, 8)
+                .padding(.leading, 3)
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
         )
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
     }
 }
 
