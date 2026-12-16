@@ -500,14 +500,63 @@ struct TaskStreamCenterView: View {
             .help(L10n.t("调用 Pi compact 压缩当前上下文窗口", "Run Pi context compaction"))
 
             if !appState.isTemporarySession(taskId) {
-                Button {
-                    appState.triggerStructuredRelay(taskId: taskId)
+                let relayBusy = appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
+                Menu {
+                    Button {
+                        appState.triggerStructuredRelay(taskId: taskId)
+                    } label: {
+                        Label(
+                            L10n.t("PiTask 内部接力（新开分段）", "PiTask Internal Relay (New Segment)"),
+                            systemImage: "bolt.horizontal.circle"
+                        )
+                    }
+                    .disabled(relayBusy)
+
+                    Button {
+                        appState.triggerExternalAgentRelay(taskId: taskId)
+                    } label: {
+                        Label(
+                            L10n.t("总结并复制给外部 Agent", "Summarize & Copy for External Agent"),
+                            systemImage: "doc.on.clipboard"
+                        )
+                    }
+                    .disabled(relayBusy)
+
+                    Divider()
+
+                    Button {
+                        appState.copyExternalHandoffPrompt(taskId: taskId)
+                    } label: {
+                        Label(
+                            L10n.t("仅复制当前状态提示词", "Copy Current State Prompt Only"),
+                            systemImage: "doc.on.doc"
+                        )
+                    }
                 } label: {
-                    Label(compactHeaderActions ? L10n.t("接力", "Relay") : L10n.t("结构化接力", "Structured Relay"), systemImage: "bolt.horizontal.circle")
+                    HStack(spacing: 4) {
+                        Image(systemName: "bolt.horizontal.circle")
+                            .font(.system(size: 11.5))
+                        Text(compactHeaderActions ? L10n.t("接力", "Relay") : L10n.t("结构化接力", "Structured Relay"))
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                    )
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .disabled(appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped))
-                .help(L10n.t("先将任务状态落盘至 SQLite，再开启新段注入最新 TaskBrief", "Flush structured state to SQLite and rotate to a fresh Pi context segment"))
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.t(
+                    "选择 PiTask 内部新开分段接力，或先总结落盘再复制交接提示词给外部 Agent（agy / Codex）",
+                    "Rotate to a fresh Pi segment, or summarize & copy handoff prompt for an external agent (agy / Codex)"
+                ))
             }
         }
         .padding(.horizontal, 18)

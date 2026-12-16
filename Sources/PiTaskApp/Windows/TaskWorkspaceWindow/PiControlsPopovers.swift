@@ -418,14 +418,37 @@ struct PiSessionActionsPopover: View {
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 3)
 
             if !appState.isTemporarySession(taskId) {
+                let relayBusy = appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
                 actionRow(
                     key: "relay",
                     icon: "bolt.horizontal.circle",
-                    title: L10n.t("结构化接力（新开分段）", "Structured Relay (New Segment)"),
+                    title: L10n.t("PiTask 内部接力（新开分段）", "PiTask Internal Relay (New Segment)"),
                     subtitle: L10n.t("落盘任务状态并开启新段注入最新 TaskBrief", "Flush state to SQLite and start fresh segment"),
-                    disabled: appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
+                    disabled: relayBusy
                 ) {
                     appState.triggerStructuredRelay(taskId: taskId)
+                    isPresented = false
+                }
+
+                actionRow(
+                    key: "external-relay",
+                    icon: "doc.on.clipboard",
+                    title: L10n.t("总结并复制给外部 Agent", "Summarize & Copy for External Agent"),
+                    subtitle: L10n.t("先总结落盘再复制交接提示词给 agy / Codex", "Flush summary then copy handoff prompt for agy / Codex"),
+                    disabled: relayBusy
+                ) {
+                    appState.triggerExternalAgentRelay(taskId: taskId)
+                    isPresented = false
+                }
+
+                actionRow(
+                    key: "copy-handoff",
+                    icon: "doc.on.doc",
+                    title: L10n.t("仅复制当前状态提示词", "Copy Current State Prompt Only"),
+                    subtitle: L10n.t("零等待直接复制当前已落盘状态的交接提示词", "Instantly copy handoff prompt from persisted state"),
+                    disabled: false
+                ) {
+                    appState.copyExternalHandoffPrompt(taskId: taskId)
                     isPresented = false
                 }
             }
@@ -752,15 +775,47 @@ struct PiSessionStatsPopover: View {
                 .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
 
                 if !appState.isTemporarySession(taskId) {
-                    Button {
-                        appState.triggerStructuredRelay(taskId: taskId)
-                        isPresented = false
+                    let relayBusy = appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
+                    Menu {
+                        Button {
+                            appState.triggerStructuredRelay(taskId: taskId)
+                            isPresented = false
+                        } label: {
+                            Label(L10n.t("PiTask 内部接力（新开分段）", "PiTask Internal Relay (New Segment)"), systemImage: "bolt.horizontal.circle")
+                        }
+                        .disabled(relayBusy)
+
+                        Button {
+                            appState.triggerExternalAgentRelay(taskId: taskId)
+                            isPresented = false
+                        } label: {
+                            Label(L10n.t("总结并复制给外部 Agent", "Summarize & Copy for External Agent"), systemImage: "doc.on.clipboard")
+                        }
+                        .disabled(relayBusy)
+
+                        Divider()
+
+                        Button {
+                            appState.copyExternalHandoffPrompt(taskId: taskId)
+                            isPresented = false
+                        } label: {
+                            Label(L10n.t("仅复制当前状态提示词", "Copy Current State Prompt Only"), systemImage: "doc.on.doc")
+                        }
                     } label: {
                         Label(L10n.t("结构化接力", "Relay"), systemImage: "bolt.horizontal.circle")
+                            .font(.system(size: 11.5, weight: .medium))
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.primary.opacity(0.04))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                            )
                     }
-                    .buttonStyle(PiTaskGhostButtonStyle())
-                    .disabled(status != .idle && status != .stopped)
+                    .menuStyle(.borderlessButton)
                 }
             }
         }

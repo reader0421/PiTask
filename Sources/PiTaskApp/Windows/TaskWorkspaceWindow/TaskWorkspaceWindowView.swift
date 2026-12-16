@@ -182,6 +182,23 @@ struct TaskWorkspaceWindowView: View {
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
             }
 
+            if let info = appState.infoNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(PiTaskTheme.okColor)
+                    Text(info)
+                        .font(.system(size: 12))
+                        .lineLimit(2)
+                    Spacer()
+                    Button(L10n.t("关闭", "Dismiss")) { appState.infoNotice = nil }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(PiTaskTheme.okColor.opacity(0.10))
+                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+            }
+
             // Main 3-column workspace: Task Tree + Pi Stream + Task Detail Quick Sidebar
             GeometryReader { geo in
                 let totalWidth = max(geo.size.width, 900)

@@ -440,6 +440,22 @@ struct PiTaskCLI {
                 print("Milestones: \(brief.milestones.count) | Checkpoints: \(brief.recentCheckpoints.count) | Unread Inbox: \(brief.unreadInbox.count) | Secrets: \(brief.availableSecrets.count)")
             }
 
+        case "handoff-prompt":
+            let id = try parsed.requirePositional(2, label: "task-id")
+            let brief = try env.briefBuilder.build(taskId: id)
+            let langOpt = (parsed.option("lang") ?? "zh-Hans").lowercased()
+            let lang: ExternalHandoffPromptBuilder.Language = langOpt.hasPrefix("en") ? .en : .zhHans
+            let prompt = ExternalHandoffPromptBuilder.render(brief: brief, language: lang)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON([
+                    "task_id": JSONValue.string(brief.task.id),
+                    "language": JSONValue.string(lang.rawValue),
+                    "prompt": JSONValue.string(prompt),
+                ])
+            } else {
+                print(prompt)
+            }
+
         case "create":
             let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
             var resolvedProjectId = ""

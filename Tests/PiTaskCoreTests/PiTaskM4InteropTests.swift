@@ -544,6 +544,71 @@ struct PiTaskM4InteropTests {
         #expect(try env.subscriptions.get(id: subId)?.status == .cancelled)
     }
 
+    @Test("ExternalHandoffPromptBuilder renders concise zh-Hans and en prompts with structured handoff and zero secret plaintext")
+    func externalHandoffPromptRendering() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let repoDir = root.appendingPathComponent("demo-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let project = try env.projects.create(slug: "demo-app", name: "Demo App")
+        _ = try env.projects.addRepository(to: project.id, slug: "backend", name: "Backend", path: repoDir.path)
+
+        let task = try env.tasks.createTask(id: "T-HANDOFF", title: "Ship External Relay", projectId: project.id)
+        _ = try env.tasks.addMilestone(taskId: task.id, title: "MCP Parity")
+        _ = try env.tasks.addCheckpoint(taskId: task.id, summary: "Expanded MCP to 35 tools", level: .ok, pct: 80)
+
+        let secretVal = "never-leak-this-token-9911"
+        _ = try env.secrets.requestSlot(
+            id: "deploy-key",
+            title: "Deploy Key",
+            kind: .env,
+            scope: .task,
+            taskId: task.id,
+            fields: [EphemeralConfigField(key: "DEPLOY_TOKEN", label: "Deploy Token", sensitive: true, required: true)]
+        )
+        try env.secrets.saveHumanInput(id: "deploy-key", values: ["DEPLOY_TOKEN": secretVal])
+
+        // Seal segment #1 with a structured handoff so TaskBrief picks it up on segment #2
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        _ = try segStore.ensureActiveSegment(taskId: task.id)
+        let handoff = StructuredHandoff(
+            currentState: "35 MCP tools built and verified",
+            nextAction: "Wire external handoff menu and CLI command",
+            blockers: ["Waiting for release build check"],
+            openQuestions: ["Should CLI default to zh-Hans?"],
+            keyRefs: ["Sources/PiTaskCore/InteropDomain/MCPServer.swift"]
+        )
+        let handoffJson = try CanonicalJSON.encodeCompact(handoff)
+        _ = try segStore.sealAndRotate(
+            taskId: task.id,
+            relayReason: "external_relay",
+            handoffNote: handoff.currentState,
+            handoffJson: handoffJson,
+            handoffSource: "structured",
+            tokensBeforeRelay: 1200,
+            provider: "openai",
+            modelId: "gpt-5"
+        )
+
+        let brief = try env.briefBuilder.build(taskId: task.id)
+        let zhPrompt = ExternalHandoffPromptBuilder.render(brief: brief, language: .zhHans)
+        #expect(zhPrompt.contains("T-HANDOFF"))
+        #expect(zhPrompt.contains("demo-app"))
+        #expect(zhPrompt.contains(repoDir.path))
+        #expect(zhPrompt.contains("35 MCP tools built and verified"))
+        #expect(zhPrompt.contains("Wire external handoff menu and CLI command"))
+        #expect(zhPrompt.contains("pitask_task_brief"))
+        #expect(zhPrompt.contains("pitask_project_context"))
+        #expect(!zhPrompt.contains(secretVal))
+
+        let enPrompt = ExternalHandoffPromptBuilder.render(brief: brief, language: .en)
+        #expect(enPrompt.contains("## Task Identity"))
+        #expect(enPrompt.contains("## Latest Handoff Summary"))
+        #expect(enPrompt.contains("Wire external handoff menu and CLI command"))
+        #expect(!enPrompt.contains(secretVal))
+    }
+
     @Test("PiTaskURLRoute parses all pitask:// deep-link routes")
     func urlSchemeRouteParsing() throws {
         #expect(PiTaskURLRoute.parse(URL(string: "pitask://task/T-101?tab=milestones")!) == .task(taskId: "T-101", tab: "milestones"))

@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Observation
 import PiTaskCore
+import PiTaskDesignSystem
 import UniformTypeIdentifiers
 import UserNotifications
 
@@ -209,9 +210,24 @@ public final class PiTaskAppState {
 
     // Feedback
     public var errorBanner: String?
+    public var infoNotice: String?
+    @ObservationIgnored private var infoNoticeDismissTask: Task<Void, Never>?
     public var errorMessage: String? {
         get { errorBanner }
         set { errorBanner = newValue }
+    }
+
+    public func showInfoNotice(_ text: String, durationSeconds: Double = 4.0) {
+        infoNoticeDismissTask?.cancel()
+        infoNotice = text
+        let nanos = UInt64(max(1.0, durationSeconds) * 1_000_000_000)
+        infoNoticeDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            if self?.infoNotice == text {
+                self?.infoNotice = nil
+            }
+        }
     }
 
     public init() {
@@ -1187,6 +1203,57 @@ public final class PiTaskAppState {
                 self.errorBanner = error.localizedDescription
             }
             if selectedTaskId == taskId { await refreshLiveModelLabel(for: taskId) }
+        }
+    }
+
+    public func triggerExternalAgentRelay(taskId: String) {
+        guard !switchingModelTasks.contains(taskId), !isTemporarySession(taskId) else { return }
+        let currentStatus = streamStatusByTask[taskId] ?? .stopped
+        Task {
+            do {
+                var didFlushSummary = false
+                if currentStatus == .idle {
+                    _ = try await runtime.performFlushThenRelay(taskId: taskId, reason: "external_relay")
+                    reloadSelectedTaskContext()
+                    didFlushSummary = true
+                }
+                let brief = try env.briefBuilder.build(taskId: taskId)
+                let lang: ExternalHandoffPromptBuilder.Language = L10n.isChinese ? .zhHans : .en
+                let prompt = ExternalHandoffPromptBuilder.render(brief: brief, language: lang)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(prompt, forType: .string)
+                if didFlushSummary {
+                    showInfoNotice(L10n.t(
+                        "已完成总结落盘并复制外部接力提示词，可直接粘贴给 agy / Codex 继续",
+                        "Flushed summary and copied external handoff prompt to clipboard"
+                    ))
+                } else {
+                    showInfoNotice(L10n.t(
+                        "当前 Pi 未运行，已基于最新落盘状态复制外部接力提示词",
+                        "Pi is stopped — copied external handoff prompt from latest saved state"
+                    ))
+                }
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+            if selectedTaskId == taskId { await refreshLiveModelLabel(for: taskId) }
+        }
+    }
+
+    public func copyExternalHandoffPrompt(taskId: String) {
+        guard !isTemporarySession(taskId) else { return }
+        do {
+            let brief = try env.briefBuilder.build(taskId: taskId)
+            let lang: ExternalHandoffPromptBuilder.Language = L10n.isChinese ? .zhHans : .en
+            let prompt = ExternalHandoffPromptBuilder.render(brief: brief, language: lang)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(prompt, forType: .string)
+            showInfoNotice(L10n.t(
+                "已基于当前任务状态复制外部接力提示词",
+                "Copied external handoff prompt from current task state"
+            ))
+        } catch {
+            self.errorBanner = error.localizedDescription
         }
     }
 
