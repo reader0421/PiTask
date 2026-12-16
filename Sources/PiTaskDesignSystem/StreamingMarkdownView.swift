@@ -9,162 +9,58 @@ import SwiftUI
 public struct StreamingMarkdownView: View {
     public let markdown: String
     public let baseDirectory: String?
+    public let isStreaming: Bool
     public let onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)?
     public let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
+
+    /// Threshold above which a single Markdown message switches from `VStack` to `LazyVStack`
+    /// so very long reports do not instantiate hundreds of blocks on the main thread at once.
+    public static let lazyBlockThreshold = 24
 
     public init(
         _ markdown: String,
         baseDirectory: String? = nil,
+        isStreaming: Bool = false,
         onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)? = nil,
         onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)? = nil
     ) {
         self.markdown = markdown
         self.baseDirectory = baseDirectory
+        self.isStreaming = isStreaming
         self.onPreviewImage = onPreviewImage
         self.onOpenLocalPath = onOpenLocalPath
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(Self.parseBlocks(markdown).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case let .heading(level, text):
-                    InlineMarkdownText(
-                        text: text,
-                        font: headingFont(for: level),
-                        baseDirectory: baseDirectory,
-                        onOpenLocalPath: onOpenLocalPath
-                    )
-                    .foregroundStyle(level >= 6 ? .secondary : .primary)
-                    .padding(.top, headingTopPadding(for: level))
-
-                case let .blockquote(text):
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(PiTaskTheme.accent.opacity(0.6))
-                            .frame(width: 3)
-                        InlineMarkdownText(
-                            text: text,
-                            font: .system(size: 13.5),
-                            baseDirectory: baseDirectory,
-                            onOpenLocalPath: onOpenLocalPath
-                        )
-                        .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-
-                case let .bullet(indent, text):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(bulletGlyph(for: indent))
-                            .font(.system(size: indent == 0 ? 14 : 12.5, weight: .bold))
-                            .foregroundStyle(.secondary)
-                        InlineMarkdownText(
-                            text: text,
-                            font: .system(size: 14),
-                            baseDirectory: baseDirectory,
-                            onOpenLocalPath: onOpenLocalPath
-                        )
-                    }
-                    .padding(.leading, 4 + CGFloat(indent) * 16)
-
-                case let .checklist(indent, checked, text):
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Image(systemName: checked ? "checkmark.square.fill" : "square")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(checked ? PiTaskTheme.okColor : Color.secondary)
-                        InlineMarkdownText(
-                            text: text,
-                            font: .system(size: 14),
-                            baseDirectory: baseDirectory,
-                            onOpenLocalPath: onOpenLocalPath
-                        )
-                        .foregroundStyle(checked ? .secondary : .primary)
-                    }
-                    .padding(.leading, 4 + CGFloat(indent) * 16)
-
-                case let .numbered(indent, prefix, text):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(prefix)
-                            .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        InlineMarkdownText(
-                            text: text,
-                            font: .system(size: 14),
-                            baseDirectory: baseDirectory,
-                            onOpenLocalPath: onOpenLocalPath
-                        )
-                    }
-                    .padding(.leading, 4 + CGFloat(indent) * 16)
-
-                case .divider:
-                    Rectangle()
-                        .fill(PiTaskTheme.subtleBorder)
-                        .frame(height: 1)
-                        .padding(.vertical, 4)
-
-                case let .image(alt, source):
-                    MarkdownInlineImageView(
-                        alt: alt,
-                        source: source,
-                        baseDirectory: baseDirectory,
-                        onPreviewImage: onPreviewImage,
-                        onOpenLocalPath: onOpenLocalPath
-                    )
-
-                case let .prose(text):
-                    InlineMarkdownText(
-                        text: text,
-                        font: .system(size: 14),
-                        baseDirectory: baseDirectory,
-                        onOpenLocalPath: onOpenLocalPath
-                    )
-
-                case let .code(language, code):
-                    CodeFenceBlockView(language: language, code: code)
-
-                case let .table(headers, alignments, rows):
-                    MarkdownTableView(
-                        headers: headers,
-                        alignments: alignments,
-                        rows: rows,
-                        baseDirectory: baseDirectory,
-                        onOpenLocalPath: onOpenLocalPath
-                    )
+        let blocks = MarkdownRenderCache.shared.blocks(for: markdown, isStreaming: isStreaming)
+        Group {
+            if blocks.count > Self.lazyBlockThreshold {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    blockList(blocks)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    blockList(blocks)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func headingFont(for level: Int) -> Font {
-        switch level {
-        case 1: return .system(size: 18, weight: .bold)
-        case 2: return .system(size: 16, weight: .semibold)
-        case 3: return .system(size: 15, weight: .semibold)
-        case 4: return .system(size: 14, weight: .semibold)
-        default: return .system(size: 13.5, weight: .semibold)
+    @ViewBuilder
+    private func blockList(_ blocks: [MarkdownBlock]) -> some View {
+        ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            MarkdownBlockRowView(
+                block: block,
+                baseDirectory: baseDirectory,
+                onPreviewImage: onPreviewImage,
+                onOpenLocalPath: onOpenLocalPath
+            )
+            .equatable()
         }
     }
 
-    private func headingTopPadding(for level: Int) -> CGFloat {
-        switch level {
-        case 1: return 8
-        case 2: return 7
-        case 3: return 5
-        case 4: return 4
-        default: return 3
-        }
-    }
-
-    private func bulletGlyph(for indent: Int) -> String {
-        switch indent {
-        case 0: return "•"
-        case 1: return "◦"
-        default: return "▪"
-        }
-    }
-
-    private enum MarkdownBlock {
+    enum MarkdownBlock: Equatable {
         case heading(level: Int, text: String)
         case blockquote(String)
         case bullet(indent: Int, text: String)
@@ -173,11 +69,23 @@ public struct StreamingMarkdownView: View {
         case divider
         case image(alt: String, source: String)
         case prose(String)
-        case code(language: String, code: String)
-        case table(headers: [String], alignments: [HorizontalAlignment], rows: [[String]])
+        case code(language: String, code: String, isStreamingIncomplete: Bool)
+        case table(headers: [String], alignments: [TableColumnAlignment], rows: [[String]])
     }
 
-    private static func parseBlocks(_ source: String) -> [MarkdownBlock] {
+    enum TableColumnAlignment: Equatable {
+        case leading, center, trailing
+
+        var horizontal: HorizontalAlignment {
+            switch self {
+            case .center: return .center
+            case .trailing: return .trailing
+            case .leading: return .leading
+            }
+        }
+    }
+
+    static func parseBlocks(_ source: String, isStreaming: Bool = false) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         let lines = source.components(separatedBy: "\n")
         var inCode = false
@@ -204,7 +112,7 @@ public struct StreamingMarkdownView: View {
                     codeLang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                     codeLines.removeAll(keepingCapacity: true)
                 } else {
-                    blocks.append(.code(language: codeLang, code: codeLines.joined(separator: "\n")))
+                    blocks.append(.code(language: codeLang, code: codeLines.joined(separator: "\n"), isStreamingIncomplete: false))
                     inCode = false
                     codeLang = ""
                     codeLines.removeAll(keepingCapacity: true)
@@ -304,11 +212,35 @@ public struct StreamingMarkdownView: View {
         }
 
         if inCode {
-            blocks.append(.code(language: codeLang, code: codeLines.joined(separator: "\n")))
+            blocks.append(.code(language: codeLang, code: codeLines.joined(separator: "\n"), isStreamingIncomplete: isStreaming))
         } else {
             flushProse()
         }
         return blocks
+    }
+
+    /// Finds the byte-safe split point at the last blank-line boundary (`\n\n`) that is outside
+    /// any fenced code block, allowing streaming updates to reuse already-closed prefix blocks.
+    static func streamingStablePrefixEnd(in source: String) -> String.Index? {
+        var inCode = false
+        var lastSafeEnd: String.Index?
+        var idx = source.startIndex
+        while idx < source.endIndex {
+            let lineEnd = source[idx...].firstIndex(of: "\n") ?? source.endIndex
+            let line = source[idx..<lineEnd]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inCode.toggle()
+            } else if !inCode && trimmed.isEmpty, lineEnd < source.endIndex {
+                let nextIdx = source.index(after: lineEnd)
+                if nextIdx < source.endIndex {
+                    lastSafeEnd = nextIdx
+                }
+            }
+            if lineEnd == source.endIndex { break }
+            idx = source.index(after: lineEnd)
+        }
+        return lastSafeEnd
     }
 
     private static func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {
@@ -379,12 +311,12 @@ public struct StreamingMarkdownView: View {
         return cells
     }
 
-    private static func parseTableSeparator(_ line: String) -> [HorizontalAlignment]? {
+    private static func parseTableSeparator(_ line: String) -> [TableColumnAlignment]? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.contains("|"), trimmed.contains("-") else { return nil }
         let rawCells = parseTableCells(trimmed)
         guard !rawCells.isEmpty else { return nil }
-        var alignments: [HorizontalAlignment] = []
+        var alignments: [TableColumnAlignment] = []
         for cell in rawCells {
             let c = cell.trimmingCharacters(in: .whitespaces)
             guard c.count >= 2 else { return nil }
@@ -473,6 +405,282 @@ public struct StreamingMarkdownView: View {
     }
 }
 
+// MARK: - Render Cache (Bounded MainActor LRU Caches + Streaming Prefix Reuse)
+
+@MainActor
+final class MarkdownRenderCache {
+    static let shared = MarkdownRenderCache()
+
+    private final class BlocksBox: NSObject {
+        let source: String
+        let blocks: [StreamingMarkdownView.MarkdownBlock]
+        init(source: String, blocks: [StreamingMarkdownView.MarkdownBlock]) {
+            self.source = source
+            self.blocks = blocks
+        }
+    }
+
+    private final class AttributedBox: NSObject {
+        let source: String
+        let value: AttributedString
+        init(source: String, value: AttributedString) {
+            self.source = source
+            self.value = value
+        }
+    }
+
+    private let blocksCache = NSCache<NSString, BlocksBox>()
+    private let inlineCache = NSCache<NSString, AttributedBox>()
+    private let highlightCache = NSCache<NSString, AttributedBox>()
+    private let imageCache = NSCache<NSString, NSImage>()
+    private let fileExistsCache = NSCache<NSString, NSNumber>()
+
+    // Single-slot incremental streaming state so long reports avoid O(N^2) reparsing per 33ms tick.
+    private var streamingPrefix: String = ""
+    private var streamingPrefixBlocks: [StreamingMarkdownView.MarkdownBlock] = []
+
+    private init() {
+        blocksCache.countLimit = 256
+        inlineCache.countLimit = 2048
+        highlightCache.countLimit = 512
+        imageCache.countLimit = 64
+        fileExistsCache.countLimit = 1024
+    }
+
+    func blocks(for markdown: String, isStreaming: Bool) -> [StreamingMarkdownView.MarkdownBlock] {
+        if isStreaming {
+            if markdown.count > 1200 {
+                if !streamingPrefix.isEmpty, markdown.hasPrefix(streamingPrefix) {
+                    let tail = String(markdown.dropFirst(streamingPrefix.count))
+                    if let extraEnd = StreamingMarkdownView.streamingStablePrefixEnd(in: tail) {
+                        let newlyStable = String(tail[..<extraEnd])
+                        let remaining = String(tail[extraEnd...])
+                        streamingPrefix += newlyStable
+                        streamingPrefixBlocks.append(contentsOf: StreamingMarkdownView.parseBlocks(newlyStable, isStreaming: false))
+                        return streamingPrefixBlocks + StreamingMarkdownView.parseBlocks(remaining, isStreaming: true)
+                    }
+                    return streamingPrefixBlocks + StreamingMarkdownView.parseBlocks(tail, isStreaming: true)
+                } else if let splitEnd = StreamingMarkdownView.streamingStablePrefixEnd(in: markdown) {
+                    let prefix = String(markdown[..<splitEnd])
+                    let tail = String(markdown[splitEnd...])
+                    streamingPrefix = prefix
+                    streamingPrefixBlocks = StreamingMarkdownView.parseBlocks(prefix, isStreaming: false)
+                    return streamingPrefixBlocks + StreamingMarkdownView.parseBlocks(tail, isStreaming: true)
+                }
+            }
+            return StreamingMarkdownView.parseBlocks(markdown, isStreaming: true)
+        }
+
+        let key = cacheKey(for: markdown, salt: "blk")
+        if let hit = blocksCache.object(forKey: key), hit.source == markdown {
+            return hit.blocks
+        }
+        let parsed = StreamingMarkdownView.parseBlocks(markdown, isStreaming: false)
+        blocksCache.setObject(BlocksBox(source: markdown, blocks: parsed), forKey: key)
+        return parsed
+    }
+
+    func inlineAttributedString(for text: String, linkifyLocalPaths: Bool) -> AttributedString? {
+        let key = cacheKey(for: text, salt: linkifyLocalPaths ? "inl1" : "inl0")
+        if let hit = inlineCache.object(forKey: key), hit.source == text {
+            return hit.value
+        }
+        let prepared = linkifyLocalPaths ? InlineMarkdownText.linkifyPlainLocalPaths(in: text) : text
+        guard let attributed = try? AttributedString(
+            markdown: prepared,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) else {
+            return nil
+        }
+        inlineCache.setObject(AttributedBox(source: text, value: attributed), forKey: key)
+        return attributed
+    }
+
+    func highlightedCode(code: String, language: String) -> AttributedString {
+        let key = cacheKey(for: code, salt: "hl:\(language.lowercased())")
+        if let hit = highlightCache.object(forKey: key), hit.source == code {
+            return hit.value
+        }
+        let value = NativeSyntaxHighlighter.highlight(code: code, language: language)
+        highlightCache.setObject(AttributedBox(source: code, value: value), forKey: key)
+        return value
+    }
+
+    func image(atPath path: String) -> NSImage? {
+        let key = path as NSString
+        if let cached = imageCache.object(forKey: key) {
+            return cached
+        }
+        guard let loaded = NSImage(contentsOfFile: path) else { return nil }
+        imageCache.setObject(loaded, forKey: key)
+        return loaded
+    }
+
+    func fileExists(atPath path: String) -> Bool {
+        let key = path as NSString
+        if let cached = fileExistsCache.object(forKey: key) {
+            return cached.boolValue
+        }
+        let exists = FileManager.default.fileExists(atPath: path)
+        fileExistsCache.setObject(NSNumber(value: exists), forKey: key)
+        return exists
+    }
+
+    private func cacheKey(for text: String, salt: String) -> NSString {
+        "\(salt):\(text.utf8.count):\(text.hashValue)" as NSString
+    }
+}
+
+// MARK: - Equatable Block Renderer
+
+private struct MarkdownBlockRowView: View, Equatable {
+    let block: StreamingMarkdownView.MarkdownBlock
+    let baseDirectory: String?
+    let onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)?
+    let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block == rhs.block && lhs.baseDirectory == rhs.baseDirectory
+    }
+
+    var body: some View {
+        switch block {
+        case let .heading(level, text):
+            InlineMarkdownText(
+                text: text,
+                font: headingFont(for: level),
+                baseDirectory: baseDirectory,
+                onOpenLocalPath: onOpenLocalPath
+            )
+            .foregroundStyle(level >= 6 ? .secondary : .primary)
+            .padding(.top, headingTopPadding(for: level))
+
+        case let .blockquote(text):
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(PiTaskTheme.accent.opacity(0.6))
+                    .frame(width: 3)
+                InlineMarkdownText(
+                    text: text,
+                    font: .system(size: 13.5),
+                    baseDirectory: baseDirectory,
+                    onOpenLocalPath: onOpenLocalPath
+                )
+                .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+
+        case let .bullet(indent, text):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(bulletGlyph(for: indent))
+                    .font(.system(size: indent == 0 ? 14 : 12.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+                InlineMarkdownText(
+                    text: text,
+                    font: .system(size: 14),
+                    baseDirectory: baseDirectory,
+                    onOpenLocalPath: onOpenLocalPath
+                )
+            }
+            .padding(.leading, 4 + CGFloat(indent) * 16)
+
+        case let .checklist(indent, checked, text):
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(checked ? PiTaskTheme.okColor : Color.secondary)
+                InlineMarkdownText(
+                    text: text,
+                    font: .system(size: 14),
+                    baseDirectory: baseDirectory,
+                    onOpenLocalPath: onOpenLocalPath
+                )
+                .foregroundStyle(checked ? .secondary : .primary)
+            }
+            .padding(.leading, 4 + CGFloat(indent) * 16)
+
+        case let .numbered(indent, prefix, text):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(prefix)
+                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                InlineMarkdownText(
+                    text: text,
+                    font: .system(size: 14),
+                    baseDirectory: baseDirectory,
+                    onOpenLocalPath: onOpenLocalPath
+                )
+            }
+            .padding(.leading, 4 + CGFloat(indent) * 16)
+
+        case .divider:
+            Rectangle()
+                .fill(PiTaskTheme.subtleBorder)
+                .frame(height: 1)
+                .padding(.vertical, 4)
+
+        case let .image(alt, source):
+            MarkdownInlineImageView(
+                alt: alt,
+                source: source,
+                baseDirectory: baseDirectory,
+                onPreviewImage: onPreviewImage,
+                onOpenLocalPath: onOpenLocalPath
+            )
+
+        case let .prose(text):
+            InlineMarkdownText(
+                text: text,
+                font: .system(size: 14),
+                baseDirectory: baseDirectory,
+                onOpenLocalPath: onOpenLocalPath
+            )
+
+        case let .code(language, code, isStreamingIncomplete):
+            CodeFenceBlockView(language: language, code: code, skipHighlight: isStreamingIncomplete && code.count > 400)
+
+        case let .table(headers, alignments, rows):
+            MarkdownTableView(
+                headers: headers,
+                alignments: alignments,
+                rows: rows,
+                baseDirectory: baseDirectory,
+                onOpenLocalPath: onOpenLocalPath
+            )
+        }
+    }
+
+    private func headingFont(for level: Int) -> Font {
+        switch level {
+        case 1: return .system(size: 18, weight: .bold)
+        case 2: return .system(size: 16, weight: .semibold)
+        case 3: return .system(size: 15, weight: .semibold)
+        case 4: return .system(size: 14, weight: .semibold)
+        default: return .system(size: 13.5, weight: .semibold)
+        }
+    }
+
+    private func headingTopPadding(for level: Int) -> CGFloat {
+        switch level {
+        case 1: return 8
+        case 2: return 7
+        case 3: return 5
+        case 4: return 4
+        default: return 3
+        }
+    }
+
+    private func bulletGlyph(for indent: Int) -> String {
+        switch indent {
+        case 0: return "•"
+        case 1: return "◦"
+        default: return "▪"
+        }
+    }
+}
+
 // MARK: - Inline Markdown Image Block
 
 private struct MarkdownInlineImageView: View {
@@ -490,7 +698,7 @@ private struct MarkdownInlineImageView: View {
     }
 
     var body: some View {
-        if let path = resolvedPath, let nsImage = NSImage(contentsOfFile: path) {
+        if let path = resolvedPath, let nsImage = MarkdownRenderCache.shared.image(atPath: path) {
             let title = alt.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : alt
             VStack(alignment: .leading, spacing: 5) {
                 ZStack(alignment: .topTrailing) {
@@ -600,38 +808,16 @@ private struct InlineMarkdownText: View {
     let baseDirectory: String?
     let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
 
-    private var preprocessedMarkdown: String {
-        guard onOpenLocalPath != nil else { return text }
-        return Self.linkifyPlainLocalPaths(in: text)
-    }
+    private static let plainLocalPathRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?<![(\[`"'/\w])(/(?:Users|tmp|var|opt|Applications)/[^\s`'"\)\]\>,;，。！？；：]+)"#
+    )
 
     var body: some View {
-        let contentView: AnyView = {
-            if let attributed = try? AttributedString(
-                markdown: preprocessedMarkdown,
-                options: AttributedString.MarkdownParsingOptions(
-                    interpretedSyntax: .inlineOnlyPreservingWhitespace
-                )
-            ) {
-                return AnyView(
-                    Text(attributed)
-                        .font(font)
-                        .lineSpacing(5)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                )
-            } else {
-                return AnyView(
-                    Text(text)
-                        .font(font)
-                        .lineSpacing(5)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                )
-            }
-        }()
-
-        contentView
+        textContent
+            .font(font)
+            .lineSpacing(5)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .environment(\.openURL, OpenURLAction { url in
                 guard let onOpenLocalPath else { return .systemAction }
                 let scheme = url.scheme?.lowercased()
@@ -646,15 +832,26 @@ private struct InlineMarkdownText: View {
             })
     }
 
+    @ViewBuilder
+    private var textContent: some View {
+        if let attributed = MarkdownRenderCache.shared.inlineAttributedString(
+            for: text,
+            linkifyLocalPaths: onOpenLocalPath != nil
+        ) {
+            Text(attributed)
+        } else {
+            Text(text)
+        }
+    }
+
     /// Converts standalone absolute local file paths (e.g. `/Users/.../hello.ts`) outside existing markdown links/code
     /// into clickable `file://` links if the file exists on disk.
-    private static func linkifyPlainLocalPaths(in source: String) -> String {
-        guard source.contains("/Users/") || source.contains("/tmp/") || source.contains("/var/") else {
+    @MainActor
+    static func linkifyPlainLocalPaths(in source: String) -> String {
+        guard source.contains("/Users/") || source.contains("/tmp/") || source.contains("/var/") || source.contains("/opt/") || source.contains("/Applications/") else {
             return source
         }
-        // Skip lines that already contain markdown link syntax targeting the same path to avoid double-wrapping
-        let pattern = #"(?<![(\[`"'/\w])(/(?:Users|tmp|var|opt|Applications)/[^\s`'"\)\]\>,;，。！？；：]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return source }
+        guard let regex = plainLocalPathRegex else { return source }
         let ns = source as NSString
         let matches = regex.matches(in: source, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return source }
@@ -665,7 +862,7 @@ private struct InlineMarkdownText: View {
             let range = match.range(at: 1)
             let rawPath = ns.substring(with: range)
             guard let resolved = StreamingMarkdownView.resolveLocalPath(rawPath, baseDirectory: nil),
-                  FileManager.default.fileExists(atPath: resolved.path)
+                  MarkdownRenderCache.shared.fileExists(atPath: resolved.path)
             else { continue }
 
             var fileURLString = URL(fileURLWithPath: resolved.path).absoluteString
@@ -684,7 +881,7 @@ private struct InlineMarkdownText: View {
 
 private struct MarkdownTableView: View {
     let headers: [String]
-    let alignments: [HorizontalAlignment]
+    let alignments: [StreamingMarkdownView.TableColumnAlignment]
     let rows: [[String]]
     let baseDirectory: String?
     let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
@@ -695,7 +892,7 @@ private struct MarkdownTableView: View {
 
     private func alignment(at col: Int) -> Alignment {
         guard col < alignments.count else { return .leading }
-        switch alignments[col] {
+        switch alignments[col].horizontal {
         case .center: return .center
         case .trailing: return .trailing
         default: return .leading
@@ -770,6 +967,7 @@ private struct MarkdownTableView: View {
 private struct CodeFenceBlockView: View {
     let language: String
     let code: String
+    var skipHighlight: Bool = false
     @State private var copied = false
 
     var body: some View {
@@ -797,7 +995,13 @@ private struct CodeFenceBlockView: View {
             .background(PiTaskTheme.surfaceElevated.opacity(0.65))
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(NativeSyntaxHighlighter.highlight(code: code, language: language))
+                Group {
+                    if skipHighlight {
+                        Text(verbatim: code)
+                    } else {
+                        Text(MarkdownRenderCache.shared.highlightedCode(code: code, language: language))
+                    }
+                }
                     .font(.system(size: 12.5, design: .monospaced))
                     .lineSpacing(3.5)
                     .textSelection(.enabled)
@@ -865,6 +1069,17 @@ public enum NativeSyntaxHighlighter {
         "View", "Color", "NSImage", "CGFloat", "Error", "Result", "Task", "MainActor", "Sendable", "Codable",
     ]
 
+    private static let typeRegex = try? NSRegularExpression(pattern: #"\b[A-Z][A-Za-z0-9_]*\b"#)
+    private static let functionRegex = try? NSRegularExpression(pattern: #"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?=\()"#)
+    private static let wordRegex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#)
+    private static let numberRegex = try? NSRegularExpression(pattern: #"\b\d+(?:\.\d+)?\b"#)
+    private static let doubleStringRegex = try? NSRegularExpression(pattern: #""(?:\\.|[^"\\])*""#)
+    private static let singleStringRegex = try? NSRegularExpression(pattern: #"'(?:\\.|[^'\\])*'"#)
+    private static let backtickStringRegex = try? NSRegularExpression(pattern: #"`(?:\\.|[^`\\])*`"#)
+    private static let slashCommentRegex = try? NSRegularExpression(pattern: #"//[^\n]*"#)
+    private static let blockCommentRegex = try? NSRegularExpression(pattern: #"/\*[\s\S]*?\*/"#)
+    private static let hashCommentRegex = try? NSRegularExpression(pattern: #"#[^\n]*"#)
+
     public static func highlight(code: String, language: String) -> AttributedString {
         var attributed = AttributedString(code)
         guard !code.isEmpty, code.count <= 40_000 else { return attributed }
@@ -873,35 +1088,35 @@ public enum NativeSyntaxHighlighter {
         let isHashComment = ["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "rb", "ruby"].contains(lang)
 
         // Apply in priority order (lowest -> highest so strings & comments win over keywords inside them)
-        applyRegex(#"\b[A-Z][A-Za-z0-9_]*\b"#, color: typeColor, in: code, to: &attributed)
-        applyRegex(#"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?=\()"#, color: functionColor, group: 1, in: code, to: &attributed)
+        applyRegex(typeRegex, color: typeColor, in: code, to: &attributed)
+        applyRegex(functionRegex, color: functionColor, group: 1, in: code, to: &attributed)
         applyWordSet(builtinTypes, color: typeColor, in: code, to: &attributed)
         applyWordSet(commonKeywords, color: keywordColor, in: code, to: &attributed)
-        applyRegex(#"\b\d+(?:\.\d+)?\b"#, color: numberColor, in: code, to: &attributed)
+        applyRegex(numberRegex, color: numberColor, in: code, to: &attributed)
 
         // Strings (double, single, backtick template)
-        applyRegex(#""(?:\\.|[^"\\])*""#, color: stringColor, in: code, to: &attributed)
-        applyRegex(#"'(?:\\.|[^'\\])*'"#, color: stringColor, in: code, to: &attributed)
-        applyRegex(#"`(?:\\.|[^`\\])*`"#, color: stringColor, in: code, to: &attributed)
+        applyRegex(doubleStringRegex, color: stringColor, in: code, to: &attributed)
+        applyRegex(singleStringRegex, color: stringColor, in: code, to: &attributed)
+        applyRegex(backtickStringRegex, color: stringColor, in: code, to: &attributed)
 
         // Comments (highest priority)
-        applyRegex(#"//[^\n]*"#, color: commentColor, in: code, to: &attributed)
-        applyRegex(#"/\*[\s\S]*?\*/"#, color: commentColor, in: code, to: &attributed)
+        applyRegex(slashCommentRegex, color: commentColor, in: code, to: &attributed)
+        applyRegex(blockCommentRegex, color: commentColor, in: code, to: &attributed)
         if isHashComment {
-            applyRegex(#"#[^\n]*"#, color: commentColor, in: code, to: &attributed)
+            applyRegex(hashCommentRegex, color: commentColor, in: code, to: &attributed)
         }
 
         return attributed
     }
 
     private static func applyRegex(
-        _ pattern: String,
+        _ regex: NSRegularExpression?,
         color: Color,
         group: Int = 0,
         in source: String,
         to attributed: inout AttributedString
     ) {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
+        guard let regex else { return }
         let ns = source as NSString
         for match in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
             guard group < match.numberOfRanges else { continue }
@@ -916,7 +1131,7 @@ public enum NativeSyntaxHighlighter {
     }
 
     private static func applyWordSet(_ words: Set<String>, color: Color, in source: String, to attributed: inout AttributedString) {
-        guard let regex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#) else { return }
+        guard let regex = wordRegex else { return }
         let ns = source as NSString
         for match in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
             let word = ns.substring(with: match.range)

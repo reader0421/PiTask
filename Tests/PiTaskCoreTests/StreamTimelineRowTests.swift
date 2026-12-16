@@ -32,4 +32,29 @@ struct StreamTimelineRowTests {
             #expect(rows.map(\.range) == [0..<2, 2..<3, 3..<5, 5..<6])
         }
     }
+
+    @Test func timelineWindowPaginatesAndExpandsForAnchors() {
+        #expect(StreamTimelineWindow.visibleRange(totalCount: 0, visibleLimit: 60) == 0..<0)
+        #expect(StreamTimelineWindow.hiddenCount(totalCount: 0, visibleLimit: 60) == 0)
+        #expect(StreamTimelineWindow.visibleRange(totalCount: 25, visibleLimit: 60) == 0..<25)
+        #expect(StreamTimelineWindow.hiddenCount(totalCount: 25, visibleLimit: 60) == 0)
+
+        #expect(StreamTimelineWindow.visibleRange(totalCount: 150, visibleLimit: 60) == 90..<150)
+        #expect(StreamTimelineWindow.hiddenCount(totalCount: 150, visibleLimit: 60) == 90)
+
+        let expandedOnce = StreamTimelineWindow.expandedLimit(totalCount: 150, currentLimit: 60)
+        #expect(expandedOnce == 120)
+        #expect(StreamTimelineWindow.visibleRange(totalCount: 150, visibleLimit: expandedOnce) == 30..<150)
+
+        let expandedTwice = StreamTimelineWindow.expandedLimit(totalCount: 150, currentLimit: expandedOnce)
+        #expect(expandedTwice == 150)
+        #expect(StreamTimelineWindow.hiddenCount(totalCount: 150, visibleLimit: expandedTwice) == 0)
+
+        let jumpLimit = StreamTimelineWindow.limitToInclude(rowIndex: 20, totalCount: 150, currentLimit: 60, margin: 10)
+        #expect(jumpLimit == 140)
+        #expect(StreamTimelineWindow.visibleRange(totalCount: 150, visibleLimit: jumpLimit).contains(20))
+
+        let alreadyVisibleLimit = StreamTimelineWindow.limitToInclude(rowIndex: 130, totalCount: 150, currentLimit: 60, margin: 10)
+        #expect(alreadyVisibleLimit == 60)
+    }
 }

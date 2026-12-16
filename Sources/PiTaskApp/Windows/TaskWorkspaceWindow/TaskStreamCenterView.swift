@@ -47,6 +47,7 @@ struct TaskStreamCenterView: View {
     @Environment(\.controlActiveState) private var windowActivity
     @State private var sendRevision = 0
     @State private var hasScrollableOverflow: Bool = false
+    @State private var visibleRowLimitByTask: [String: Int] = [:]
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -85,8 +86,6 @@ struct TaskStreamCenterView: View {
         if let taskId = appState.selectedTaskId, let brief = appState.activeBrief {
             let status = appState.streamStatusByTask[taskId] ?? .stopped
             let timeline = appState.timelineByTask[taskId] ?? []
-            let liveText = appState.streamingTextByTask[taskId] ?? ""
-            let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
             let uiRequests = appState.pendingUIRequestsByTask[taskId] ?? []
             let pendingSecrets = appState.pendingSecretSlotsForSelectedTask
             let anchors = StreamAnchorItem.extract(from: timeline)
@@ -104,90 +103,71 @@ struct TaskStreamCenterView: View {
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
                 let rows = StreamTimelineRow.make(from: timeline)
+                let visibleLimit = visibleRowLimitByTask[taskId] ?? StreamTimelineWindow.defaultInitialCount
+                let visibleRange = StreamTimelineWindow.visibleRange(totalCount: rows.count, visibleLimit: visibleLimit)
+                let visibleRows = Array(rows[visibleRange])
+                let hiddenRowCount = visibleRange.lowerBound
+                let liveTopGap: CGFloat = rows.last.map { TimelineHistoryRowsView.isCompactActivityRow($0, in: timeline) ? 6 : 14 } ?? 0
+
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottom) {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
-                                if timeline.isEmpty && liveText.isEmpty && liveThinking.isEmpty {
-                                    PiTaskEmptyState(
-                                        icon: "sparkles",
-                                        title: appState.isTemporarySession(taskId) ? L10n.catalog("Temporary Session") : L10n.t("开始推进「\(brief.task.title)」", "Start \"\(brief.task.title)\""),
-                                        subtitle: appState.isTemporarySession(taskId) ? L10n.catalog("Ask a question or mention a project by name. Enter sends, Shift+Enter adds a line.") : L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
-                                        accent: PiTaskModuleAccent.task.color
+                                if timeline.isEmpty {
+                                    StreamEmptyPlaceholderView(
+                                        appState: appState,
+                                        taskId: taskId,
+                                        title: brief.task.title
                                     )
-                                    .padding(.top, 56)
                                 }
 
-                                ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                                    let entry = timeline[row.range.lowerBound]
-                                    let previousRow = idx > 0 ? rows[idx - 1] : nil
-                                    let topGap = timelineRowTopSpacing(row: row, entry: entry, previousRow: previousRow, timeline: timeline)
-                                    let isBeforeContextBoundary = lastContextBoundaryIndex.map { row.range.lowerBound < $0 } ?? false
-                                    Group {
-                                        if row.isGroup {
-                                            ExecutionSummaryRow(row: row) {
-                                                ForEach(timeline[row.range]) { step in
-                                                    timelineEntryView(step, taskDir: brief.taskDir)
-                                                }
-                                            }
-                                        } else {
-                                            timelineEntryView(entry, taskDir: brief.taskDir)
-                                        }
-                                    }
-                                        .padding(.top, topGap)
-                                        .padding(.leading, isBeforeContextBoundary ? 10 : 0)
-                                        .overlay(alignment: .leading) {
-                                            if isBeforeContextBoundary {
-                                                RoundedRectangle(cornerRadius: 1)
-                                                    .fill(Color.secondary.opacity(0.22))
-                                                    .frame(width: 2)
-                                            }
-                                        }
-                                        .opacity(isBeforeContextBoundary && highlightedEntryId != entry.id ? 0.72 : 1.0)
-                                        .id(entry.id)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .stroke(highlightedEntryId == entry.id ? PiTaskTheme.accent.opacity(0.65) : Color.clear, lineWidth: 2)
-                                                .padding(-4)
+                                TimelineHistoryRowsView(
+                                    taskId: taskId,
+                                    taskDir: brief.taskDir,
+                                    timeline: timeline,
+                                    visibleRows: visibleRows,
+                                    hiddenRowCount: hiddenRowCount,
+                                    lastContextBoundaryIndex: lastContextBoundaryIndex,
+                                    highlightedEntryId: highlightedEntryId,
+                                    onLoadEarlier: {
+                                        follow.browseHistory()
+                                        visibleRowLimitByTask[taskId] = StreamTimelineWindow.expandedLimit(
+                                            totalCount: rows.count,
+                                            currentLimit: visibleLimit
                                         )
-                                        .animation(.easeOut(duration: 0.25), value: highlightedEntryId)
-                                }
+                                    },
+                                    onPreviewImage: { item in
+                                        previewImageItem = item
+                                    },
+                                    onOpenLocalPath: { path, line in
+                                        openLocalPathInApp(path: path, line: line, taskDir: brief.taskDir)
+                                    },
+                                    onOpenOutput: { id in
+                                        guard let currentTask = appState.selectedTaskId else { return }
+                                        appState.outputRequest = .init(task: currentTask, stream: id)
+                                    },
+                                    onOpenSubscription: { id in
+                                        guard let currentTask = appState.selectedTaskId else { return }
+                                        appState.subscriptionRequest = .init(task: currentTask, subscriptionId: id)
+                                    },
+                                    failureHint: failureHint
+                                )
+                                .equatable()
 
-                                // Live streaming assistant turn (frameless editorial prose)
-                                if status == .running || !liveText.isEmpty || !liveThinking.isEmpty {
-                                    let liveTopGap: CGFloat = rows.last.map { isCompactActivityRow($0, in: timeline) ? 6 : 14 } ?? 0
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        if !liveThinking.isEmpty {
-                                            ThinkingBlockView(thinking: liveThinking)
-                                        }
-                                        if !liveText.isEmpty {
-                                            StreamingMarkdownView(
-                                                liveText,
-                                                baseDirectory: brief.taskDir,
-                                                onPreviewImage: { title, img, path in
-                                                    previewImageItem = MediaPreviewItem(title: title, image: img, filePath: path)
-                                                },
-                                                onOpenLocalPath: { path, line in
-                                                    openLocalPathInApp(path: path, line: line, taskDir: brief.taskDir)
-                                                }
-                                            )
-                                        }
-                                        if status == .running {
-                                            HStack(spacing: 6) {
-                                                ProgressView()
-                                                    .controlSize(.mini)
-                                                Text(liveText.isEmpty
-                                                     ? (appState.retryProgressByTask[taskId].map { L10n.t("Pi 正在自动重试 \($0)…", "Pi retrying \($0)…") } ?? L10n.t("正在思考…", "Thinking…"))
-                                                     : L10n.t("正在生成…", "Generating…"))
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            .padding(.top, 2)
-                                        }
+                                // Live streaming assistant turn (isolated so 30fps deltas do not re-evaluate history)
+                                LiveAssistantStreamView(
+                                    appState: appState,
+                                    taskId: taskId,
+                                    taskDir: brief.taskDir,
+                                    status: status,
+                                    liveTopGap: liveTopGap,
+                                    onPreviewImage: { title, img, path in
+                                        previewImageItem = MediaPreviewItem(title: title, image: img, filePath: path)
+                                    },
+                                    onOpenLocalPath: { path, line in
+                                        openLocalPathInApp(path: path, line: line, taskDir: brief.taskDir)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.top, liveTopGap)
-                                }
+                                )
 
                                 // Inline blocking extension_ui cards (e.g., subtask confirm)
                                 ForEach(uiRequests) { req in
@@ -258,8 +238,23 @@ struct TaskStreamCenterView: View {
                             if hasAnchorRail {
                                 StreamAnchorRailView(anchors: anchors) { targetId in
                                     follow.browseHistory()
-                                    withAnimation(.easeInOut(duration: 0.25)) {
-                                        proxy.scrollTo(targetId, anchor: .top)
+                                    if let rowIdx = rows.firstIndex(where: { timeline[$0.range.lowerBound].id == targetId }),
+                                       rowIdx < hiddenRowCount
+                                    {
+                                        visibleRowLimitByTask[taskId] = StreamTimelineWindow.limitToInclude(
+                                            rowIndex: rowIdx,
+                                            totalCount: rows.count,
+                                            currentLimit: visibleLimit
+                                        )
+                                        DispatchQueue.main.async {
+                                            withAnimation(.easeInOut(duration: 0.25)) {
+                                                proxy.scrollTo(targetId, anchor: .top)
+                                            }
+                                        }
+                                    } else {
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            proxy.scrollTo(targetId, anchor: .top)
+                                        }
                                     }
                                     highlightedEntryId = targetId
                                     Task {
@@ -507,141 +502,6 @@ struct TaskStreamCenterView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
         .background(PiTaskTheme.headerBackground)
-    }
-
-    // MARK: - Big Three Style Message Turns
-
-    private func isCompactActivityRow(_ row: StreamTimelineRow, in timeline: [StreamTimelineEntry]) -> Bool {
-        if row.isGroup { return true }
-        switch timeline[row.range.lowerBound] {
-        case .toolActivity:
-            return true
-        case let .message(_, _, role, text, thinking, images, _):
-            return role == "assistant" && text.isEmpty && images.isEmpty && !thinking.isEmpty
-        default:
-            return false
-        }
-    }
-
-    private func timelineRowTopSpacing(
-        row: StreamTimelineRow,
-        entry: StreamTimelineEntry,
-        previousRow: StreamTimelineRow?,
-        timeline: [StreamTimelineEntry]
-    ) -> CGFloat {
-        guard let previousRow else { return 0 }
-        let currentCompact = isCompactActivityRow(row, in: timeline)
-        let previousCompact = isCompactActivityRow(previousRow, in: timeline)
-        if currentCompact && previousCompact { return 3 }
-        if currentCompact || previousCompact {
-            if case let .message(_, _, role, _, _, _, _) = entry, role == "user" {
-                return 16
-            }
-            if case let .message(_, _, role, _, _, _, _) = timeline[previousRow.range.lowerBound], role == "user" {
-                return 12
-            }
-            return 8
-        }
-        return 16
-    }
-
-    @ViewBuilder
-    private func timelineEntryView(_ entry: StreamTimelineEntry, taskDir: String) -> some View {
-        switch entry {
-        case let .message(_, _, role, text, thinking, images, timestamp):
-            if role == "user" {
-                UserMessageBubble(text: text, images: images, timestamp: timestamp) { item in
-                    previewImageItem = item
-                }
-            } else if role == "notice" {
-                let isErr = thinking == "error"
-                let isWarn = thinking == "warning"
-                let tint: Color = isErr ? PiTaskTheme.errorColor : (isWarn ? PiTaskTheme.warnColor : PiTaskTheme.accent)
-                let icon = isErr ? "xmark.circle.fill" : (isWarn ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: icon)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .padding(.top, 2)
-                    Text(verbatim: text)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(isErr ? PiTaskTheme.errorColor : .primary)
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.leading, 10)
-                .padding(.vertical, 4)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(tint.opacity(0.45))
-                        .frame(width: 2)
-                }
-            } else if role == "error" {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(L10n.t("Pi 调用失败", "Pi request failed"), systemImage: "exclamationmark.triangle.fill")
-                        .font(.headline).foregroundStyle(PiTaskTheme.errorColor)
-                    Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
-                    Text(failureHint(text)).font(.callout).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(PiTaskTheme.errorColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-            } else {
-                AssistantMessageView(
-                    text: text,
-                    thinking: thinking,
-                    images: images,
-                    timestamp: timestamp,
-                    baseDirectory: taskDir,
-                    onPreviewImage: { item in
-                        previewImageItem = item
-                    },
-                    onOpenLocalPath: { path, line in
-                        openLocalPathInApp(path: path, line: line, taskDir: taskDir)
-                    }
-                )
-            }
-
-        case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError, images, _):
-            VStack(alignment: .leading, spacing: 8) {
-                if isPiTaskTool {
-                    PiTaskToolCapsuleView(
-                        toolName: toolName,
-                        summary: summary,
-                        isError: isError,
-                        openOutput: { id in
-                            guard let task = appState.selectedTaskId else { return }
-                            appState.outputRequest = .init(task: task, stream: id)
-                        },
-                        openSubscription: { id in
-                            guard let task = appState.selectedTaskId else { return }
-                            appState.subscriptionRequest = .init(task: task, subscriptionId: id)
-                        }
-                    )
-                } else {
-                    StandardToolActivityRow(toolName: toolName, summary: summary, isError: isError)
-                }
-                if !images.isEmpty {
-                    MessageImagesGridView(images: images) { item in
-                        previewImageItem = item
-                    }
-                    .padding(.leading, 4)
-                }
-            }
-
-        case let .relayDivider(_, segIdx, _, handoffNote, handoff, handoffSource, injectedPreview, _):
-            RelayDividerView(
-                segmentIndex: segIdx,
-                handoffNote: handoffNote,
-                handoff: handoff,
-                handoffSource: handoffSource,
-                injectedContextPreview: injectedPreview
-            )
-
-        case let .compactionDivider(_, _, summary, _):
-            CompactionDividerView(summary: summary)
-        }
     }
 
     // MARK: - Big Three Floating Pill Composer
@@ -1298,5 +1158,331 @@ private struct AssistantMessageView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onHover { isHovered = $0 }
+    }
+}
+
+// MARK: - Isolated Empty Placeholder & Live Streaming Views
+
+private struct StreamEmptyPlaceholderView: View {
+    @Bindable var appState: PiTaskAppState
+    let taskId: String
+    let title: String
+
+    var body: some View {
+        let liveText = appState.streamingTextByTask[taskId] ?? ""
+        let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
+        if liveText.isEmpty && liveThinking.isEmpty {
+            PiTaskEmptyState(
+                icon: "sparkles",
+                title: appState.isTemporarySession(taskId)
+                    ? L10n.catalog("Temporary Session")
+                    : L10n.t("开始推进「\(title)」", "Start \"\(title)\""),
+                subtitle: appState.isTemporarySession(taskId)
+                    ? L10n.catalog("Ask a question or mention a project by name. Enter sends, Shift+Enter adds a line.")
+                    : L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
+                accent: PiTaskModuleAccent.task.color
+            )
+            .padding(.top, 56)
+        }
+    }
+}
+
+private struct LiveAssistantStreamView: View {
+    @Bindable var appState: PiTaskAppState
+    let taskId: String
+    let taskDir: String
+    let status: TaskStreamStatus
+    let liveTopGap: CGFloat
+    let onPreviewImage: (_ title: String, _ image: NSImage, _ filePath: String?) -> Void
+    let onOpenLocalPath: (_ path: String, _ line: Int?) -> Void
+
+    var body: some View {
+        let liveText = appState.streamingTextByTask[taskId] ?? ""
+        let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
+        if status == .running || !liveText.isEmpty || !liveThinking.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if !liveThinking.isEmpty {
+                    ThinkingBlockView(thinking: liveThinking)
+                }
+                if !liveText.isEmpty {
+                    StreamingMarkdownView(
+                        liveText,
+                        baseDirectory: taskDir,
+                        isStreaming: status == .running,
+                        onPreviewImage: onPreviewImage,
+                        onOpenLocalPath: onOpenLocalPath
+                    )
+                }
+                if status == .running {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(liveText.isEmpty
+                             ? (appState.retryProgressByTask[taskId].map { L10n.t("Pi 正在自动重试 \($0)…", "Pi retrying \($0)…") } ?? L10n.t("正在思考…", "Thinking…"))
+                             : L10n.t("正在生成…", "Generating…"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, liveTopGap)
+        }
+    }
+}
+
+// MARK: - Isolated Equatable History Rows (Windowed + Zero-Redraw During Streaming/Typing)
+
+private struct TimelineHistoryRowsView: View, Equatable {
+    let taskId: String
+    let taskDir: String
+    let timeline: [StreamTimelineEntry]
+    let visibleRows: [StreamTimelineRow]
+    let hiddenRowCount: Int
+    let lastContextBoundaryIndex: Int?
+    let highlightedEntryId: String?
+    let onLoadEarlier: () -> Void
+    let onPreviewImage: (MediaPreviewItem) -> Void
+    let onOpenLocalPath: (String, Int?) -> Void
+    let onOpenOutput: (String?) -> Void
+    let onOpenSubscription: (String?) -> Void
+    let failureHint: (String) -> String
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.taskId == rhs.taskId
+            && lhs.taskDir == rhs.taskDir
+            && lhs.hiddenRowCount == rhs.hiddenRowCount
+            && lhs.lastContextBoundaryIndex == rhs.lastContextBoundaryIndex
+            && lhs.highlightedEntryId == rhs.highlightedEntryId
+            && lhs.visibleRows == rhs.visibleRows
+            && lhs.timeline == rhs.timeline
+    }
+
+    var body: some View {
+        if hiddenRowCount > 0 {
+            let nextBatch = min(hiddenRowCount, StreamTimelineWindow.loadMoreStep)
+            HStack {
+                Spacer(minLength: 0)
+                Button(action: onLoadEarlier) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(L10n.t(
+                            "加载更早的 \(nextBatch) 条记录（共折叠 \(hiddenRowCount) 条）",
+                            "Load \(nextBatch) earlier items (\(hiddenRowCount) hidden)"
+                        ))
+                        .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(PiTaskTheme.surfaceElevated.opacity(0.6), in: Capsule())
+                    .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+            }
+            .padding(.bottom, 12)
+        }
+
+        ForEach(Array(visibleRows.enumerated()), id: \.element.id) { idx, row in
+            let entry = timeline[row.range.lowerBound]
+            let previousRow = idx > 0 ? visibleRows[idx - 1] : nil
+            let topGap = Self.timelineRowTopSpacing(row: row, entry: entry, previousRow: previousRow, timeline: timeline)
+            let isBeforeContextBoundary = lastContextBoundaryIndex.map { row.range.lowerBound < $0 } ?? false
+            let entriesSlice = Array(timeline[row.range])
+            TimelineHistoryRowItemView(
+                row: row,
+                entries: entriesSlice,
+                taskDir: taskDir,
+                topGap: topGap,
+                isBeforeContextBoundary: isBeforeContextBoundary,
+                isHighlighted: highlightedEntryId == entry.id,
+                onPreviewImage: onPreviewImage,
+                onOpenLocalPath: onOpenLocalPath,
+                onOpenOutput: onOpenOutput,
+                onOpenSubscription: onOpenSubscription,
+                failureHint: failureHint
+            )
+            .equatable()
+            .id(entry.id)
+        }
+    }
+
+    static func isCompactActivityRow(_ row: StreamTimelineRow, in timeline: [StreamTimelineEntry]) -> Bool {
+        if row.isGroup { return true }
+        switch timeline[row.range.lowerBound] {
+        case .toolActivity:
+            return true
+        case let .message(_, _, role, text, thinking, images, _):
+            return role == "assistant" && text.isEmpty && images.isEmpty && !thinking.isEmpty
+        default:
+            return false
+        }
+    }
+
+    private static func timelineRowTopSpacing(
+        row: StreamTimelineRow,
+        entry: StreamTimelineEntry,
+        previousRow: StreamTimelineRow?,
+        timeline: [StreamTimelineEntry]
+    ) -> CGFloat {
+        guard let previousRow else { return 0 }
+        let currentCompact = isCompactActivityRow(row, in: timeline)
+        let previousCompact = isCompactActivityRow(previousRow, in: timeline)
+        if currentCompact && previousCompact { return 3 }
+        if currentCompact || previousCompact {
+            if case let .message(_, _, role, _, _, _, _) = entry, role == "user" {
+                return 16
+            }
+            if case let .message(_, _, role, _, _, _, _) = timeline[previousRow.range.lowerBound], role == "user" {
+                return 12
+            }
+            return 8
+        }
+        return 16
+    }
+}
+
+private struct TimelineHistoryRowItemView: View, Equatable {
+    let row: StreamTimelineRow
+    let entries: [StreamTimelineEntry]
+    let taskDir: String
+    let topGap: CGFloat
+    let isBeforeContextBoundary: Bool
+    let isHighlighted: Bool
+    let onPreviewImage: (MediaPreviewItem) -> Void
+    let onOpenLocalPath: (String, Int?) -> Void
+    let onOpenOutput: (String?) -> Void
+    let onOpenSubscription: (String?) -> Void
+    let failureHint: (String) -> String
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row
+            && lhs.entries == rhs.entries
+            && lhs.taskDir == rhs.taskDir
+            && lhs.topGap == rhs.topGap
+            && lhs.isBeforeContextBoundary == rhs.isBeforeContextBoundary
+            && lhs.isHighlighted == rhs.isHighlighted
+    }
+
+    var body: some View {
+        Group {
+            if row.isGroup {
+                ExecutionSummaryRow(row: row) {
+                    ForEach(entries) { step in
+                        timelineEntryView(step)
+                    }
+                }
+            } else if let first = entries.first {
+                timelineEntryView(first)
+            }
+        }
+        .padding(.top, topGap)
+        .padding(.leading, isBeforeContextBoundary ? 10 : 0)
+        .overlay(alignment: .leading) {
+            if isBeforeContextBoundary {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.secondary.opacity(0.22))
+                    .frame(width: 2)
+            }
+        }
+        .opacity(isBeforeContextBoundary && !isHighlighted ? 0.72 : 1.0)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isHighlighted ? PiTaskTheme.accent.opacity(0.65) : Color.clear, lineWidth: 2)
+                .padding(-4)
+        )
+        .animation(.easeOut(duration: 0.25), value: isHighlighted)
+    }
+
+    @ViewBuilder
+    private func timelineEntryView(_ entry: StreamTimelineEntry) -> some View {
+        switch entry {
+        case let .message(_, _, role, text, thinking, images, timestamp):
+            if role == "user" {
+                UserMessageBubble(text: text, images: images, timestamp: timestamp) { item in
+                    onPreviewImage(item)
+                }
+            } else if role == "notice" {
+                let isErr = thinking == "error"
+                let isWarn = thinking == "warning"
+                let tint: Color = isErr ? PiTaskTheme.errorColor : (isWarn ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                let icon = isErr ? "xmark.circle.fill" : (isWarn ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: icon)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .padding(.top, 2)
+                    Text(verbatim: text)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(isErr ? PiTaskTheme.errorColor : .primary)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 10)
+                .padding(.vertical, 4)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(tint.opacity(0.45))
+                        .frame(width: 2)
+                }
+            } else if role == "error" {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(L10n.t("Pi 调用失败", "Pi request failed"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline).foregroundStyle(PiTaskTheme.errorColor)
+                    Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
+                    Text(failureHint(text)).font(.callout).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(PiTaskTheme.errorColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                AssistantMessageView(
+                    text: text,
+                    thinking: thinking,
+                    images: images,
+                    timestamp: timestamp,
+                    baseDirectory: taskDir,
+                    onPreviewImage: onPreviewImage,
+                    onOpenLocalPath: onOpenLocalPath
+                )
+            }
+
+        case let .toolActivity(_, _, toolName, summary, isPiTaskTool, isError, images, _):
+            VStack(alignment: .leading, spacing: 8) {
+                if isPiTaskTool {
+                    PiTaskToolCapsuleView(
+                        toolName: toolName,
+                        summary: summary,
+                        isError: isError,
+                        openOutput: onOpenOutput,
+                        openSubscription: onOpenSubscription
+                    )
+                } else {
+                    StandardToolActivityRow(toolName: toolName, summary: summary, isError: isError)
+                }
+                if !images.isEmpty {
+                    MessageImagesGridView(images: images) { item in
+                        onPreviewImage(item)
+                    }
+                    .padding(.leading, 4)
+                }
+            }
+
+        case let .relayDivider(_, segIdx, _, handoffNote, handoff, handoffSource, injectedPreview, _):
+            RelayDividerView(
+                segmentIndex: segIdx,
+                handoffNote: handoffNote,
+                handoff: handoff,
+                handoffSource: handoffSource,
+                injectedContextPreview: injectedPreview
+            )
+
+        case let .compactionDivider(_, _, summary, _):
+            CompactionDividerView(summary: summary)
+        }
     }
 }

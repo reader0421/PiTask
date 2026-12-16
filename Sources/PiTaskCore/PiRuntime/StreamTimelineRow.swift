@@ -1,5 +1,5 @@
 /// A presentation-only index into the original timeline. Never rewrite the session or its anchors.
-public struct StreamTimelineRow: Identifiable, Sendable {
+public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
     public let id: String
     public private(set) var range: Range<Int>
     public private(set) var thoughts = 0
@@ -44,5 +44,44 @@ public struct StreamTimelineRow: Identifiable, Sendable {
             rows.append(row)
         }
         return rows
+    }
+}
+
+/// Windowed pagination helper for long conversation timelines so opening or switching
+/// long-horizon tasks renders only the latest rows first and expands older rows on demand.
+public enum StreamTimelineWindow: Sendable {
+    public static let defaultInitialCount = 60
+    public static let loadMoreStep = 60
+
+    public static func visibleRange(totalCount: Int, visibleLimit: Int) -> Range<Int> {
+        guard totalCount > 0 else { return 0..<0 }
+        let clampedLimit = max(1, min(totalCount, visibleLimit))
+        return (totalCount - clampedLimit)..<totalCount
+    }
+
+    public static func hiddenCount(totalCount: Int, visibleLimit: Int) -> Int {
+        visibleRange(totalCount: totalCount, visibleLimit: visibleLimit).lowerBound
+    }
+
+    public static func expandedLimit(
+        totalCount: Int,
+        currentLimit: Int,
+        step: Int = loadMoreStep
+    ) -> Int {
+        guard totalCount > 0 else { return defaultInitialCount }
+        let base = max(defaultInitialCount, currentLimit)
+        return min(totalCount, base + max(1, step))
+    }
+
+    public static func limitToInclude(
+        rowIndex: Int,
+        totalCount: Int,
+        currentLimit: Int,
+        margin: Int = 10
+    ) -> Int {
+        guard totalCount > 0 else { return defaultInitialCount }
+        let clampedIndex = max(0, min(totalCount - 1, rowIndex))
+        let required = min(totalCount, (totalCount - clampedIndex) + max(0, margin))
+        return max(currentLimit, required)
     }
 }
