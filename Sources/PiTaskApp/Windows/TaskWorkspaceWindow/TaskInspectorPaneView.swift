@@ -7,6 +7,7 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
     case overview
     case logs
     case subscriptions
+    case jobs
     case files
     case milestones
     case checkpoints
@@ -21,6 +22,7 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
         case .overview: return L10n.t("概览", "Overview")
         case .logs: return L10n.t("输出", "Output")
         case .subscriptions: return L10n.t("订阅", "Subs")
+        case .jobs: return L10n.t("定时", "Jobs")
         case .files: return L10n.t("文件", "Files")
         case .milestones: return L10n.t("里程碑", "Milestones")
         case .checkpoints: return L10n.t("检查点", "Checkpoints")
@@ -170,6 +172,8 @@ struct TaskInspectorPaneView: View {
                                 EmptyView()
                             case .subscriptions:
                                 TaskSubscriptionsTabView(appState: appState, taskId: brief.task.id)
+                            case .jobs:
+                                TaskJobsTabView(appState: appState, taskId: brief.task.id)
                             case .files:
                                 if scannedTaskDir == brief.taskDir {
                                     filesTab(brief).id(brief.task.id)
@@ -271,6 +275,11 @@ struct TaskInspectorPaneView: View {
             let total = appState.allSubscriptions.filter { $0.taskId == brief.task.id }.count
             if active > 0 { return "\(active)" }
             return total > 0 ? "\(total)" : nil
+        case .jobs:
+            let taskJobs = ((try? appState.scheduler.listJobs()) ?? []).filter { $0.taskId == brief.task.id }
+            let active = taskJobs.filter { $0.status == .active }.count
+            if active > 0 { return "\(active)" }
+            return taskJobs.isEmpty ? nil : "\(taskJobs.count)"
         case .files:
             let count = fileTreeNodes.reduce(0) { $0 + $1.fileCount }
             return count > 0 ? "\(count)" : nil
