@@ -188,6 +188,362 @@ struct PiTaskM4InteropTests {
         #expect(briefText.contains(taskId))
     }
 
+    private func callMCP(
+        _ server: MCPServer,
+        name: String,
+        arguments: [String: JSONValue] = [:],
+        id: Int = 100
+    ) throws -> (text: String, isError: Bool) {
+        let req: [String: JSONValue] = [
+            "jsonrpc": .string("2.0"),
+            "id": .number(Double(id)),
+            "method": .string("tools/call"),
+            "params": .object([
+                "name": .string(name),
+                "arguments": .object(arguments),
+            ]),
+        ]
+        let reqData = try JSONEncoder().encode(req)
+        let respData = try #require(server.handleRequestData(reqData))
+        let respObj = try JSONDecoder().decode([String: JSONValue].self, from: respData)
+        guard case let .object(resultObj) = respObj["result"] else {
+            throw PiTaskError.invalidInput("Missing result object in MCP response")
+        }
+        let isError: Bool
+        if case let .bool(flag) = resultObj["isError"] {
+            isError = flag
+        } else {
+            isError = false
+        }
+        var text = ""
+        if case let .array(contentArr) = resultObj["content"],
+           case let .object(first)? = contentArr.first,
+           case let .string(t) = first["text"]
+        {
+            text = t
+        }
+        return (text, isError)
+    }
+
+    @Test("MCPServer exposes all 35 tools and strictly validates enum arguments")
+    func mcpToolCatalogAndEnumValidation() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-ENUM", title: "Enum Test")
+        let server = MCPServer(env: env)
+
+        // 1. tools/list returns all 35 tools
+        let listReq = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)
+        let listResp = try #require(server.handleRequestData(listReq))
+        let listObj = try JSONDecoder().decode([String: JSONValue].self, from: listResp)
+        guard case let .object(resultObj) = listObj["result"],
+              case let .array(toolsArr) = resultObj["tools"]
+        else {
+            Issue.record("Expected tools array in tools/list response")
+            return
+        }
+        #expect(toolsArr.count == 35)
+        let toolNames = Set(toolsArr.compactMap { item -> String? in
+            guard case let .object(obj) = item, case let .string(name) = obj["name"] else { return nil }
+            return name
+        })
+        for expected in [
+            "pitask_task_search", "pitask_update_task",
+            "pitask_add_milestone", "pitask_list_checkpoints",
+            "pitask_list_inbox", "pitask_list_todos", "pitask_add_todo", "pitask_update_todo",
+            "pitask_create_list", "pitask_list_stats",
+            "pitask_history_search", "pitask_history_read",
+            "pitask_list_jobs", "pitask_create_job", "pitask_manage_job",
+            "pitask_secret_list", "pitask_secret_request", "pitask_secret_exec",
+            "pitask_list_subscriptions", "pitask_manage_subscription",
+        ] {
+            #expect(toolNames.contains(expected), "Missing tool: \(expected)")
+        }
+
+        // 2. Invalid enum values are rejected with isError: true and allowed values
+        let badCheckpoint = try callMCP(server, name: "pitask_add_checkpoint", arguments: [
+            "task_id": .string(task.id),
+            "summary": .string("Invalid level"),
+            "level": .string("info"),
+        ])
+        #expect(badCheckpoint.isError)
+        #expect(badCheckpoint.text.contains("ok, warn, error"))
+
+        let badInbox = try callMCP(server, name: "pitask_send_inbox", arguments: [
+            "to_task_id": .string(task.id),
+            "from_task_id": .string(task.id),
+            "summary": .string("Invalid kind"),
+            "kind": .string("note"),
+        ])
+        #expect(badInbox.isError)
+        #expect(badInbox.text.contains("report"))
+    }
+
+    @Test("MCPServer supports full task, milestone, checkpoint, inbox, todo, and list lifecycle")
+    func mcpCoreWorkflowTools() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let proj = try env.projects.create(slug: "demo", name: "Demo")
+        let server = MCPServer(env: env)
+
+        // Create & search & update task
+        let created = try callMCP(server, name: "pitask_create_task", arguments: [
+            "title": .string("Alpha Feature"),
+            "project_id": .string(proj.id),
+            "goal": .string("Ship MCP parity"),
+            "wake_policy": .string("always"),
+        ])
+        #expect(!created.isError)
+        let tasks = try env.tasks.listTasks()
+        let taskId = try #require(tasks.first?.id)
+
+        let searched = try callMCP(server, name: "pitask_task_search", arguments: [
+            "query": .string("alpha"),
+            "project_id": .string(proj.id),
+        ])
+        #expect(!searched.isError)
+        #expect(searched.text.contains(taskId))
+
+        let updated = try callMCP(server, name: "pitask_update_task", arguments: [
+            "task_id": .string(taskId),
+            "title": .string("Alpha Feature v2"),
+            "status": .string("todo"),
+        ])
+        #expect(!updated.isError)
+        #expect(try env.tasks.requireTask(taskId).status == .todo)
+
+        // Milestones (add with depends_on + update)
+        let m1 = try callMCP(server, name: "pitask_add_milestone", arguments: [
+            "task_id": .string(taskId),
+            "title": .string("Design"),
+        ])
+        #expect(!m1.isError)
+        let m2 = try callMCP(server, name: "pitask_add_milestone", arguments: [
+            "task_id": .string(taskId),
+            "title": .string("Implement"),
+            "depends_on": .array([.string("M-1")]),
+        ])
+        #expect(!m2.isError)
+        let m1Done = try callMCP(server, name: "pitask_update_milestone", arguments: [
+            "task_id": .string(taskId),
+            "milestone_id": .string("M-1"),
+            "status": .string("done"),
+        ])
+        #expect(!m1Done.isError)
+
+        // Checkpoints (add + list)
+        let cp = try callMCP(server, name: "pitask_add_checkpoint", arguments: [
+            "task_id": .string(taskId),
+            "summary": .string("Design finalized"),
+            "level": .string("ok"),
+            "pct": .number(50),
+        ])
+        #expect(!cp.isError)
+        let cpList = try callMCP(server, name: "pitask_list_checkpoints", arguments: [
+            "task_id": .string(taskId),
+            "limit": .number(10),
+        ])
+        #expect(!cpList.isError)
+        #expect(cpList.text.contains("Design finalized"))
+
+        // Inbox (send x2, list, ack_all)
+        let msg1 = try callMCP(server, name: "pitask_send_inbox", arguments: [
+            "to_task_id": .string(taskId),
+            "from_task_id": .string(taskId),
+            "summary": .string("Msg 1"),
+            "kind": .string("report"),
+            "level": .string("ok"),
+        ])
+        #expect(!msg1.isError)
+        let msg2 = try callMCP(server, name: "pitask_send_inbox", arguments: [
+            "to_task_id": .string(taskId),
+            "from_task_id": .string(taskId),
+            "summary": .string("Msg 2"),
+            "kind": .string("alert"),
+            "level": .string("warn"),
+        ])
+        #expect(!msg2.isError)
+        let inboxUnread = try callMCP(server, name: "pitask_list_inbox", arguments: [
+            "task_id": .string(taskId),
+            "state": .string("unread"),
+        ])
+        #expect(!inboxUnread.isError)
+        #expect(inboxUnread.text.contains("Msg 1") && inboxUnread.text.contains("Msg 2"))
+
+        let ackAll = try callMCP(server, name: "pitask_ack_inbox", arguments: [
+            "task_id": .string(taskId),
+            "ack_all": .bool(true),
+        ])
+        #expect(!ackAll.isError)
+        #expect(ackAll.text.contains("\"acked_count\":2"))
+        #expect(try env.tasks.listInbox(taskId: taskId, state: .unread).isEmpty)
+
+        // Todos (add, list, update)
+        let todoAdded = try callMCP(server, name: "pitask_add_todo", arguments: [
+            "task_id": .string(taskId),
+            "title": .string("Write MCP tests"),
+            "note": .string("High priority"),
+        ])
+        #expect(!todoAdded.isError)
+        let todos = try env.todos.list(taskId: taskId)
+        let todoId = try #require(todos.first?.id)
+        let todoList = try callMCP(server, name: "pitask_list_todos", arguments: [
+            "task_id": .string(taskId),
+            "status": .string("open"),
+        ])
+        #expect(!todoList.isError)
+        #expect(todoList.text.contains("Write MCP tests"))
+        let todoUpdated = try callMCP(server, name: "pitask_update_todo", arguments: [
+            "todo_id": .string(todoId),
+            "status": .string("done"),
+        ])
+        #expect(!todoUpdated.isError)
+        #expect(try env.todos.list(taskId: taskId, status: .done).count == 1)
+
+        // Structured Lists (create, upsert, query, stats)
+        let listCreated = try callMCP(server, name: "pitask_create_list", arguments: [
+            "task_id": .string(taskId),
+            "key": .string("endpoints"),
+            "title": .string("API Endpoints"),
+            "fields": .object([
+                "status": .object(["type": .string("select"), "options": .array([.string("open"), .string("done")])]),
+            ]),
+        ])
+        #expect(!listCreated.isError)
+        let itemUpserted = try callMCP(server, name: "pitask_upsert_list_item", arguments: [
+            "task_id": .string(taskId),
+            "key": .string("endpoints"),
+            "item_key": .string("/v1/health"),
+            "title": .string("Health Endpoint"),
+            "data": .object(["status": .string("done")]),
+        ])
+        #expect(!itemUpserted.isError)
+        let listStats = try callMCP(server, name: "pitask_list_stats", arguments: [
+            "task_id": .string(taskId),
+            "key": .string("endpoints"),
+            "group_by": .string("status"),
+        ])
+        #expect(!listStats.isError)
+        #expect(listStats.text.contains("done"))
+    }
+
+    @Test("MCPServer supports history, scheduler, ephemeral secrets (redacted), and subscriptions")
+    func mcpHistorySchedulerSecretsAndSubscriptions() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-OPS", title: "Ops Task")
+        let server = MCPServer(env: env)
+
+        // 1. History search & read
+        let segmentStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let seg = try segmentStore.ensureActiveSegment(taskId: task.id)
+        let segURL = segmentStore.absoluteURL(for: seg)
+        let sampleJSONL = """
+        {"type":"message","id":"m1","timestamp":"2026-12-16T01:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Check deployment canary token ALPHA-9981"}]}}
+        {"type":"message","id":"m2","timestamp":"2026-12-16T01:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Canary ALPHA-9981 verified healthy."}]}}
+        """ + "\n"
+        try sampleJSONL.write(to: segURL, atomically: true, encoding: .utf8)
+
+        let histSearch = try callMCP(server, name: "pitask_history_search", arguments: [
+            "task_id": .string(task.id),
+            "query": .string("ALPHA-9981"),
+        ])
+        #expect(!histSearch.isError)
+        #expect(histSearch.text.contains("ALPHA-9981"))
+
+        let histRead = try callMCP(server, name: "pitask_history_read", arguments: [
+            "task_id": .string(task.id),
+            "segment": .number(Double(seg.segmentIndex)),
+            "entry_id": .string("m1"),
+            "before": .number(0),
+            "after": .number(2),
+        ])
+        #expect(!histRead.isError)
+        #expect(histRead.text.contains("verified healthy"))
+
+        // 2. Scheduler jobs (create, list, pause, resume, run_now)
+        let jobCreated = try callMCP(server, name: "pitask_create_job", arguments: [
+            "title": .string("Echo Probe"),
+            "shell_command": .string("echo probe-ok"),
+            "task_id": .string(task.id),
+            "interval_seconds": .number(120),
+            "inbox_trigger": .string("always"),
+        ])
+        #expect(!jobCreated.isError)
+        let scheduler = SchedulerEngine(env: env)
+        let jobs = try scheduler.listJobs(taskId: task.id)
+        let jobId = try #require(jobs.first?.id)
+
+        let jobList = try callMCP(server, name: "pitask_list_jobs", arguments: ["task_id": .string(task.id)])
+        #expect(!jobList.isError)
+        #expect(jobList.text.contains(jobId))
+
+        let paused = try callMCP(server, name: "pitask_manage_job", arguments: ["job_id": .string(jobId), "action": .string("pause")])
+        #expect(!paused.isError)
+        #expect(try scheduler.getJob(jobId)?.status == .paused)
+
+        let resumed = try callMCP(server, name: "pitask_manage_job", arguments: ["job_id": .string(jobId), "action": .string("resume")])
+        #expect(!resumed.isError)
+        #expect(try scheduler.getJob(jobId)?.status == .active)
+
+        let ran = try callMCP(server, name: "pitask_manage_job", arguments: ["job_id": .string(jobId), "action": .string("run_now")])
+        #expect(!ran.isError)
+        #expect(ran.text.contains("\"exit_code\":0"))
+
+        // 3. Ephemeral Secrets (request, list without plaintext, exec with forced redaction)
+        let secretReq = try callMCP(server, name: "pitask_secret_request", arguments: [
+            "slot_id": .string("mcp-test-slot"),
+            "title": .string("MCP Test Secret"),
+            "kind": .string("env"),
+            "scope": .string("task"),
+            "task_id": .string(task.id),
+            "fields": .array([.object(["key": .string("DEMO_TOKEN"), "label": .string("Demo Token"), "secret": .bool(true)])]),
+        ])
+        #expect(!secretReq.isError)
+
+        let secretValue = "super-secret-value-xyz-98765"
+        try env.secrets.saveHumanInput(id: "mcp-test-slot", values: ["DEMO_TOKEN": secretValue])
+
+        let secretList = try callMCP(server, name: "pitask_secret_list", arguments: ["task_id": .string(task.id)])
+        #expect(!secretList.isError)
+        #expect(secretList.text.contains("mcp-test-slot"))
+        #expect(!secretList.text.contains(secretValue))
+
+        let secretExec = try callMCP(server, name: "pitask_secret_exec", arguments: [
+            "slot_id": .string("mcp-test-slot"),
+            "command": .array([.string("/bin/sh"), .string("-c"), .string("printf 'len=%d val=%s' ${#DEMO_TOKEN} \"$DEMO_TOKEN\"")]),
+        ])
+        #expect(!secretExec.isError)
+        #expect(secretExec.text.contains("len=\(secretValue.count)"))
+        #expect(!secretExec.text.contains(secretValue))
+
+        // 4. Subscriptions (create, list, cancel)
+        let subCreated = try callMCP(server, name: "pitask_manage_subscription", arguments: [
+            "action": .string("create"),
+            "task_id": .string(task.id),
+            "title": .string("Wait for webhook"),
+            "mode": .string("oneshot"),
+            "expires_in_seconds": .number(600),
+        ])
+        #expect(!subCreated.isError)
+        let subs = try env.subscriptions.list(taskId: task.id)
+        let subId = try #require(subs.first?.id)
+
+        let subList = try callMCP(server, name: "pitask_list_subscriptions", arguments: ["task_id": .string(task.id)])
+        #expect(!subList.isError)
+        #expect(subList.text.contains(subId))
+
+        let subCancelled = try callMCP(server, name: "pitask_manage_subscription", arguments: [
+            "action": .string("cancel"),
+            "subscription_id": .string(subId),
+        ])
+        #expect(!subCancelled.isError)
+        #expect(try env.subscriptions.get(id: subId)?.status == .cancelled)
+    }
+
     @Test("PiTaskURLRoute parses all pitask:// deep-link routes")
     func urlSchemeRouteParsing() throws {
         #expect(PiTaskURLRoute.parse(URL(string: "pitask://task/T-101?tab=milestones")!) == .task(taskId: "T-101", tab: "milestones"))
