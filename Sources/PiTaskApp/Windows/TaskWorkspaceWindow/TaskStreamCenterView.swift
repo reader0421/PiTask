@@ -130,11 +130,22 @@ struct TaskStreamCenterView: View {
                                     lastContextBoundaryIndex: lastContextBoundaryIndex,
                                     highlightedEntryId: highlightedEntryId,
                                     onLoadEarlier: {
+                                        let anchorId = visibleRows.first.map { timeline[$0.range.lowerBound].id }
                                         follow.browseHistory()
                                         visibleRowLimitByTask[taskId] = StreamTimelineWindow.expandedLimit(
                                             totalCount: rows.count,
                                             currentLimit: visibleLimit
                                         )
+                                        if let anchorId {
+                                            DispatchQueue.main.async {
+                                                guard appState.selectedTaskId == taskId else { return }
+                                                var tx = Transaction()
+                                                tx.disablesAnimations = true
+                                                withTransaction(tx) {
+                                                    proxy.scrollTo(anchorId, anchor: .top)
+                                                }
+                                            }
+                                        }
                                     },
                                     onPreviewImage: { item in
                                         previewImageItem = item
