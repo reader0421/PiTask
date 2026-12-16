@@ -1,3 +1,4 @@
+import AppKit
 import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
@@ -9,19 +10,46 @@ struct SchedulerWindowView: View {
     @State private var runs: [JobRunRecord] = []
     @State private var showCreateSheet = false
     @State private var runningJobId: String?
+    private enum JobResultFilter {
+        case all, ok, failed
+
+        func matches(_ job: JobRecord) -> Bool {
+            switch self {
+            case .all: true
+            case .ok: job.lastStatus == "ok"
+            case .failed: !job.lastStatus.isEmpty && job.lastStatus != "ok"
+            }
+        }
+    }
+
     @State private var statusFilter: JobStatus? = nil
+    @State private var resultFilter: JobResultFilter = .all
     @State private var searchText: String = ""
 
-    private var filteredJobs: [JobRecord] {
+    private var searchedJobs: [JobRecord] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return jobs.filter { job in
-            if let statusFilter, job.status != statusFilter { return false }
             guard !q.isEmpty else { return true }
             return job.title.lowercased().contains(q)
                 || job.id.lowercased().contains(q)
                 || job.shellCommand.lowercased().contains(q)
                 || (job.taskId?.lowercased().contains(q) ?? false)
         }
+    }
+
+    private var statusJobs: [JobRecord] {
+        searchedJobs.filter { statusFilter == nil || $0.status == statusFilter }
+    }
+
+    private var filteredJobs: [JobRecord] {
+        statusJobs.filter(resultFilter.matches)
+    }
+
+    private func formatInterval(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds)s" }
+        if seconds % 3600 == 0 { return "\(seconds / 3600)h" }
+        if seconds % 60 == 0 { return "\(seconds / 60)m" }
+        return "\(seconds)s"
     }
 
     var body: some View {
@@ -50,30 +78,46 @@ struct SchedulerWindowView: View {
                         .padding(.horizontal, 10)
                         .padding(.top, 10)
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 5) {
+                    PiTaskFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                        statusFilterChip(
+                            title: L10n.t("全部", "All"),
+                            count: searchedJobs.count,
+                            color: PiTaskModuleAccent.scheduler.color,
+                            isSelected: statusFilter == nil && resultFilter == .all
+                        ) {
+                            statusFilter = nil
+                            resultFilter = .all
+                        }
+                        ForEach([JobStatus.active, .paused, .done, .cancelled], id: \.self) { st in
+                            let cnt = searchedJobs.filter { $0.status == st && resultFilter.matches($0) }.count
                             statusFilterChip(
-                                title: L10n.t("全部", "All"),
-                                count: jobs.count,
-                                color: PiTaskModuleAccent.scheduler.color,
-                                isSelected: statusFilter == nil
+                                title: jobStatusLabel(st),
+                                count: cnt,
+                                color: jobStatusColor(st),
+                                isSelected: statusFilter == st
                             ) {
-                                statusFilter = nil
-                            }
-                            ForEach([JobStatus.active, .paused, .done, .cancelled], id: \.self) { st in
-                                let cnt = jobs.filter { $0.status == st }.count
-                                statusFilterChip(
-                                    title: jobStatusLabel(st),
-                                    count: cnt,
-                                    color: jobStatusColor(st),
-                                    isSelected: statusFilter == st
-                                ) {
-                                    statusFilter = (statusFilter == st) ? nil : st
-                                }
+                                statusFilter = (statusFilter == st) ? nil : st
                             }
                         }
-                        .padding(.horizontal, 10)
                     }
+                    .padding(.horizontal, 10)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    PiTaskFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                        Text(L10n.t("最近结果", "Last run")).font(.caption).foregroundStyle(.secondary)
+                            .padding(.vertical, 3)
+                        ForEach([JobResultFilter.ok, .failed], id: \.self) { result in
+                            statusFilterChip(
+                                title: result == .ok ? "OK" : L10n.t("异常", "Error"),
+                                count: statusJobs.filter(result.matches).count,
+                                color: result == .ok ? PiTaskTheme.okColor : PiTaskTheme.errorColor,
+                                isSelected: resultFilter == result
+                            ) {
+                                resultFilter = resultFilter == result ? .all : result
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
 
                     Rectangle()
                         .fill(PiTaskTheme.subtleBorder)
@@ -90,32 +134,51 @@ struct SchedulerWindowView: View {
                         )
                     } else {
                         ScrollView {
-                            LazyVStack(spacing: 3) {
+                            LazyVStack(spacing: 2) {
                                 ForEach(filteredJobs) { job in
                                     Button {
                                         selectedJobId = job.id
                                     } label: {
                                         VStack(alignment: .leading, spacing: 3) {
-                                            HStack {
+                                            HStack(spacing: 6) {
+                                                Circle()
+                                                    .fill(jobStatusColor(job.status))
+                                                    .frame(width: 6.5, height: 6.5)
                                                 Text(job.title)
-                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .font(.system(size: 12.5, weight: selectedJobId == job.id ? .semibold : .medium))
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)
-                                                Spacer()
-                                                PiTaskStatusBadge(jobStatusLabel(job.status), tone: jobStatusTone(job.status))
                                             }
                                             HStack(spacing: 6) {
-                                                Text(job.id).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
-                                                Text("\(job.intervalSeconds)s").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                                                Spacer()
+                                                Text(jobStatusLabel(job.status))
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(.secondary)
+                                                Text("·").foregroundStyle(.quaternary)
+                                                Text(job.scheduleKind == .once ? L10n.t("单次", "Once") : formatInterval(job.intervalSeconds))
+                                                    .font(.system(size: 10.5, design: .monospaced))
+                                                    .foregroundStyle(.tertiary)
+                                                Spacer(minLength: 4)
                                                 if !job.lastStatus.isEmpty {
-                                                    PiTaskStatusBadge(job.lastStatus, tone: job.lastStatus == "ok" ? .ok : .error)
+                                                    if job.lastStatus == "ok" {
+                                                        Text("OK")
+                                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                                            .foregroundStyle(PiTaskTheme.okColor)
+                                                    } else {
+                                                        Text(job.lastStatus)
+                                                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 1)
+                                                            .background(PiTaskTheme.errorColor.opacity(0.16), in: Capsule())
+                                                            .foregroundStyle(PiTaskTheme.errorColor)
+                                                    }
                                                 }
                                             }
+                                            .padding(.leading, 12.5)
                                         }
                                         .pitaskSidebarRow(isSelected: selectedJobId == job.id, accent: PiTaskModuleAccent.scheduler.color)
                                     }
                                     .buttonStyle(.plain)
+                                    .help(job.title + "\n" + job.id)
                                 }
                             }
                             .padding(.horizontal, 8)
@@ -158,7 +221,8 @@ struct SchedulerWindowView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 6) {
-                                PiTaskSectionLabel(L10n.t("Shell 命令（0-Token 确定性脚本）", "Shell Command (0-Token Deterministic)"))
+                                jobLocation(job)
+                                PiTaskSectionLabel(L10n.t("Shell 命令", "Shell Command"))
                                 Text(job.shellCommand)
                                     .font(.system(size: 12.5, design: .monospaced))
                                     .textSelection(.enabled)
@@ -211,6 +275,7 @@ struct SchedulerWindowView: View {
         .background(PiTaskTheme.canvasBackground)
         .onAppear { reloadJobs() }
         .onChange(of: selectedJobId) { _, _ in reloadRuns() }
+        .onChange(of: resultFilter) { _, _ in syncSelectionToFiltered() }
         .onChange(of: statusFilter) { _, _ in syncSelectionToFiltered() }
         .onChange(of: searchText) { _, _ in syncSelectionToFiltered() }
         .sheet(isPresented: $showCreateSheet) {
@@ -221,6 +286,46 @@ struct SchedulerWindowView: View {
         }
     }
 
+    private func jobLocation(_ job: JobRecord) -> some View {
+        let info = appState.scheduler.location(for: job)
+        let source = info.ancestorTitle.map { L10n.t("（来自父任务：\($0)）", " (via parent: \($0))") } ?? ""
+        let task = [info.taskTitle, job.taskId].compactMap { $0 }.joined(separator: " · ")
+        return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+            GridRow {
+                Text(L10n.t("项目", "Project")).foregroundStyle(.secondary)
+                Text((info.projectName ?? L10n.t("未绑定", "Unassigned")) + source).textSelection(.enabled)
+            }
+            GridRow {
+                Text(L10n.t("关联任务", "Task")).foregroundStyle(.secondary)
+                Text(task.isEmpty ? L10n.t("未绑定", "Unassigned") : task).textSelection(.enabled)
+            }
+            pathRow(L10n.t("工作目录", "Directory"), info.directory)
+            if let script = info.script { pathRow(L10n.t("脚本路径", "Script"), script) }
+        }
+        .font(.system(size: 12))
+        .padding(.bottom, 6)
+    }
+
+    private func pathRow(_ label: String, _ url: URL) -> some View {
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        return GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(url.path).font(.system(size: 11.5, design: .monospaced))
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                if !exists { Text(L10n.t("未找到", "Not found")).foregroundStyle(.secondary) }
+                Button { appState.copyToClipboard(url.path) } label: { Image(systemName: "doc.on.doc") }
+                    .help(L10n.t("复制绝对路径", "Copy absolute path"))
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } label: { Image(systemName: "folder") }
+                .disabled(!exists)
+                .help(L10n.t("在访达中显示", "Show in Finder"))
+            }.buttonStyle(.borderless)
+        }
+    }
+
     private func statusFilterChip(title: String, count: Int, color: Color, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -228,12 +333,14 @@ struct SchedulerWindowView: View {
                     .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
                 Text("\(count)")
                     .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .fixedSize()
                     .padding(.horizontal, 4)
                     .padding(.vertical, 0.5)
                     .background(
                         Capsule().fill(isSelected ? color.opacity(0.22) : PiTaskTheme.surfaceElevated)
                     )
             }
+            .fixedSize()
             .foregroundStyle(isSelected ? color : .secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 3.5)
@@ -264,15 +371,6 @@ struct SchedulerWindowView: View {
         case .paused: return PiTaskTheme.warnColor
         case .done: return PiTaskTheme.infoColor
         case .cancelled: return .secondary
-        }
-    }
-
-    private func jobStatusTone(_ status: JobStatus) -> PiTaskBadgeTone {
-        switch status {
-        case .active: return .ok
-        case .paused: return .warn
-        case .done: return .info
-        case .cancelled: return .neutral
         }
     }
 

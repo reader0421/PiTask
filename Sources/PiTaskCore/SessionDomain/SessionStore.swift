@@ -140,10 +140,10 @@ public final class SessionStore: Sendable {
 
     public func projectIds(for taskId: String) throws -> [String] {
         if try contains(taskId) { return try require(taskId).projectIds }
-        guard let row = try db.query("SELECT project_id, project_ids_json FROM tasks WHERE id = ?", bindings: [.text(taskId)]).first else {
+        guard let row = try db.query("SELECT project_ids_json FROM tasks WHERE id = ?", bindings: [.text(taskId)]).first else {
             throw PiTaskError.notFound("Unknown task or session: \(taskId)")
         }
-        let primary = try row.string("project_id")
+        let primary = try tasks.requireTask(taskId).projectId
         return try Self.references(row).filter { $0 != primary }
     }
 

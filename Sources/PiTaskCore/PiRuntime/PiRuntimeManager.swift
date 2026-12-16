@@ -241,7 +241,6 @@ public actor PiRuntimeManager {
         let subtask = try env.tasks.createTask(
             title: request.title,
             parentId: parent.id,
-            projectId: parent.projectId,
             projectSlug: projectSlug,
             status: shouldStart ? .active : .todo,
             goal: request.goal, launch: request.launch

@@ -29,10 +29,6 @@ public final class TaskStore: Sendable {
         var clauses: [String] = []
         var bindings: [SQLiteValue] = []
 
-        if let projectId {
-            clauses.append("project_id = ?")
-            bindings.append(.text(projectId))
-        }
         if let status {
             clauses.append("status = ?")
             bindings.append(.text(status.rawValue))
@@ -48,12 +44,43 @@ public final class TaskStore: Sendable {
 
         let whereClause = clauses.isEmpty ? "" : " WHERE " + clauses.joined(separator: " AND ")
         let rows = try db.query("SELECT * FROM tasks\(whereClause) ORDER BY sort_order ASC, created_at ASC, id ASC;", bindings: bindings)
-        return try rows.map(decodeTask)
+        let records = try rows.map(decodeTask)
+        let byId = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        return try records.compactMap { record in
+            let task = try resolvingProject(record, cached: byId).task
+            return projectId == nil || task.projectId == projectId ? task : nil
+        }
+    }
+
+    private func storedTask(_ id: String) throws -> TaskRecord? {
+        let rows = try db.query("SELECT * FROM tasks WHERE id = ?;", bindings: [.text(id)])
+        return try rows.first.map(decodeTask)
+    }
+
+    // Empty project_id is a live inheritance link. Never persist a resolved value on an unrelated edit.
+    private func resolvingProject(_ record: TaskRecord, cached: [String: TaskRecord] = [:]) throws
+        -> (task: TaskRecord, ancestor: TaskRecord?) {
+        var task = record
+        var parent = task.parentId
+        var visited: Set<String> = [task.id]
+        while task.projectId.isEmpty, let id = parent, !id.isEmpty, visited.insert(id).inserted,
+              let owner = try cached[id] ?? storedTask(id) {
+            if !owner.projectId.isEmpty {
+                task.projectId = owner.projectId
+                return (task, owner)
+            }
+            parent = owner.parentId
+        }
+        return (task, nil)
+    }
+
+    public func taskWithProjectSource(_ id: String) throws -> (task: TaskRecord, ancestor: TaskRecord?)? {
+        guard let task = try storedTask(id) else { return nil }
+        return try resolvingProject(task)
     }
 
     public func getTask(_ id: String) throws -> TaskRecord? {
-        let rows = try db.query("SELECT * FROM tasks WHERE id = ?;", bindings: [.text(id)])
-        return try rows.first.map(decodeTask)
+        try taskWithProjectSource(id)?.task
     }
 
     public func requireTask(_ id: String) throws -> TaskRecord {
@@ -231,13 +258,8 @@ public final class TaskStore: Sendable {
         }
 
         var parentTask: TaskRecord?
-        var resolvedProjectId = projectId
         if let parentId, !parentId.isEmpty {
-            let parent = try requireTask(parentId)
-            parentTask = parent
-            if resolvedProjectId.isEmpty {
-                resolvedProjectId = parent.projectId
-            }
+            parentTask = try requireTask(parentId)
         }
 
         let config = (try? PiTaskConfig.load(from: paths)) ?? PiTaskConfig()
@@ -259,7 +281,7 @@ public final class TaskStore: Sendable {
             bindings: [
                 .text(taskId),
                 parentTask.map { .text($0.id) } ?? .null,
-                .text(resolvedProjectId),
+                .text(projectId),
                 .text(cleanTitle),
                 .text(status.rawValue),
                 .text(resolvedWake.rawValue),
@@ -284,7 +306,9 @@ public final class TaskStore: Sendable {
         sortOrder: Int? = nil,
         now: Date = Date()
     ) throws -> TaskRecord {
-        var task = try requireTask(id)
+        guard var task = try storedTask(id) else {
+            throw PiTaskError.notFound("Task not found: '\(id)'")
+        }
         let oldStatus = task.status
         let oldPath = task.path
 
@@ -382,7 +406,7 @@ public final class TaskStore: Sendable {
         }
 
         try snapshots.exportTasks(from: db)
-        return task
+        return try resolvingProject(task).task
     }
 
     // MARK: - Milestones (DAG)

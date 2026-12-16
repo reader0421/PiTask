@@ -162,14 +162,7 @@ public actor SchedulerEngine {
         let startedAt = ISO8601Clock.nowString(date: now)
         let startMonotonic = Date()
 
-        let cwd: String
-        if !job.workingDirectory.isEmpty {
-            cwd = (job.workingDirectory as NSString).expandingTildeInPath
-        } else if let tid = job.taskId, let task = try? env.tasks.getTask(tid) {
-            cwd = env.paths.resolveRelativeDataPath(task.path).path
-        } else {
-            cwd = env.paths.dataDir.path
-        }
+        let cwd = workingDirectory(for: job)
 
         let execResult = await executeShell(command: job.shellCommand, cwd: cwd, timeoutSeconds: timeoutSeconds)
         let durationMs = Int(Date().timeIntervalSince(startMonotonic) * 1000)
