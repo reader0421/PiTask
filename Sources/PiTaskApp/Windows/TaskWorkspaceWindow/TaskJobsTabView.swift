@@ -281,7 +281,8 @@ struct TaskJobsTabView: View {
     private func runNow(_ job: JobRecord) {
         runningJobId = job.id
         Task {
-            _ = try? await appState.scheduler.runNow(jobId: job.id)
+            do { _ = try await appState.scheduler.runNow(jobId: job.id) }
+            catch { appState.errorBanner = error.localizedDescription }
             runningJobId = nil
             reload()
             if expandedJobIDs.contains(job.id) {

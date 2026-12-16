@@ -57,6 +57,100 @@ struct PiTaskM4InteropTests {
         }
     }
 
+    @Test("Large simultaneous stdin, stdout and stderr do not deadlock, and timeout stops a child")
+    func boundedProcessIO() async throws {
+        let input = Data(repeating: 65, count: 262144)
+        let result = try await TimedProcess(
+            executable: "/bin/sh", arguments: ["-c", "/usr/bin/head -c 262144 /dev/zero >&2; /bin/cat"],
+            input: input, timeout: 5
+        ).run()
+        #expect(result.exitCode == 0)
+        #expect(result.stderr.count == input.count)
+        #expect(result.stdout == input)
+        let timeout = try await TimedProcess(executable: "/bin/sleep", arguments: ["3"], timeout: 0.1).run()
+        #expect(timeout.exitCode == 124)
+    }
+
+    @Test("Bounded previews retain full log bytes and distinguish whitespace from empty output")
+    func processTranscript() async throws {
+        let (_, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("capture.log")
+        try Data().write(to: url)
+        let command = "printf '          ready'; /usr/bin/head -c 262144 /dev/zero >&2"
+        let log = try await TimedProcess(executable: "/bin/sh", arguments: ["-c", command], timeout: 5)
+            .runLogged(previewLimit: 10)
+        #expect(log.exitCode == 0)
+        #expect(log.stdout.summaryText == "ready")
+        #expect(log.stdout.preview.count == 10 && log.stderr.preview.count == 10)
+        let file = try FileHandle(forWritingTo: url)
+        try log.write(to: file, header: "out=", separator: " err=")
+        try file.close()
+        let expected = Data("out=          ready err=".utf8) + Data(repeating: 0, count: 262144) + Data([10])
+        #expect(try Data(contentsOf: url) == expected)
+    }
+
+    @Test("Shutting down the scheduler cancels running commands and prevents new launches")
+    func schedulerShutdown() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scheduler = SchedulerEngine(env: env)
+        let job = try scheduler.createJob(
+            title: "Wait", shellCommand: recordShellPID + "\ntouch ready; exec /bin/sleep 6",
+            workingDirectory: root.path
+        )
+        let running = Task { try await scheduler.runNow(jobId: job.id) }
+        let marker = root.appendingPathComponent("ready")
+        for _ in 0..<150 {
+            if FileManager.default.fileExists(atPath: marker.path) { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(FileManager.default.fileExists(atPath: marker.path))
+        await scheduler.shutdown()
+        await #expect(throws: CancellationError.self) { try await running.value }
+        await #expect(throws: CancellationError.self) { try await scheduler.runNow(jobId: job.id) }
+        #expect(try scheduler.requireJob(job.id).runCount == 0)
+    }
+
+    @Test("Two independent schedulers cannot overlap a job or undo a user pause")
+    func schedulerExclusionAndPause() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scheduler = SchedulerEngine(env: env)
+        let other = SchedulerEngine(env: try PiTaskEnvironment(paths: env.paths))
+        let job = try scheduler.createJob(
+            title: "Wait for release",
+            shellCommand: #"""
+            \#(recordShellPID)
+            touch started
+            for i in {1..100}; do
+                [ -f proceed ] && break
+                /bin/sleep 0.05 || exit 1
+            done
+            test -f proceed
+            """#,
+            workingDirectory: root.path
+        )
+        async let running = scheduler.runNow(jobId: job.id, timeoutSeconds: 8)
+        let marker = root.appendingPathComponent("started")
+        for _ in 0..<250 {
+            if FileManager.default.fileExists(atPath: marker.path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(FileManager.default.fileExists(atPath: marker.path))
+        await #expect(throws: PiTaskError.self) {
+            try await other.runNow(jobId: job.id, timeoutSeconds: 0.1)
+        }
+        _ = try other.updateJobStatus(job.id, status: .paused)
+        try Data().write(to: root.appendingPathComponent("proceed"))
+        let run = try await running
+        #expect(run.exitCode == 0)
+        let latest = try scheduler.requireJob(job.id)
+        #expect(latest.status == .paused)
+        #expect(latest.runCount == 1)
+        #expect(try other.listRuns(jobId: job.id).count == 1)
+    }
+
     @Test("SchedulerEngine runs 0-Token shell job, logs output, and delivers failure alert to Task Inbox")
     func schedulerRunAndInboxDelivery() async throws {
         let (env, root) = try makeTempEnv()
@@ -278,6 +372,30 @@ struct PiTaskM4InteropTests {
         ])
         #expect(badInbox.isError)
         #expect(badInbox.text.contains("report"))
+    }
+
+    @Test("MCP rejects invalid input without partially applying a batch or truncating a number")
+    func mcpRejectsInvalidParameters() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let task = try env.tasks.createTask(id: "T-ARGS", title: "Validation")
+        let server = MCPServer(env: env)
+        for pct in [1e100, 1.5, 9_007_199_254_740_992] {
+            let result = try callMCP(server, name: "pitask_add_checkpoint", arguments: [
+                "task_id": .string(task.id), "summary": .string("Invalid"), "pct": .number(pct)
+            ])
+            #expect(result.isError)
+        }
+        #expect(try env.tasks.listCheckpoints(taskId: task.id).isEmpty)
+        let message = try env.tasks.sendInbox(toTaskId: task.id, summary: "Preserve me")
+        let result = try callMCP(server, name: "pitask_ack_inbox", arguments: [
+            "inbox_ids": .array([.number(Double(message.message.id)), .string("bad")])
+        ])
+        #expect(result.isError)
+        #expect(try env.tasks.listInbox(taskId: task.id, state: .unread).count == 1)
+        #expect(throws: PiTaskError.self) {
+            try StreamSegmentStore(db: env.db, paths: env.paths).readHistoryAround(taskId: task.id, segment: 1, entryId: "a", maxCharsPerEntry: -1)
+        }
     }
 
     @Test("MCPServer supports full task, milestone, checkpoint, inbox, todo, and list lifecycle")
@@ -595,7 +713,10 @@ struct PiTaskM4InteropTests {
         let zhPrompt = ExternalHandoffPromptBuilder.render(brief: brief, language: .zhHans)
         #expect(zhPrompt.contains("T-HANDOFF"))
         #expect(zhPrompt.contains("demo-app"))
-        #expect(zhPrompt.contains(repoDir.path))
+        // ProjectStore standardizes /private/tmp and /tmp to one spelling.
+        let registered = try #require(env.projects.require(project.id).repositories.first)
+        #expect(URL(fileURLWithPath: registered.path).resolvingSymlinksInPath().path == repoDir.resolvingSymlinksInPath().path)
+        #expect(zhPrompt.contains(registered.path))
         #expect(zhPrompt.contains("35 MCP tools built and verified"))
         #expect(zhPrompt.contains("Wire external handoff menu and CLI command"))
         #expect(zhPrompt.contains("pitask_task_brief"))

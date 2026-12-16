@@ -2,12 +2,13 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 8
+    public static let currentVersion: Int32 = 10
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
         if current < 1 {
             try db.inTransaction {
+                guard try db.userVersion() < 1 else { return }
                 try db.executeScript(schemaV1)
                 try db.execute("PRAGMA user_version = 1;")
             }
@@ -15,6 +16,7 @@ public enum PiTaskSchema {
         }
         if current < 2 {
             try db.inTransaction {
+                guard try db.userVersion() < 2 else { return }
                 try db.executeScript(schemaV2)
                 try db.execute("PRAGMA user_version = 2;")
             }
@@ -22,6 +24,7 @@ public enum PiTaskSchema {
         }
         if current < 3 {
             try db.inTransaction {
+                guard try db.userVersion() < 3 else { return }
                 let cols = try db.query("PRAGMA table_info(task_stream_segments);")
                 let existingNames = Set(cols.compactMap { try? $0.string("name") })
                 if !existingNames.contains("handoff_json") {
@@ -36,6 +39,7 @@ public enum PiTaskSchema {
         }
         if current < 4 {
             try db.inTransaction {
+                guard try db.userVersion() < 4 else { return }
                 let cols = try db.query("PRAGMA table_info(task_wake_events);")
                 let existingNames = Set(cols.compactMap { try? $0.string("name") })
                 if !existingNames.contains("cost_usd") {
@@ -95,6 +99,30 @@ public enum PiTaskSchema {
                     try db.execute("ALTER TABLE temporary_sessions ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;")
                 }
                 try db.execute("PRAGMA user_version = 8;")
+            }
+        }
+        if current < 9 {
+            try db.inTransaction {
+                guard try db.userVersion() < 9 else { return }
+                try db.executeScript("""
+                    CREATE INDEX IF NOT EXISTS idx_records_list ON list_records(list_id, id);
+                    CREATE INDEX IF NOT EXISTS idx_revisions_list ON list_revisions(list_id, id);
+                    PRAGMA user_version = 9;
+                    """)
+            }
+        }
+        if current < 10 {
+            try db.inTransaction {
+                guard try db.userVersion() < 10 else { return }
+                try db.executeScript("""
+                    CREATE TABLE IF NOT EXISTS pending_snapshot_exports (
+                        workspace TEXT NOT NULL,
+                        domain TEXT NOT NULL,
+                        list_id INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(workspace, domain, list_id)
+                    ) WITHOUT ROWID;
+                    PRAGMA user_version = 10;
+                    """)
             }
         }
     }

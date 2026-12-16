@@ -235,7 +235,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
                         value = .double(sqlite3_column_double(statement, i))
                     case SQLITE_TEXT:
                         if let cText = sqlite3_column_text(statement, i) {
-                            value = .text(String(cString: cText))
+                            let count = Int(sqlite3_column_bytes(statement, i))
+                            value = .text(String(decoding: UnsafeBufferPointer(start: cText, count: count), as: UTF8.self))
                         } else {
                             value = .text("")
                         }
@@ -324,14 +325,15 @@ public final class SQLiteDatabase: @unchecked Sendable {
                 rc = sqlite3_bind_double(statement, paramIndex, num)
             case let .text(str):
                 rc = str.withCString { ptr in
-                    sqlite3_bind_text(statement, paramIndex, ptr, -1, SQLITE_TRANSIENT_DESTRUCTOR)
+                    sqlite3_bind_text64(statement, paramIndex, ptr, UInt64(str.utf8.count),
+                                        SQLITE_TRANSIENT_DESTRUCTOR, UInt8(SQLITE_UTF8))
                 }
             case let .blob(data):
                 if data.isEmpty {
-                    rc = sqlite3_bind_blob(statement, paramIndex, nil, 0, SQLITE_TRANSIENT_DESTRUCTOR)
+                    rc = sqlite3_bind_zeroblob(statement, paramIndex, 0)
                 } else {
                     rc = data.withUnsafeBytes { rawBuf in
-                        sqlite3_bind_blob(statement, paramIndex, rawBuf.baseAddress, Int32(data.count), SQLITE_TRANSIENT_DESTRUCTOR)
+                        sqlite3_bind_blob64(statement, paramIndex, rawBuf.baseAddress, UInt64(data.count), SQLITE_TRANSIENT_DESTRUCTOR)
                     }
                 }
             }

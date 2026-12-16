@@ -47,6 +47,7 @@ public actor PiRuntimeManager {
 
     private var sessions: [String: PiTaskStreamSession] = [:]
     private var closingSessions = Set<String>()
+    private var shutDown = false
     private var subscribers: [UUID: AsyncStream<PiRuntimeEvent>.Continuation] = [:]
 
     public init(
@@ -67,6 +68,7 @@ public actor PiRuntimeManager {
     public func subscribe() -> AsyncStream<PiRuntimeEvent> {
         let id = UUID()
         return AsyncStream { continuation in
+            guard !shutDown else { continuation.finish(); return }
             subscribers[id] = continuation
             continuation.onTermination = { [weak self] _ in
                 Task { await self?.removeSubscriber(id) }
@@ -91,6 +93,7 @@ public actor PiRuntimeManager {
     }
 
     public func session(for taskId: String) throws -> PiTaskStreamSession {
+        guard !shutDown else { throw PiTaskError.conflict("Pi runtime has shut down.") }
         guard !closingSessions.contains(taskId) else { throw PiTaskError.conflict("Session is being closed") }
         if let existing = sessions[taskId] { return existing }
         let owner = try env.streamOwner(taskId)
@@ -190,21 +193,27 @@ public actor PiRuntimeManager {
     }
 
     public func stopSession(taskId: String) async {
-        guard let session = sessions.removeValue(forKey: taskId) else { return }
-        await session.stop()
+        guard let session = sessions[taskId] else { return }
+        let ownsClose = closingSessions.insert(taskId).inserted
+        await session.retire()
+        if ownsClose {
+            if sessions[taskId] === session { sessions[taskId] = nil }
+            closingSessions.remove(taskId)
+        }
     }
 
     /// Gracefully shuts down all live `pi --mode rpc` child processes (called on app quit).
     public func shutdownAll() async {
+        shutDown = true
         let active = Array(sessions.values)
-        sessions.removeAll()
         await withTaskGroup(of: Void.self) { group in
             for session in active {
                 group.addTask {
-                    await session.stop()
+                    await session.retire()
                 }
             }
         }
+        sessions.removeAll()
         for (_, cont) in subscribers {
             cont.finish()
         }

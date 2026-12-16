@@ -13,6 +13,7 @@ struct GlobalStructuredListsView: View {
     @Bindable var appState: PiTaskAppState
     let onJumpToTask: (String) -> Void
 
+    @State private var browserData = ListBrowserData()
     @State private var selectedListID: Int64?
     @State private var filterMode: ListFilterMode = .active
     @State private var searchText = ""
@@ -109,6 +110,8 @@ struct GlobalStructuredListsView: View {
         } detail: {
             if let summary = selectedSummary {
                 listDetailStage(summary)
+                    .loadList(.init(listID: summary.id, generation: appState.listRefreshGeneration),
+                              data: $browserData, state: appState)
             } else {
                 PiTaskEmptyState(
                     icon: "tablecells",
@@ -123,12 +126,12 @@ struct GlobalStructuredListsView: View {
     private func listDetailStage(_ summary: GlobalListSummary) -> some View {
         let list = summary.list
         let fieldKeys = list.fields.keys.sorted()
-        let allItems = appState.loadListItems(listId: list.id)
+        let allItems = browserData.listID == list.id ? browserData.rows : []
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filteredItems = q.isEmpty ? allItems : allItems.filter { rec in
             rec.data.values.contains { $0.displayString.lowercased().contains(q) } || "#\(rec.id)".contains(q)
         }
-        let stats = groupByField.isEmpty ? nil : appState.listStats(listId: list.id, groupBy: groupByField)
+        let stats = groupByField.isEmpty ? nil : try? ListStore.stats(list: list, items: allItems, groupBy: groupByField)
 
         return VStack(alignment: .leading, spacing: 12) {
             // Header

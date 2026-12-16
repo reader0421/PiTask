@@ -87,33 +87,12 @@ public final class ShellEnvironmentResolver: @unchecked Sendable {
         let startMarker = "__PITASK_PATH_START__"
         let endMarker = "__PITASK_PATH_END__"
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        process.arguments = ["-lic", "printf '\(startMarker)%s\(endMarker)' \"$PATH\""]
-
-        let outPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = Pipe()
-        process.standardInput = FileHandle.nullDevice
-
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-
-        // Guard against misbehaving interactive shell profiles hanging indefinitely
-        let deadline = Date().addingTimeInterval(3.0)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        if process.isRunning {
-            process.terminate()
-            return nil
-        }
-
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-        guard let output = String(data: data, encoding: .utf8),
+        let command = TimedProcess(executable: "/bin/zsh",
+                                   arguments: ["-lic", "printf '\(startMarker)%s\(endMarker)' \"$PATH\""],
+                                   timeout: 3)
+        guard let result = try? command.runSynchronously(), result.exitCode == 0 else { return nil }
+        let output = result.stdoutString
+        guard !output.isEmpty,
               let startRange = output.range(of: startMarker),
               let endRange = output.range(of: endMarker, range: startRange.upperBound..<output.endIndex)
         else {

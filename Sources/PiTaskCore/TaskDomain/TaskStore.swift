@@ -90,83 +90,6 @@ public final class TaskStore: Sendable {
         return task
     }
 
-    public func buildTree(projectId: String? = nil, includeArchived: Bool = false) throws -> [TaskTreeNode] {
-        let allTasks = try listTasks(projectId: projectId).filter { includeArchived || $0.status != .archived }
-        let milestoneRows = try db.query("SELECT task_id, title, status FROM milestones ORDER BY sort_order ASC, id ASC;")
-        var mTotal: [String: Int] = [:]
-        var mDone: [String: Int] = [:]
-        var mBlocked: [String: Int] = [:]
-        var activeMilestoneByTask: [String: String] = [:]
-        for row in milestoneRows {
-            let tid = try row.string("task_id")
-            let st = try row.string("status")
-            mTotal[tid, default: 0] += 1
-            if st == MilestoneStatus.done.rawValue {
-                mDone[tid, default: 0] += 1
-            } else if st == MilestoneStatus.blocked.rawValue {
-                mBlocked[tid, default: 0] += 1
-            } else if st == MilestoneStatus.active.rawValue, activeMilestoneByTask[tid] == nil {
-                activeMilestoneByTask[tid] = try row.string("title")
-            }
-        }
-
-        let inboxRows = try db.query("SELECT to_task_id, COUNT(*) AS cnt FROM inbox WHERE state = 'unread' GROUP BY to_task_id;")
-        var unreadMap: [String: Int] = [:]
-        for row in inboxRows {
-            unreadMap[try row.string("to_task_id")] = try row.int("cnt")
-        }
-
-        let todoRows = try db.query("SELECT task_id, COUNT(*) AS cnt FROM todos WHERE status = 'open' AND task_id IS NOT NULL GROUP BY task_id;")
-        var openTodoMap: [String: Int] = [:]
-        for row in todoRows {
-            if let tid = try row.optionalString("task_id") {
-                openTodoMap[tid] = try row.int("cnt")
-            }
-        }
-
-        let ckptRows = try db.query("""
-            SELECT c.id, c.task_id, c.summary, c.level, c.meta_json, c.actor, c.created_at
-            FROM checkpoints c
-            INNER JOIN (
-                SELECT task_id, MAX(id) AS max_id FROM checkpoints GROUP BY task_id
-            ) latest ON c.id = latest.max_id;
-        """)
-        var latestCkptMap: [String: CheckpointRecord] = [:]
-        for row in ckptRows {
-            let ckpt = try decodeCheckpoint(row)
-            latestCkptMap[ckpt.taskId] = ckpt
-        }
-
-        let taskIdSet = Set(allTasks.map(\.id))
-        var childrenByParent: [String: [TaskRecord]] = [:]
-        var roots: [TaskRecord] = []
-
-        for task in allTasks {
-            if let pid = task.parentId, taskIdSet.contains(pid) {
-                childrenByParent[pid, default: []].append(task)
-            } else {
-                roots.append(task)
-            }
-        }
-
-        func makeNode(_ task: TaskRecord) -> TaskTreeNode {
-            let kids = (childrenByParent[task.id] ?? []).map(makeNode)
-            return TaskTreeNode(
-                task: task,
-                milestonesTotal: mTotal[task.id] ?? 0,
-                milestonesDone: mDone[task.id] ?? 0,
-                milestonesBlocked: mBlocked[task.id] ?? 0,
-                unreadInboxCount: unreadMap[task.id] ?? 0,
-                openTodosCount: openTodoMap[task.id] ?? 0,
-                activeMilestoneTitle: activeMilestoneByTask[task.id],
-                latestCheckpoint: latestCkptMap[task.id],
-                children: kids
-            )
-        }
-
-        return roots.map(makeNode)
-    }
-
     public func moveTaskSibling(taskId: String, direction: Int) throws {
         let task = try requireTask(taskId)
         let siblings: [TaskRecord]
@@ -180,7 +103,7 @@ public final class TaskStore: Sendable {
         guard targetIdx >= 0 && targetIdx < siblings.count else { return }
         var reordered = siblings
         reordered.swapAt(idx, targetIdx)
-        try db.inTransaction {
+        try snapshots.mutate(.tasks, in: db) {
             for (order, item) in reordered.enumerated() {
                 try db.execute(
                     "UPDATE tasks SET sort_order = ? WHERE id = ?;",
@@ -188,7 +111,6 @@ public final class TaskStore: Sendable {
                 )
             }
         }
-        try snapshots.exportTasks(from: db)
     }
 
     /// Reorders `taskId` among its same-parent siblings, placing it before or after `targetTaskId`.
@@ -213,7 +135,7 @@ public final class TaskStore: Sendable {
         let insertionIdx = insertAfter ? (targetIdx + 1) : targetIdx
         siblings.insert(moved, at: min(max(0, insertionIdx), siblings.count))
 
-        try db.inTransaction {
+        try snapshots.mutate(.tasks, in: db) {
             for (order, item) in siblings.enumerated() {
                 try db.execute(
                     "UPDATE tasks SET sort_order = ? WHERE id = ?;",
@@ -221,7 +143,6 @@ public final class TaskStore: Sendable {
                 )
             }
         }
-        try snapshots.exportTasks(from: db)
     }
 
     @discardableResult
@@ -238,13 +159,13 @@ public final class TaskStore: Sendable {
         sortOrder: Int = 0,
         now: Date = Date()
     ) throws -> TaskRecord {
-        let task = try db.inTransaction {
-            try insertTask(id: customId, title: title, parentId: parentId, projectId: projectId,
-                           status: status, wakePolicy: wakePolicy, launch: launch, sortOrder: sortOrder, now: now)
+        let task = try snapshots.mutate(.tasks, in: db) {
+            let created = try insertTask(id: customId, title: title, parentId: parentId, projectId: projectId,
+                                         status: status, wakePolicy: wakePolicy, launch: launch, sortOrder: sortOrder, now: now)
+            try TaskScaffolder.scaffoldDirectory(paths: paths, relativePath: created.path, taskId: created.id,
+                                                 title: created.title, goal: goal, projectSlug: projectSlug)
+            return created
         }
-        try TaskScaffolder.scaffoldDirectory(paths: paths, relativePath: task.path, taskId: task.id,
-                                             title: task.title, goal: goal, projectSlug: projectSlug)
-        try snapshots.exportTasks(from: db)
         return task
     }
 
@@ -257,6 +178,7 @@ public final class TaskStore: Sendable {
             throw PiTaskError.invalidInput("Task title cannot be empty.")
         }
 
+        try snapshots.checkFirstTaskWrite(db)
         var parentTask: TaskRecord?
         if let parentId, !parentId.isEmpty {
             parentTask = try requireTask(parentId)
@@ -306,10 +228,65 @@ public final class TaskStore: Sendable {
         sortOrder: Int? = nil,
         now: Date = Date()
     ) throws -> TaskRecord {
+        var moved: (source: String, destination: String)?
+        let task: TaskRecord
+        let oldStatus: TaskStatus
+        do {
+            (task, oldStatus) = try db.inTransaction {
+                let (updated, original) = try applyTaskUpdate(
+                    id, title: title, projectId: projectId, status: status, wakePolicy: wakePolicy,
+                    archiveNote: archiveNote, sortOrder: sortOrder, now: now
+                )
+                try snapshots.markPending(.tasks, in: db)
+                // Perform the rename last. A failed rename rolls back every SQL
+                // update. If COMMIT fails, undo only a rename we actually made.
+                if original.path != updated.path,
+                   try TaskScaffolder.moveRootTaskDirectoryIfNeeded(
+                       paths: paths, fromRelativePath: original.path, toRelativePath: updated.path
+                   ) {
+                    moved = (original.path, updated.path)
+                }
+                return (updated, original.status)
+            }
+        } catch {
+            if let moved {
+                guard try TaskScaffolder.moveRootTaskDirectoryIfNeeded(
+                    paths: paths, fromRelativePath: moved.destination, toRelativePath: moved.source
+                ) else {
+                    throw PiTaskError.ioError("Cannot restore task directory after rollback: \(moved.destination)")
+                }
+            }
+            throw error
+        }
+
+        // Purge task-scoped secrets marked purge_on_task_done when transitioning to done/archived
+        if (task.status == .done || task.status == .archived) && (oldStatus != .done && oldStatus != .archived) {
+            _ = secrets.purgeForCompletedTask(taskId: task.id)
+            let cancelNow = ISO8601Clock.nowString(date: now)
+            _ = try? db.execute(
+                "UPDATE task_subscriptions SET status = 'cancelled', updated_at = ? WHERE task_id = ? AND status = 'active';",
+                bindings: [.text(cancelNow), .text(task.id)]
+            )
+            _ = try? db.execute(
+                "UPDATE tasks SET needs_review = 0 WHERE id = ?;",
+                bindings: [.text(task.id)]
+            )
+            let logStore = LogStreamStore(db: db, paths: paths)
+            _ = try? logStore.finishForCompletedTask(taskId: task.id, now: now)
+        }
+
+        try snapshots.exportTasks(from: db)
+        return try resolvingProject(task).task
+    }
+
+    private func applyTaskUpdate(
+        _ id: String, title: String?, projectId: String?, status: TaskStatus?, wakePolicy: WakePolicy?,
+        archiveNote: String?, sortOrder: Int?, now: Date
+    ) throws -> (updated: TaskRecord, original: TaskRecord) {
         guard var task = try storedTask(id) else {
             throw PiTaskError.notFound("Task not found: '\(id)'")
         }
-        let oldStatus = task.status
+        let original = task
         let oldPath = task.path
 
         if let title {
@@ -336,77 +313,47 @@ public final class TaskStore: Sendable {
         }
 
         var newPath = oldPath
-        if task.parentId == nil, task.status != oldStatus {
+        if task.parentId == nil, task.status != original.status {
             let folderName = URL(fileURLWithPath: oldPath).lastPathComponent
             newPath = "tasks/\(task.status.rawValue)/\(folderName)"
-            try TaskScaffolder.moveRootTaskDirectoryIfNeeded(
-                paths: paths,
-                fromRelativePath: oldPath,
-                toRelativePath: newPath
-            )
             task.path = newPath
         }
 
         let nowStr = ISO8601Clock.nowString(date: now)
         task.updatedAt = nowStr
 
-        try db.inTransaction {
+        try db.execute(
+            """
+            UPDATE tasks
+            SET title = ?, project_id = ?, status = ?, wake_policy = ?, path = ?, archive_note = ?, sort_order = ?, updated_at = ?
+            WHERE id = ?;
+            """,
+            bindings: [
+                .text(task.title),
+                .text(task.projectId),
+                .text(task.status.rawValue),
+                .text(task.wakePolicy.rawValue),
+                .text(task.path),
+                .text(task.archiveNote),
+                .integer(Int64(task.sortOrder)),
+                .text(nowStr),
+                .text(task.id),
+            ]
+        )
+
+        if newPath != oldPath {
+            // Literal prefix, including titles containing SQL LIKE metacharacters.
+            let prefix = oldPath + "/"
             try db.execute(
                 """
                 UPDATE tasks
-                SET title = ?, project_id = ?, status = ?, wake_policy = ?, path = ?, archive_note = ?, sort_order = ?, updated_at = ?
-                WHERE id = ?;
+                SET path = ? || substr(path, length(?) + 1), updated_at = ?
+                WHERE substr(path, 1, length(?)) = ?;
                 """,
-                bindings: [
-                    .text(task.title),
-                    .text(task.projectId),
-                    .text(task.status.rawValue),
-                    .text(task.wakePolicy.rawValue),
-                    .text(task.path),
-                    .text(task.archiveNote),
-                    .integer(Int64(task.sortOrder)),
-                    .text(nowStr),
-                    .text(task.id),
-                ]
+                bindings: [.text(newPath + "/"), .text(prefix), .text(nowStr), .text(prefix), .text(prefix)]
             )
-
-            // Update descendant relative paths when a root task moves across status directories
-            if newPath != oldPath {
-                let prefix = oldPath + "/"
-                let descendants = try db.query("SELECT id, path FROM tasks WHERE path LIKE ?;", bindings: [.text(prefix + "%")])
-                for row in descendants {
-                    let descId = try row.string("id")
-                    let descPath = try row.string("path")
-                    if descPath.hasPrefix(prefix) {
-                        let suffix = String(descPath.dropFirst(prefix.count))
-                        let updatedDescPath = newPath + "/" + suffix
-                        try db.execute(
-                            "UPDATE tasks SET path = ?, updated_at = ? WHERE id = ?;",
-                            bindings: [.text(updatedDescPath), .text(nowStr), .text(descId)]
-                        )
-                    }
-                }
-            }
         }
-
-        // Purge task-scoped secrets marked purge_on_task_done when transitioning to done/archived
-        if (task.status == .done || task.status == .archived) && (oldStatus != .done && oldStatus != .archived) {
-            _ = secrets.purgeForCompletedTask(taskId: task.id)
-            let cancelNow = ISO8601Clock.nowString(date: now)
-            _ = try? db.execute(
-                "UPDATE task_subscriptions SET status = 'cancelled', updated_at = ? WHERE task_id = ? AND status = 'active';",
-                bindings: [.text(cancelNow), .text(task.id)]
-            )
-            _ = try? db.execute(
-                "UPDATE tasks SET needs_review = 0 WHERE id = ?;",
-                bindings: [.text(task.id)]
-            )
-            let logStore = LogStreamStore(db: db, paths: paths)
-            _ = try? logStore.finishForCompletedTask(taskId: task.id, now: now)
-        }
-
-        try snapshots.exportTasks(from: db)
-        return try resolvingProject(task).task
+        return (task, original)
     }
 
     // MARK: - Milestones (DAG)
@@ -497,7 +444,7 @@ public final class TaskStore: Sendable {
         let order = sortOrder ?? existing.count
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        try db.inTransaction {
+        try snapshots.mutate(.milestones, in: db) {
             try db.execute(
                 """
                 INSERT INTO milestones (id, task_id, title, status, note, sort_order, created_at, updated_at)
@@ -522,7 +469,6 @@ public final class TaskStore: Sendable {
             }
         }
 
-        try snapshots.exportMilestones(from: db)
         guard let created = try listMilestones(taskId: taskId).first(where: { $0.id == resolvedId }) else {
             throw PiTaskError.notFound("Milestone '\(resolvedId)' not found after insert.")
         }
@@ -562,7 +508,7 @@ public final class TaskStore: Sendable {
         }
 
         let nowStr = ISO8601Clock.nowString(date: now)
-        try db.inTransaction {
+        try snapshots.mutate(.milestones, in: db) {
             try db.execute(
                 """
                 UPDATE milestones
@@ -581,7 +527,6 @@ public final class TaskStore: Sendable {
             )
         }
 
-        try snapshots.exportMilestones(from: db)
         guard let updated = try listMilestones(taskId: taskId).first(where: { $0.id == id }) else {
             throw PiTaskError.notFound("Milestone '\(id)' not found after update.")
         }
@@ -611,13 +556,12 @@ public final class TaskStore: Sendable {
             throw PiTaskError.validationError("Adding dependency '\(milestoneId) -> \(dependsOnId)' would create a cycle.")
         }
 
-        try db.inTransaction {
+        try snapshots.mutate(.milestones, in: db) {
             try db.execute(
                 "INSERT OR IGNORE INTO milestone_deps (task_id, milestone_id, depends_on_id) VALUES (?, ?, ?);",
                 bindings: [.text(taskId), .text(milestoneId), .text(dependsOnId)]
             )
         }
-        try snapshots.exportMilestones(from: db)
         guard let updated = try listMilestones(taskId: taskId).first(where: { $0.id == milestoneId }) else {
             throw PiTaskError.notFound("Milestone '\(milestoneId)' not found.")
         }
@@ -627,13 +571,12 @@ public final class TaskStore: Sendable {
     @discardableResult
     public func removeMilestoneDependency(taskId: String, milestoneId: String, dependsOnId: String) throws -> MilestoneRecord {
         _ = try requireTask(taskId)
-        try db.inTransaction {
+        try snapshots.mutate(.milestones, in: db) {
             try db.execute(
                 "DELETE FROM milestone_deps WHERE task_id = ? AND milestone_id = ? AND depends_on_id = ?;",
                 bindings: [.text(taskId), .text(milestoneId), .text(dependsOnId)]
             )
         }
-        try snapshots.exportMilestones(from: db)
         guard let updated = try listMilestones(taskId: taskId).first(where: { $0.id == milestoneId }) else {
             throw PiTaskError.notFound("Milestone '\(milestoneId)' not found on task '\(taskId)'.")
         }
@@ -674,7 +617,7 @@ public final class TaskStore: Sendable {
         let metaJson = try CanonicalJSON.encodeCompact(mergedMeta)
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        let insertedId: Int64 = try db.inTransaction {
+        let insertedId: Int64 = try snapshots.mutate(.checkpoints, in: db) {
             try db.execute(
                 """
                 INSERT INTO checkpoints (task_id, summary, level, meta_json, actor, created_at)
@@ -692,7 +635,6 @@ public final class TaskStore: Sendable {
             return try db.lastInsertRowID()
         }
 
-        try snapshots.exportCheckpoints(from: db)
         let rows = try db.query("SELECT * FROM checkpoints WHERE id = ?;", bindings: [.integer(insertedId)])
         guard let first = rows.first else {
             throw PiTaskError.notFound("Checkpoint #\(insertedId) not found after insert.")
@@ -774,7 +716,7 @@ public final class TaskStore: Sendable {
         }
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        let result: (Int64, Bool) = try db.inTransaction {
+        let result: (Int64, Bool) = try snapshots.mutate(.inbox, in: db) {
             if !cleanRef.isEmpty {
                 let existing = try db.query(
                     "SELECT id FROM inbox WHERE to_task_id = ? AND ref = ? AND from_task_id = ? AND state = 'unread' ORDER BY id DESC LIMIT 1;",
@@ -823,7 +765,6 @@ public final class TaskStore: Sendable {
             return (try db.lastInsertRowID(), false)
         }
 
-        try snapshots.exportInbox(from: db)
         let rows = try db.query("SELECT * FROM inbox WHERE id = ?;", bindings: [.integer(result.0)])
         guard let first = rows.first else {
             throw PiTaskError.notFound("Inbox message #\(result.0) not found.")
@@ -834,17 +775,15 @@ public final class TaskStore: Sendable {
     @discardableResult
     public func ackInbox(id: Int64, now: Date = Date()) throws -> InboxMessage {
         let nowStr = ISO8601Clock.nowString(date: now)
-        let updatedCount: Int32 = try db.inTransaction {
+        try snapshots.mutate(.inbox, in: db) {
             try db.execute(
                 "UPDATE inbox SET state = 'acked', acked_at = ? WHERE id = ?;",
                 bindings: [.text(nowStr), .integer(id)]
             )
-            return try db.changes()
+            guard try db.changes() > 0 else {
+                throw PiTaskError.notFound("Inbox message #\(id) not found.")
+            }
         }
-        guard updatedCount > 0 else {
-            throw PiTaskError.notFound("Inbox message #\(id) not found.")
-        }
-        try snapshots.exportInbox(from: db)
         let rows = try db.query("SELECT * FROM inbox WHERE id = ?;", bindings: [.integer(id)])
         guard let first = rows.first else {
             throw PiTaskError.notFound("Inbox message #\(id) not found.")
@@ -868,21 +807,19 @@ public final class TaskStore: Sendable {
         let placeholders = Array(repeating: "?", count: uniqueIds.count).joined(separator: ", ")
         let idBindings = uniqueIds.map(SQLiteValue.integer)
 
-        let updatedCount: Int32 = try db.inTransaction {
+        try snapshots.mutate(.inbox, in: db) {
             var bindings: [SQLiteValue] = [.text(nowStr)]
             bindings.append(contentsOf: idBindings)
             try db.execute(
                 "UPDATE inbox SET state = 'acked', acked_at = ? WHERE id IN (\(placeholders));",
                 bindings: bindings
             )
-            return try db.changes()
-        }
-        guard updatedCount > 0 else {
-            let idList = uniqueIds.map { "#\($0)" }.joined(separator: ", ")
-            throw PiTaskError.notFound("No matching inbox messages found for \(idList).")
+            guard try db.changes() > 0 else {
+                let idList = uniqueIds.map { "#\($0)" }.joined(separator: ", ")
+                throw PiTaskError.notFound("No matching inbox messages found for \(idList).")
+            }
         }
 
-        try snapshots.exportInbox(from: db)
         let rows = try db.query(
             "SELECT * FROM inbox WHERE id IN (\(placeholders)) ORDER BY id ASC;",
             bindings: idBindings
@@ -914,9 +851,7 @@ public final class TaskStore: Sendable {
     private func resolveOrGenerateTaskId(customId: String?, parentId: String?, now: Date) throws -> String {
         if let customId, !customId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let clean = customId.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !clean.contains("/"), !clean.contains("\0"), clean != ".", clean != ".." else {
-                throw PiTaskError.invalidInput("Invalid task ID.")
-            }
+            try TaskScaffolder.validateID(clean)
             if try getTask(clean) != nil {
                 throw PiTaskError.conflict("Task ID '\(clean)' already exists.")
             }
@@ -1002,14 +937,14 @@ public final class TaskStore: Sendable {
         )
     }
 
-    private func decodeCheckpoint(_ row: SQLiteRow) throws -> CheckpointRecord {
+    func decodeCheckpoint(_ row: SQLiteRow) throws -> CheckpointRecord {
         let metaJson = try row.string("meta_json")
         var pct: Int?
         if let data = metaJson.data(using: .utf8),
            let dict = try? JSONDecoder().decode([String: JSONValue].self, from: data),
            case let .number(n) = dict["pct"]
         {
-            pct = Int(n)
+            pct = Int(exactly: n)
         }
         return CheckpointRecord(
             id: try row.int64("id"),

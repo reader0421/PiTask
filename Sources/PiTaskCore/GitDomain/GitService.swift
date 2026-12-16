@@ -119,7 +119,7 @@ public struct GitService: Sendable {
             args.append("--regexp-ignore-case")
         }
         if let branch, !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            args.append(branch)
+            args.append(try Self.revisionArgument(branch, label: "branch"))
         }
 
         let raw = (try? await runGit(repoPath, args)) ?? ""
@@ -146,12 +146,12 @@ public struct GitService: Sendable {
     }
 
     public func commitDiff(repoPath: String, hash: String) async throws -> String {
-        let cleanHash = try TaskValidation.requireText(hash, label: "commit hash")
+        let cleanHash = try Self.revisionArgument(hash, label: "commit hash")
         return try await runGit(repoPath, ["show", "--stat", "--patch", "--no-color", cleanHash])
     }
 
     public func workingDiff(repoPath: String, staged: Bool = false, filePath: String? = nil) async throws -> String {
-        var args = ["diff", "--no-color"]
+        var args = ["--literal-pathspecs", "diff", "--no-color"]
         if staged {
             args.append("--staged")
         }
@@ -163,8 +163,8 @@ public struct GitService: Sendable {
     }
 
     public func compareDiff(repoPath: String, baseRef: String, targetRef: String) async throws -> String {
-        let base = try TaskValidation.requireText(baseRef, label: "base ref")
-        let target = try TaskValidation.requireText(targetRef, label: "target ref")
+        let base = try Self.revisionArgument(baseRef, label: "base ref")
+        let target = try Self.revisionArgument(targetRef, label: "target ref")
         return try await runGit(repoPath, ["diff", "--no-color", "\(base)...\(target)"])
     }
 
@@ -188,8 +188,8 @@ public struct GitService: Sendable {
     }
 
     public func checkout(repoPath: String, branch: String, create: Bool = false) async throws {
-        let cleanBranch = try TaskValidation.requireText(branch, label: "branch name")
-        let args = create ? ["checkout", "-b", cleanBranch] : ["checkout", cleanBranch]
+        let cleanBranch = try Self.revisionArgument(branch, label: "branch name")
+        let args = create ? ["switch", "-c", cleanBranch] : ["switch", cleanBranch]
         _ = try await runGit(repoPath, args)
     }
 
@@ -197,7 +197,7 @@ public struct GitService: Sendable {
         if paths.isEmpty {
             _ = try await runGit(repoPath, ["add", "-A"])
         } else {
-            _ = try await runGit(repoPath, ["add", "--"] + paths)
+            _ = try await runGit(repoPath, ["--literal-pathspecs", "add", "--"] + paths)
         }
     }
 
@@ -205,7 +205,7 @@ public struct GitService: Sendable {
         if paths.isEmpty {
             _ = try await runGit(repoPath, ["reset", "HEAD"])
         } else {
-            _ = try await runGit(repoPath, ["reset", "HEAD", "--"] + paths)
+            _ = try await runGit(repoPath, ["--literal-pathspecs", "reset", "HEAD", "--"] + paths)
         }
     }
 
@@ -220,11 +220,7 @@ public struct GitService: Sendable {
     }
 
     public func listFiles(repoPath: String) async throws -> [String] {
-        let raw = try await runGit(repoPath, ["ls-files"])
-        return raw
-            .split(whereSeparator: \.isNewline)
-            .map(String.init)
-            .filter { !$0.isEmpty }
+        try splitNullTerminatedRecords(await runGitRaw(repoPath, ["ls-files", "-z"]))
     }
 
     public func searchContent(repoPath: String, query: String, limit: Int = 100) async throws -> [GitSearchMatch] {
@@ -261,7 +257,7 @@ public struct GitService: Sendable {
         let baseURL = URL(fileURLWithPath: PiTaskPaths.normalizePath(repoPath).path, isDirectory: true)
         let workingURL: URL
         if let workingSubdir, !workingSubdir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            workingURL = baseURL.appendingPathComponent(workingSubdir, isDirectory: true).standardizedFileURL
+            workingURL = try Self.workspaceURL(root: baseURL, path: workingSubdir)
         } else {
             workingURL = baseURL
         }
@@ -274,6 +270,26 @@ public struct GitService: Sendable {
     }
 
     // MARK: - Internal Helpers
+
+    static func revisionArgument(_ raw: String, label: String) throws -> String {
+        let value = try TaskValidation.requireText(raw, label: label)
+        guard !value.hasPrefix("-"), !value.contains("\0") else {
+            throw PiTaskError.invalidInput("Invalid \(label).")
+        }
+        return value
+    }
+
+    static func workspaceURL(root: URL, path: String) throws -> URL {
+        guard !path.hasPrefix("/"), !path.contains("\0"), !path.split(separator: "/").contains("..") else {
+            throw PiTaskError.invalidInput("Expected a repository-relative path.")
+        }
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        let url = base.appendingPathComponent(path).standardizedFileURL.resolvingSymlinksInPath()
+        guard url.pathComponents.starts(with: base.pathComponents) else {
+            throw PiTaskError.invalidInput("Path resolves outside the repository.")
+        }
+        return url
+    }
 
     private func nonInteractiveEnv() -> [String: String] {
         var env = ProcessInfo.processInfo.environment

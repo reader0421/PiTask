@@ -62,14 +62,14 @@ public final class TaskBriefBuilder: Sendable {
 
         // 6. Active structured lists & open todos
         let lists = try listStore.listForTask(task.id, includeArchived: false)
-        let listSummaries = try lists.map { list -> TaskBriefListSummary in
-            let activeItems = try listStore.listItems(listId: list.id, includeArchived: false)
+        let counts = lists.isEmpty ? [:] : try listStore.activeCounts(taskId: task.id)
+        let listSummaries = lists.map { list -> TaskBriefListSummary in
             return TaskBriefListSummary(
                 id: list.id,
                 key: list.key,
                 title: list.title,
                 fields: list.fields,
-                activeRecordCount: activeItems.count
+                activeRecordCount: counts[list.id, default: 0]
             )
         }
         let openTodos = try todoStore.list(taskId: task.id, status: .open)

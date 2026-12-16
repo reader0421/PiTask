@@ -201,7 +201,8 @@ struct SchedulerWindowView: View {
                                 Button {
                                     runningJobId = job.id
                                     Task {
-                                        _ = try? await appState.scheduler.runNow(jobId: job.id)
+                                        do { _ = try await appState.scheduler.runNow(jobId: job.id) }
+                                        catch { appState.errorBanner = error.localizedDescription }
                                         runningJobId = nil
                                         reloadJobs()
                                         appState.reloadAll()

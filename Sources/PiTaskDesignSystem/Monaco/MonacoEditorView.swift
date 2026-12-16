@@ -8,12 +8,12 @@ private final class PiTaskMonacoSchemeHandler: NSObject, WKURLSchemeHandler {
     private let rootDirectory: URL
 
     init(rootDirectory: URL) {
-        self.rootDirectory = rootDirectory
+        self.rootDirectory = rootDirectory.standardizedFileURL.resolvingSymlinksInPath()
         super.init()
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url else {
+        guard let url = urlSchemeTask.request.url, url.host == "host" else {
             urlSchemeTask.didFailWithError(URLError(.badURL))
             return
         }
@@ -26,8 +26,8 @@ private final class PiTaskMonacoSchemeHandler: NSObject, WKURLSchemeHandler {
             relativePath = "index.html"
         }
 
-        let fileURL = rootDirectory.appendingPathComponent(relativePath).standardizedFileURL
-        guard fileURL.path.hasPrefix(rootDirectory.standardizedFileURL.path),
+        let fileURL = rootDirectory.appendingPathComponent(relativePath).standardizedFileURL.resolvingSymlinksInPath()
+        guard fileURL.pathComponents.starts(with: rootDirectory.pathComponents),
               let data = try? Data(contentsOf: fileURL)
         else {
             let response = HTTPURLResponse(

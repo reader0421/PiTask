@@ -133,6 +133,9 @@ public final class RemoteReplyBridge {
         while process != nil && !Task.isCancelled && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(25))
         }
+        if let process, process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
     }
 
     private func launch() {

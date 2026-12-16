@@ -27,6 +27,16 @@ public final class ProjectStore: Sendable {
         paths.projectsDir.appendingPathComponent("\(slug).json", isDirectory: false)
     }
 
+    private func readProject(at url: URL) throws -> ProjectDefinition {
+        let project = try CanonicalJSON.decode(ProjectDefinition.self, from: url)
+        // Later mutations use the decoded slug to select the output file.
+        guard try Self.validateSlug(project.slug) == project.slug,
+              url.lastPathComponent == "\(project.slug).json" else {
+            throw PiTaskError.validationError("Project slug does not match \(url.lastPathComponent).")
+        }
+        return project
+    }
+
     public func list(includeArchived: Bool = false) throws -> [ProjectDefinition] {
         let fm = FileManager.default
         guard fm.fileExists(atPath: paths.projectsDir.path) else { return [] }
@@ -34,7 +44,7 @@ public final class ProjectStore: Sendable {
             .filter { $0.pathExtension == "json" }
         var projects: [ProjectDefinition] = []
         for url in urls {
-            let project = try CanonicalJSON.decode(ProjectDefinition.self, from: url)
+            let project = try readProject(at: url)
             if includeArchived || !project.archived {
                 projects.append(project)
             }
@@ -50,7 +60,7 @@ public final class ProjectStore: Sendable {
         if let slug = try? Self.validateSlug(trimmed) {
             let url = fileURL(forSlug: slug)
             if FileManager.default.fileExists(atPath: url.path) {
-                return try CanonicalJSON.decode(ProjectDefinition.self, from: url)
+                return try readProject(at: url)
             }
         }
 
@@ -188,6 +198,29 @@ public final class ProjectStore: Sendable {
         )
         project.repositories.append(repo)
         project.repositories.sort { $0.slug < $1.slug }
+        project.updatedAt = ISO8601Clock.nowString(date: now)
+        try CanonicalJSON.atomicWrite(project, to: fileURL(forSlug: project.slug))
+        return project
+    }
+
+    /// A missing opener argument preserves it. Passing .some(nil) clears the override.
+    @discardableResult
+    public func updateRepository(
+        in identifier: String, repoIdentifier: String, name: String? = nil,
+        defaultOpenerId: String?? = nil, now: Date = Date()
+    ) throws -> ProjectDefinition {
+        var project = try require(identifier)
+        guard let index = project.repositories.firstIndex(where: {
+            $0.id == repoIdentifier || $0.slug == repoIdentifier.lowercased()
+        }) else {
+            throw PiTaskError.notFound("Repository '\(repoIdentifier)' not found in project '\(project.slug)'.")
+        }
+        if let name {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw PiTaskError.invalidInput("Repository name cannot be empty.") }
+            project.repositories[index].name = trimmed
+        }
+        if let defaultOpenerId { project.repositories[index].defaultOpenerId = defaultOpenerId }
         project.updatedAt = ISO8601Clock.nowString(date: now)
         try CanonicalJSON.atomicWrite(project, to: fileURL(forSlug: project.slug))
         return project

@@ -24,7 +24,8 @@ public extension GitService {
             }
         }
 
-        let fetchCount = max(1, limit) + 1
+        let pageSize = min(max(1, limit), Int.max - 1)
+        let fetchCount = pageSize + 1
         var args = [
             "log",
             "--date-order",
@@ -39,7 +40,7 @@ public extension GitService {
         if trimmedBranch.isEmpty {
             args.append("--all")
         } else {
-            args.append(trimmedBranch)
+            args.append(try Self.revisionArgument(trimmedBranch, label: "branch"))
         }
 
         let raw = (try? await runGit(repoPath, args)) ?? ""
@@ -65,9 +66,9 @@ public extension GitService {
             )
         }
 
-        let hasMore = parsed.count > limit
+        let hasMore = parsed.count > pageSize
         if hasMore {
-            parsed = Array(parsed.prefix(limit))
+            parsed = Array(parsed.prefix(pageSize))
         }
 
         return GitCommitGraphPage(
@@ -82,7 +83,7 @@ public extension GitService {
     // MARK: - Commit Detail & Changed Files
 
     func commitDetail(repoPath: String, hash: String) async throws -> GitCommitDetail {
-        let cleanHash = try TaskValidation.requireText(hash, label: "commit hash")
+        let cleanHash = try Self.revisionArgument(hash, label: "commit hash")
         let metaRaw = try await runGit(
             repoPath,
             ["show", "-s", "--format=%H%x1f%P%x1f%an%x1f%cn%x1f%aI%x1f%s%x1f%b", cleanHash]
@@ -139,7 +140,7 @@ public extension GitService {
     }
 
     func commitChangedFiles(repoPath: String, hash: String) async throws -> [GitDiffFileEntry] {
-        let cleanHash = try TaskValidation.requireText(hash, label: "commit hash")
+        let cleanHash = try Self.revisionArgument(hash, label: "commit hash")
         let raw = try await runGit(
             repoPath,
             ["diff-tree", "--no-commit-id", "--name-status", "-r", "-M", "--first-parent", "--root", cleanHash]
@@ -159,16 +160,20 @@ public extension GitService {
         let origRefPath = originalPath ?? path
 
         if staged {
-            let originalData = (try? await readBlobData(repoPath: normalizedRepo, spec: "HEAD:\(origRefPath)")) ?? Data()
-            let modifiedData = (try? await readBlobData(repoPath: normalizedRepo, spec: ":0:\(path)")) ?? Data()
+            let originalData = (try? await readBlobData(repoPath: normalizedRepo, spec: "HEAD:\(origRefPath)")) ?? .empty
+            let modifiedData = (try? await readBlobData(repoPath: normalizedRepo, spec: ":0:\(path)")) ?? .empty
             return makeDiffContent(path: path, originalData: originalData, modifiedData: modifiedData)
         } else {
             // Unstaged diff compares index (:0:path) or HEAD against working tree file
             let indexData = try? await readBlobData(repoPath: normalizedRepo, spec: ":0:\(origRefPath)")
-            let headData = try? await readBlobData(repoPath: normalizedRepo, spec: "HEAD:\(origRefPath)")
-            let originalData = indexData ?? headData ?? Data()
-            let fileURL = URL(fileURLWithPath: normalizedRepo).appendingPathComponent(path)
-            let modifiedData = (try? Data(contentsOf: fileURL)) ?? Data()
+            let originalData: Preview
+            if let indexData {
+                originalData = indexData
+            } else {
+                originalData = (try? await readBlobData(repoPath: normalizedRepo, spec: "HEAD:\(origRefPath)")) ?? .empty
+            }
+            let url = try Self.workspaceURL(root: URL(fileURLWithPath: normalizedRepo), path: path)
+            let modifiedData = FileManager.default.fileExists(atPath: url.path) ? try readPreview(url) : .empty
             return makeDiffContent(path: path, originalData: originalData, modifiedData: modifiedData)
         }
     }
@@ -181,8 +186,8 @@ public extension GitService {
     ) async throws -> GitFileDiffContent {
         let normalizedRepo = PiTaskPaths.normalizePath(repoPath).path
         let origRefPath = originalPath ?? path
-        let originalData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(hash)^:\(origRefPath)")) ?? Data()
-        let modifiedData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(hash):\(path)")) ?? Data()
+        let originalData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(hash)^:\(origRefPath)")) ?? .empty
+        let modifiedData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(hash):\(path)")) ?? .empty
         return makeDiffContent(path: path, originalData: originalData, modifiedData: modifiedData)
     }
 
@@ -195,8 +200,8 @@ public extension GitService {
     ) async throws -> GitFileDiffContent {
         let normalizedRepo = PiTaskPaths.normalizePath(repoPath).path
         let origRefPath = originalPath ?? path
-        let originalData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(baseOid):\(origRefPath)")) ?? Data()
-        let modifiedData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(sourceOid):\(path)")) ?? Data()
+        let originalData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(baseOid):\(origRefPath)")) ?? .empty
+        let modifiedData = (try? await readBlobData(repoPath: normalizedRepo, spec: "\(sourceOid):\(path)")) ?? .empty
         return makeDiffContent(path: path, originalData: originalData, modifiedData: modifiedData)
     }
 
@@ -208,23 +213,24 @@ public extension GitService {
         revision: String? = nil
     ) async throws -> GitFileReadResult {
         let normalizedRepo = PiTaskPaths.normalizePath(repoPath).path
-        let data: Data
+        let preview: Preview
         let revLabel: String?
         if let revision, !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            data = try await readBlobData(repoPath: normalizedRepo, spec: "\(revision):\(path)")
+            preview = try await readBlobData(repoPath: normalizedRepo, spec: "\(revision):\(path)")
             revLabel = String(revision.prefix(8))
         } else {
-            let fileURL = URL(fileURLWithPath: normalizedRepo).appendingPathComponent(path)
-            data = try Data(contentsOf: fileURL)
+            let fileURL = try Self.workspaceURL(root: URL(fileURLWithPath: normalizedRepo), path: path)
+            preview = try readPreview(fileURL)
             revLabel = nil
         }
 
-        if data.count > Self.maxPreviewBytes {
+        let data = preview.data
+        if preview.size > Self.maxPreviewBytes {
             return GitFileReadResult(
                 path: path,
                 content: "",
                 isBinary: false,
-                notice: "文件较大（\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))），暂不在内置预览中加载，请使用外部编辑器打开。",
+                notice: "文件较大（\(ByteCountFormatter.string(fromByteCount: preview.size, countStyle: .file))），暂不在内置预览中加载，请使用外部编辑器打开。",
                 revisionLabel: revLabel
             )
         }
@@ -257,9 +263,7 @@ public extension GitService {
         showIgnored: Bool = false
     ) async throws -> [GitDirectoryEntry] {
         let normalizedRepo = PiTaskPaths.normalizePath(repoPath).path
-        let dirURL = directory.isEmpty
-            ? URL(fileURLWithPath: normalizedRepo, isDirectory: true)
-            : URL(fileURLWithPath: normalizedRepo, isDirectory: true).appendingPathComponent(directory, isDirectory: true)
+        let dirURL = try Self.workspaceURL(root: URL(fileURLWithPath: normalizedRepo, isDirectory: true), path: directory)
 
         let fm = FileManager.default
         let items = try fm.contentsOfDirectory(
@@ -343,8 +347,8 @@ public extension GitService {
     }
 
     func compareBranches(repoPath: String, source: String, target: String) async throws -> GitBranchCompareResult {
-        let cleanSource = try TaskValidation.requireText(source, label: "source branch")
-        let cleanTarget = try TaskValidation.requireText(target, label: "target branch")
+        let cleanSource = try Self.revisionArgument(source, label: "source branch")
+        let cleanTarget = try Self.revisionArgument(target, label: "target branch")
 
         let sourceOid = try await runGit(repoPath, ["rev-parse", cleanSource])
         let baseOid = (try? await runGit(repoPath, ["merge-base", cleanTarget, cleanSource])) ?? cleanTarget
@@ -406,12 +410,34 @@ public extension GitService {
 
     // MARK: - Private Helpers
 
-    private func readBlobData(repoPath: String, spec: String) async throws -> Data {
-        let output = try await runGitProcess(repoPath, ["show", spec])
-        guard output.exitCode == 0 else {
-            throw PiTaskError.ioError("git show \(spec) failed")
+    private struct Preview {
+        let size: Int64
+        let data: Data
+        static let empty = Preview(size: 0, data: Data())
+    }
+
+    private func readPreview(_ url: URL) throws -> Preview {
+        let metadata = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard metadata.isRegularFile == true else { throw PiTaskError.invalidInput("Expected a regular file.") }
+        let size = Int64(metadata.fileSize ?? 0)
+        if size > Self.maxPreviewBytes { return Preview(size: size, data: Data()) }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let data = try file.read(upToCount: Self.maxPreviewBytes + 1) ?? Data()
+        return Preview(size: Int64(data.count), data: data)
+    }
+
+    private func readBlobData(repoPath: String, spec: String) async throws -> Preview {
+        guard !spec.hasPrefix("-"), !spec.contains("\0") else { throw PiTaskError.invalidInput("Invalid Git object.") }
+        // Resolve once to an immutable object so a branch/index update between
+        // the size check and the read cannot silently substitute another blob.
+        let oid = try await runGit(repoPath, ["rev-parse", "--verify", spec])
+        let rawSize = try await runGit(repoPath, ["cat-file", "-s", oid])
+        guard let size = Int64(rawSize), size >= 0 else {
+            throw PiTaskError.ioError("Invalid Git object size.")
         }
-        return output.stdout
+        if size > Self.maxPreviewBytes { return Preview(size: size, data: Data()) }
+        return Preview(size: size, data: try await runGitRaw(repoPath, ["cat-file", "blob", oid]))
     }
 
     private func runGitCheckIgnore(repoPath: String, paths: [String]) async throws -> String {
@@ -428,8 +454,8 @@ public extension GitService {
         return sample.contains(0)
     }
 
-    private func makeDiffContent(path: String, originalData: Data, modifiedData: Data) -> GitFileDiffContent {
-        if originalData.count > Self.maxPreviewBytes || modifiedData.count > Self.maxPreviewBytes {
+    private func makeDiffContent(path: String, originalData original: Preview, modifiedData modified: Preview) -> GitFileDiffContent {
+        if original.size > Self.maxPreviewBytes || modified.size > Self.maxPreviewBytes {
             return GitFileDiffContent(
                 path: path,
                 original: "",
@@ -438,6 +464,8 @@ public extension GitService {
                 notice: "文件较大，暂不在内置 Diff 中加载。"
             )
         }
+        let originalData = original.data
+        let modifiedData = modified.data
         if isLikelyBinary(originalData) || isLikelyBinary(modifiedData) {
             return GitFileDiffContent(
                 path: path,

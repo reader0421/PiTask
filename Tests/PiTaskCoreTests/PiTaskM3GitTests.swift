@@ -53,6 +53,34 @@ struct PiTaskM3GitTests {
         #expect(matches.contains { $0.path == "notes.md" && $0.lineNumber == 2 })
     }
 
+    @Test func repositoryPreviewAndLiteralPathSelection() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let root = parent.appendingPathComponent("repo")
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try runShell("git init && git config user.email test@pitask.dev && git config user.name PiTask", cwd: root)
+        let git = GitService()
+        let named = "a[1].txt"
+        try Data("original".utf8).write(to: root.appendingPathComponent(named))
+        try Data("another".utf8).write(to: root.appendingPathComponent("a1.txt"))
+        try await git.stage(repoPath: root.path, paths: [named])
+        #expect(try await git.listFiles(repoPath: root.path) == [named])
+        let staged = try await git.workingFilePair(repoPath: root.path, path: named, staged: true)
+        #expect(staged.modified == "original")
+        try Data(repeating: 65, count: 1_500_001).write(to: root.appendingPathComponent("large"))
+        try await git.stage(repoPath: root.path, paths: ["large"])
+        _ = try await git.commit(repoPath: root.path, message: "Test")
+        for revision in [nil, "HEAD"] as [String?] {
+            let result = try await git.readRepositoryFile(repoPath: root.path, path: "large", revision: revision)
+            #expect(result.notice != nil && result.content.isEmpty)
+        }
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: parent)
+        await #expect(throws: PiTaskError.self) { try await git.listDirectory(repoPath: root.path, directory: "link") }
+        await #expect(throws: PiTaskError.self) { try await git.readRepositoryFile(repoPath: root.path, path: "../file") }
+        await #expect(throws: PiTaskError.self) { try await git.checkout(repoPath: root.path, branch: "--help") }
+    }
+
     private func runShell(_ cmd: String, cwd: URL) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")

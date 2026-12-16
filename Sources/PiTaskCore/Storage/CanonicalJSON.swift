@@ -56,13 +56,12 @@ public enum CanonicalJSON {
             throw PiTaskError.ioError("Failed to create parent directory \(parent.path): \(error.localizedDescription)")
         }
 
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let tmpURL = parent.appendingPathComponent(".\(url.lastPathComponent).tmp.\(pid).\(UUID().uuidString)")
+        // Foundation already writes a sibling temporary file and atomically
+        // renames it. A second replaceItemAt adds file coordination to every
+        // export and can stall concurrent workspace initialization.
         do {
-            try data.write(to: tmpURL, options: .atomic)
-            _ = try fm.replaceItemAt(url, withItemAt: tmpURL, backupItemName: nil, options: [])
+            try data.write(to: url, options: .atomic)
         } catch {
-            try? fm.removeItem(at: tmpURL)
             throw PiTaskError.ioError("Failed to atomically write \(url.path): \(error.localizedDescription)")
         }
     }

@@ -6,8 +6,8 @@ import SwiftUI
 @MainActor
 final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
     private var windowObservers: [NSObjectProtocol] = []
-    private var isStoppingRemoteBridge = false
-    weak var appState: PiTaskAppState?
+    private var isTerminating = false
+    let appState = PiTaskAppState()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Force floating overlay scrollbars globally (no legacy gray track gutter)
@@ -29,15 +29,14 @@ final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !isStoppingRemoteBridge else { return .terminateLater }
-        if let active = appState?.liveActiveTasks, !active.isEmpty, !confirmQuitting(active) {
+        guard !isTerminating else { return .terminateLater }
+        let active = appState.liveActiveTasks
+        if !active.isEmpty, !confirmQuitting(active) {
             return .terminateCancel
         }
-        guard let bridge = appState?.remoteReplyBridge,
-              bridge.enabled || bridge.status == .stopping else { return .terminateNow }
-        isStoppingRemoteBridge = true
+        isTerminating = true
         Task {
-            await bridge.shutdown()
+            await appState.prepareForTermination()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -87,7 +86,7 @@ final class PiTaskAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct PiTaskApp: App {
     @NSApplicationDelegateAdaptor(PiTaskAppDelegate.self) private var appDelegate
-    @State private var appState = PiTaskAppState()
+    private var appState: PiTaskAppState { appDelegate.appState }
 
     init() {
         UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
@@ -98,9 +97,6 @@ struct PiTaskApp: App {
             TaskWorkspaceWindowView(appState: appState)
                 .modifier(TemporarySessionHotKeyHost(appState: appState))
                 .pitaskWindowChrome()
-                .onAppear {
-                    appDelegate.appState = appState
-                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)

@@ -74,7 +74,7 @@ public final class PiTaskAppState {
     public var allTaskTree: [TaskTreeNode] = []
     public var allTasks: [TaskRecord] = []
     // Reference and inbox targets are independent of sidebar filters.
-    private(set) var taskDirectory: [TaskRecord] = []
+    var taskDirectory: [TaskRecord] = []
     public var allInboxItems: [InboxMessage] = []
     public var allLogStreams: [LogStreamRecord] = []
     public var allSubscriptions: [TaskSubscriptionRecord] = []
@@ -86,6 +86,11 @@ public final class PiTaskAppState {
     public var selectedTaskId: String? {
         didSet {
             if selectedTaskId != oldValue {
+                // A rapid switch can discard an unobserved read. Keep an active
+                // buffer if local submissions or live updates already arrived.
+                if let oldValue, timelineLoads[oldValue] != nil, timelineByTask[oldValue]?.isEmpty == true {
+                    evictTimeline(oldValue)
+                }
                 if let newId = selectedTaskId {
                     if isTemporarySession(newId) { touchTemporarySession(newId, message: nil) }
                 }
@@ -99,7 +104,8 @@ public final class PiTaskAppState {
     // Selected Task Detail & Stream State
     public var activeBrief: TaskBrief?
     public var activeTaskCheckpoints: [CheckpointRecord] = []
-    public var activeListsRecords: [Int64: [ListRecordItem]] = [:]
+    var listRefreshGeneration: UInt = 0
+    @ObservationIgnored var timelineLoads: [String: Task<Void, Never>] = [:]
     public internal(set) var timelineByTask = StreamTimelineCache()
     var retryProgressByTask: [String: String] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
@@ -231,9 +237,10 @@ public final class PiTaskAppState {
     }
 
     public init() {
+        var snapshotError: Error?
         do {
             let environment = try PiTaskEnvironment()
-            _ = try environment.initializeWorkspace()
+            _ = try environment.initializeWorkspace { snapshotError = $0 }
             self.env = environment
         } catch {
             fatalError("Failed to initialize PiTaskEnvironment: \(error)")
@@ -265,25 +272,24 @@ public final class PiTaskAppState {
         remoteReplyBridge.setApprovalsEnabled(UserDefaults.standard.bool(forKey: Self.remoteApprovalsEnabledKey))
         remoteReplyBridge.setEnabled(UserDefaults.standard.bool(forKey: Self.remoteReplyEnabledKey))
 
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            MainActor.assumeIsolated {
-                self.sessionHotKey.disable()
-                self.remoteReplyBridge.setEnabled(false)
-                self.subscriptionSweepTask?.cancel()
-                self.ipcServer?.stop()
-                self.cleanupEphemeralPromptInspectFiles()
-            }
-            Task {
-                await self.scheduler.stopTicker()
-                await self.wakeCoordinator.cancelAll()
-                await self.runtime.shutdownAll()
-            }
-        }
+        if let snapshotError { errorBanner = snapshotError.localizedDescription }
+    }
+
+    /// AppKit defers termination until the owned child processes are stopped.
+    func prepareForTermination() async {
+        sessionHotKey.disable()
+        subscriptionSweepTask?.cancel()
+        for load in timelineLoads.values { load.cancel() }
+        timelineLoads.removeAll()
+        runtimeEventTask?.cancel()
+        ipcServer?.stop()
+        cleanupEphemeralPromptInspectFiles()
+        async let bridge: Void = remoteReplyBridge.shutdown()
+        async let streams: Void = runtime.shutdownAll()
+        async let jobs: Void = scheduler.shutdown()
+        async let scripts: Void = hooks.shutdown()
+        await wakeCoordinator.cancelAll()
+        _ = await (bridge, streams, jobs, scripts)
     }
 
     // MARK: - Computed Status Counters (MenuBar & Badges)
@@ -360,139 +366,6 @@ public final class PiTaskAppState {
 
     public var activeListsCount: Int {
         allLists.filter { $0.list.state == .active }.count
-    }
-
-    // MARK: - Reloading
-
-    public func reloadAll() {
-        do {
-            var loadedConfig = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
-            let hasLegacyOrMissingBuiltIn = loadedConfig.openers.contains { item in
-                (item.id == "vscode" && item.command == "code")
-                    || (item.id == "cursor" && item.command == "cursor")
-                    || (item.id == "zed" && item.command == "zed")
-                    || !item.isAvailableOnCurrentMac()
-            }
-            if hasLegacyOrMissingBuiltIn {
-                loadedConfig.reconcileInstalledOpeners()
-                try? loadedConfig.save(to: env.paths)
-            }
-            config = loadedConfig
-            projects = try env.projects.list(includeArchived: true)
-            temporarySessions = try env.sessions.list()
-            let projectIdFilter: String?
-            switch projectFilter {
-            case .all: projectIdFilter = nil
-            case .none: projectIdFilter = ""
-            case let .project(pid): projectIdFilter = pid
-            }
-            let includeArchived = (statusFilter == .archived)
-            let fullTree = try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: true)
-            allTaskTree = fullTree
-            allTasks = try env.tasks.listTasks(projectId: projectIdFilter)
-            taskDirectory = try projectIdFilter == nil ? allTasks : env.tasks.listTasks()
-            allInboxItems = (try? env.tasks.listAllInbox(limit: 500)) ?? []
-            allLogStreams = (try? env.logs.list(includeArchived: true)) ?? []
-            allSubscriptions = (try? env.subscriptions.list(limit: 500)) ?? []
-            allTodos = (try? env.todos.list()) ?? []
-            allLists = (try? env.lists.listAll(includeArchived: true)) ?? []
-            syncPersistedNeedsReview()
-            let rawTree = includeArchived ? fullTree : try env.tasks.buildTree(projectId: projectIdFilter, includeArchived: false)
-            taskTree = filterTree(rawTree, by: statusFilter)
-            allSecretSlots = try env.secrets.list()
-            lastRefreshedAt = ISO8601Clock.nowString()
-
-            if selectedTaskId == nil, let first = taskTree.first ?? allTaskTree.first {
-                selectedTaskId = first.task.id
-            } else {
-                reloadSelectedTaskContext()
-            }
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func loadTaskBrief(taskId: String) -> TaskBrief? {
-        if activeBrief?.task.id == taskId {
-            return activeBrief
-        }
-        return try? env.workspaceBrief(taskId)
-    }
-
-    private func loadTimelineIfNeeded(_ taskId: String) {
-        guard timelineByTask[taskId] == nil else { return }
-        let store = runtime.segmentStore
-        do {
-            try timelineByTask.loadIfNeeded(taskId) { try store.loadSplicedTimeline(taskId: taskId) }
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func reloadSelectedTaskContext() {
-        referencedProjectIds = []
-        guard let taskId = selectedTaskId else {
-            activeBrief = nil
-            activeTaskCheckpoints = []
-            activeListsRecords = [:]
-            return
-        }
-        do {
-            let brief = try env.workspaceBrief(taskId)
-            activeBrief = brief
-            let extra = try env.sessions.projectIds(for: taskId)
-            referencedProjectIds = (brief.task.projectId.isEmpty ? [] : [brief.task.projectId]) + extra.filter { $0 != brief.task.projectId }
-            activeTaskCheckpoints = isTemporarySession(taskId) ? [] : (try? env.tasks.listCheckpoints(taskId: taskId, limit: 500)) ?? brief.recentCheckpoints
-            var recordsMap: [Int64: [ListRecordItem]] = [:]
-            for list in brief.activeLists {
-                recordsMap[list.id] = (try? env.lists.listItems(listId: list.id)) ?? []
-            }
-            activeListsRecords = recordsMap
-            loadTimelineIfNeeded(taskId)
-        } catch {
-            if activeBrief?.task.id != taskId { activeBrief = nil }
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    private func syncPersistedNeedsReview() {
-        for task in allTasks {
-            if task.status == .done || task.status == .archived {
-                if taskAttentionByTask[task.id] == .completed || taskAttentionByTask[task.id] == .errored {
-                    taskAttentionByTask.removeValue(forKey: task.id)
-                }
-            } else if task.needsReview && taskAttentionByTask[task.id] == nil {
-                taskAttentionByTask[task.id] = .completed
-            }
-        }
-        for session in temporarySessions {
-            if session.needsReview && taskAttentionByTask[session.id] == nil {
-                taskAttentionByTask[session.id] = .completed
-            }
-        }
-    }
-
-    private func filterTree(_ nodes: [TaskTreeNode], by filter: TaskStatusFilter) -> [TaskTreeNode] {
-        nodes.compactMap { node in
-            let matches: Bool
-            switch filter {
-            case .activeAndTodo: matches = (node.task.status == .active || node.task.status == .todo)
-            case .needsReview:
-                matches = (node.task.status == .active || node.task.status == .todo)
-                    && (needsReview(for: node.task.id)
-                        || taskAttentionByTask[node.task.id] == .needsInput
-                        || taskAttentionByTask[node.task.id] == .secretRequested)
-            case .done: matches = (node.task.status == .done)
-            case .archived: matches = (node.task.status == .archived)
-            }
-            let filteredKids = filterTree(node.children, by: filter)
-            if matches || !filteredKids.isEmpty {
-                var copy = node
-                copy.children = filteredKids
-                return copy
-            }
-            return nil
-        }
     }
 
     // MARK: - Task & Milestone Actions
@@ -612,214 +485,6 @@ public final class PiTaskAppState {
         }
     }
 
-    // MARK: - Live Log Streams
-
-    @discardableResult
-    public func createLogStream(taskId: String, title: String, command: String = "") -> LogStreamRecord? {
-        do {
-            let rec = try env.logs.create(taskId: taskId, title: title, command: command)
-            reloadAll()
-            return rec
-        } catch {
-            errorBanner = error.localizedDescription
-            return nil
-        }
-    }
-
-    public func updateLogStreamStatus(id: String, status: LogStreamStatus) {
-        do {
-            _ = try env.logs.update(id: id, status: status)
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func deleteLogStream(id: String) {
-        do {
-            try env.logs.delete(id: id, removeFile: true)
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func addCheckpoint(taskId: String, summary: String, level: CheckpointLevel = .ok, pct: Int?) {
-        do {
-            _ = try env.tasks.addCheckpoint(taskId: taskId, summary: summary, level: level, pct: pct, actor: "user")
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func addTodo(taskId: String?, title: String, projectId: String? = nil, dueAt: String = "") {
-        do {
-            let resolvedProjectId = projectId ?? (taskId != nil ? (activeBrief?.task.projectId ?? "") : "")
-            _ = try env.todos.add(
-                title: title,
-                taskId: (taskId?.isEmpty == true) ? nil : taskId,
-                projectId: resolvedProjectId,
-                dueAt: dueAt,
-                actor: "user"
-            )
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func completeTodo(id: String) {
-        updateTodoStatus(id: id, status: .done)
-    }
-
-    public func updateTodoStatus(id: String, status: TodoStatus) {
-        do {
-            _ = try env.todos.updateStatus(id: id, status: status)
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func loadListItems(listId: Int64, includeArchived: Bool = false) -> [ListRecordItem] {
-        (try? env.lists.listItems(listId: listId, includeArchived: includeArchived)) ?? []
-    }
-
-    public func loadListRevisions(listId: Int64, limit: Int = 150) -> [ListRevisionRecord] {
-        (try? env.lists.listRevisions(listId: listId, limit: limit)) ?? []
-    }
-
-    @discardableResult
-    public func upsertListItem(listId: Int64, recordId: Int64? = nil, data: [String: JSONValue]) -> Bool {
-        do {
-            _ = try env.lists.upsertItem(listId: listId, recordId: recordId, data: data, actor: "user")
-            activeListsRecords[listId] = loadListItems(listId: listId)
-            reloadAll()
-            return true
-        } catch {
-            errorBanner = error.localizedDescription
-            return false
-        }
-    }
-
-    @discardableResult
-    public func archiveListItem(listId: Int64, recordId: Int64) -> Bool {
-        do {
-            try env.lists.archiveItem(listId: listId, recordId: recordId, actor: "user")
-            activeListsRecords[listId] = loadListItems(listId: listId)
-            reloadAll()
-            return true
-        } catch {
-            errorBanner = error.localizedDescription
-            return false
-        }
-    }
-
-    public func listStats(listId: Int64, groupBy: String? = nil) -> ListStats? {
-        try? env.lists.stats(listId: listId, groupBy: groupBy)
-    }
-
-    public func archiveList(listId: Int64) {
-        do {
-            _ = try env.lists.archiveList(listId: listId, actor: "user")
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    // MARK: - Subscription Channel Actions
-
-    @discardableResult
-    public func createSubscription(
-        taskId: String,
-        title: String,
-        mode: SubscriptionMode = .oneshot,
-        ttlSeconds: Int = 7200,
-        onTimeout: SubscriptionTimeoutBehavior = .notify,
-        resumeHint: String = "",
-        matchRef: String = "",
-        maxDeliveries: Int = 30
-    ) -> TaskSubscriptionRecord? {
-        do {
-            let rec = try env.subscriptions.create(
-                taskId: taskId,
-                title: title,
-                mode: mode,
-                ttlSeconds: ttlSeconds,
-                onTimeout: onTimeout,
-                resumeHint: resumeHint,
-                matchRef: matchRef,
-                maxDeliveries: maxDeliveries
-            )
-            reloadAll()
-            return rec
-        } catch {
-            errorBanner = error.localizedDescription
-            return nil
-        }
-    }
-
-    public func emitSubscription(
-        id: String,
-        summary: String,
-        level: CheckpointLevel = .ok,
-        payloadJson: String = "",
-        closeChannel: Bool = false,
-        actor: String = "user"
-    ) {
-        do {
-            let result = try env.subscriptions.emit(
-                subscriptionId: id,
-                summary: summary,
-                level: level,
-                payloadJson: payloadJson,
-                closeChannel: closeChannel,
-                actor: actor
-            )
-            reloadAll()
-            Task {
-                _ = await self.wakeCoordinator.handleSubscriptionDelivery(result)
-            }
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func cancelSubscription(id: String) {
-        do {
-            _ = try env.subscriptions.cancel(id: id)
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func loadSubscriptionDeliveries(subscriptionId: String, limit: Int = 50) -> [SubscriptionDeliveryRecord] {
-        (try? env.subscriptions.listDeliveries(subscriptionId: subscriptionId, limit: limit)) ?? []
-    }
-
-    public func cleanExpiredLogStreams() {
-        let reconciled = (try? env.logs.reconcileExitedProcesses()) ?? 0
-        let purged = (try? env.logs.purgeExpired(olderThanDays: logRetentionDays)) ?? 0
-        if reconciled > 0 || purged > 0 {
-            reloadAll()
-        }
-    }
-
-    public func purgeFinishedLogStreams(taskId: String? = nil) {
-        do {
-            _ = try env.logs.reconcileExitedProcesses()
-            let removed = try env.logs.purgeFinished(taskId: taskId)
-            if removed > 0 {
-                reloadAll()
-            }
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
     private func startSubscriptionExpirySweeper() {
         subscriptionSweepTask?.cancel()
         subscriptionSweepTask = Task { [weak self] in
@@ -852,7 +517,7 @@ public final class PiTaskAppState {
         loadTimelineIfNeeded(taskId)
         let id = "user-\(UUID().uuidString)"
         timelineByTask.expectEcho(taskId, id: id, text: Self.stripPiImageDimensionNotes(text))
-        timelineByTask.append(to: taskId, .message(id: id, segmentIndex: activeBrief?.activeSegmentIndex ?? 1,
+        timelineByTask.append(to: taskId, .message(id: id, segmentIndex: streamSegmentIndex(for: taskId),
             role: "user", text: text, thinking: "", images: images, timestamp: ISO8601Clock.nowString()))
         return id
     }
@@ -887,7 +552,7 @@ public final class PiTaskAppState {
             executeExtensionCommand(taskId: taskId, commandText: trimmed)
             return
         }
-        let segIdx = activeBrief?.activeSegmentIndex ?? 1
+        let segIdx = streamSegmentIndex(for: taskId)
         let echo = appendSubmission(taskId, trimmed, images)
 
         if isTemporarySession(taskId) {
@@ -933,18 +598,26 @@ public final class PiTaskAppState {
         selectedThinkingLevel = snap.thinkingLevel
     }
 
+    @ObservationIgnored private var statsRequests: [String: UUID] = [:]
+
     public func refreshSessionStats(for taskId: String) {
+        let request = UUID()
+        statsRequests[taskId] = request
         Task {
-            guard let sess = try? await runtime.session(for: taskId) else { return }
-            if var stats = try? await sess.getSessionStats() {
-                let metrics = runtime.segmentStore.activeSegmentRelayMetrics(taskId: taskId)
-                stats.compactionCountSinceRelay = metrics.compactionCount
-                stats.segmentStartedAt = metrics.startedAt
-                stats.taskTotal = runtime.segmentStore.computeTaskCumulativeStats(taskId: taskId)
-                self.sessionStatsByTask[taskId] = stats
-                if self.selectedTaskId == taskId && stats.contextWindow > 0 {
-                    self.currentContextWindow = stats.contextWindow
-                }
+            defer {
+                if statsRequests[taskId] == request { statsRequests[taskId] = nil }
+            }
+            guard let session = try? await runtime.session(for: taskId),
+                  var stats = try? await session.getSessionStats(), statsRequests[taskId] == request else { return }
+            let store = runtime.segmentStore
+            let metrics = await Task.detached(priority: .utility) { store.sessionMetrics(taskId: taskId) }.value
+            guard statsRequests[taskId] == request else { return }
+            stats.compactionCountSinceRelay = metrics.compactionCount
+            stats.segmentStartedAt = metrics.startedAt
+            stats.taskTotal = metrics.total
+            sessionStatsByTask[taskId] = stats
+            if selectedTaskId == taskId && stats.contextWindow > 0 {
+                currentContextWindow = stats.contextWindow
             }
         }
     }
@@ -964,7 +637,6 @@ public final class PiTaskAppState {
                 async let stateSnap = sess.getStateSnapshot()
                 async let models = sess.getAvailableModels()
                 async let commands = sess.getCommands()
-                async let stats = sess.getSessionStats()
 
                 let snap = try await stateSnap
                 let fetchedModels = try await models
@@ -977,12 +649,7 @@ public final class PiTaskAppState {
                 }
                 self.availableCommands = fetchedCommands
 
-                if var fetchedStats = try? await stats {
-                    let metrics = runtime.segmentStore.activeSegmentRelayMetrics(taskId: taskId)
-                    fetchedStats.compactionCountSinceRelay = metrics.compactionCount
-                    fetchedStats.segmentStartedAt = metrics.startedAt
-                    self.sessionStatsByTask[taskId] = fetchedStats
-                }
+                self.refreshSessionStats(for: taskId)
             } catch {
                 self.errorBanner = error.localizedDescription
             }
@@ -1358,225 +1025,6 @@ public final class PiTaskAppState {
         reloadAll()
     }
 
-    // MARK: - Code Workspace (Multi-Repo Scan, Openers & Repo Management)
-
-    public var abnormalRepoCount: Int {
-        repoScanItems.filter { $0.status.isAbnormal }.count
-    }
-
-    public func findProjectAndRepo(byRepoID repoID: String) -> (project: ProjectDefinition, repo: RepositoryDefinition)? {
-        for proj in projects {
-            if let repo = proj.repositories.first(where: { $0.id == repoID }) {
-                return (proj, repo)
-            }
-        }
-        return nil
-    }
-
-    public func scanAllRepositories(fetchRemote: Bool = false) async {
-        guard !isScanningRepos else { return }
-        isScanningRepos = true
-        defer { isScanningRepos = false }
-
-        let pairs: [(ProjectDefinition, RepositoryDefinition)] = projects.flatMap { p in
-            p.repositories.map { (p, $0) }
-        }
-        let gitService = self.git
-        let results: [RepoScanItem] = await withTaskGroup(of: RepoScanItem?.self) { group in
-            for (proj, repo) in pairs {
-                group.addTask {
-                    if fetchRemote {
-                        _ = try? await gitService.fetch(repoPath: repo.path)
-                    }
-                    guard let status = try? await gitService.status(repoPath: repo.path) else {
-                        return nil
-                    }
-                    return RepoScanItem(
-                        projectId: proj.id,
-                        projectSlug: proj.slug,
-                        projectName: proj.name,
-                        repositoryId: repo.id,
-                        repositorySlug: repo.slug,
-                        repositoryName: repo.name,
-                        path: repo.path,
-                        status: status
-                    )
-                }
-            }
-            var items: [RepoScanItem] = []
-            for await item in group {
-                if let item { items.append(item) }
-            }
-            return items
-        }
-        repoScanItems = results.sorted { ($0.projectSlug, $0.repositorySlug) < ($1.projectSlug, $1.repositorySlug) }
-    }
-
-    public func gitService() -> GitService {
-        git
-    }
-
-    public func updateRepositoryScanStatus(project: ProjectDefinition, repository: RepositoryDefinition, status: GitStatusReport) {
-        updateRepositoryScanStatus(repoID: repository.id, status: status)
-    }
-
-    public func updateRepositoryScanStatus(repoID: String, status: GitStatusReport) {
-        if let idx = repoScanItems.firstIndex(where: { $0.repositoryId == repoID }) {
-            repoScanItems[idx].status = status
-        } else if let found = findProjectAndRepo(byRepoID: repoID) {
-            repoScanItems.append(RepoScanItem(
-                projectId: found.project.id,
-                projectSlug: found.project.slug,
-                projectName: found.project.name,
-                repositoryId: found.repo.id,
-                repositorySlug: found.repo.slug,
-                repositoryName: found.repo.name,
-                path: found.repo.path,
-                status: status
-            ))
-        }
-    }
-
-    public func recordRepoWindowUsage(repo: RepositoryDefinition, project: ProjectDefinition) {
-        let nowStr = ISO8601Clock.nowString()
-        _ = try? env.db.execute(
-            """
-            INSERT INTO repo_usage (repo_id, project_id, last_opened_at, open_count_24h)
-            VALUES (?, ?, ?, 1)
-            ON CONFLICT(repo_id) DO UPDATE SET
-                last_opened_at = excluded.last_opened_at,
-                open_count_24h = repo_usage.open_count_24h + 1;
-            """,
-            bindings: [.text(repo.id), .text(project.id), .text(nowStr)]
-        )
-    }
-
-    public func copyToClipboard(_ text: String, label: String? = nil) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    public func openRepository(_ repo: RepositoryDefinition, project: ProjectDefinition, openerId: String? = nil) {
-        let chosenID = (openerId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? repo.defaultOpenerId
-            ?? config.defaultOpenerId
-        guard let opener = config.openers.first(where: { $0.id == chosenID }) ?? config.openers.first else {
-            errorBanner = "未找到可用的外部编辑器 Opener"
-            return
-        }
-        guard opener.isAvailableOnCurrentMac() else {
-            errorBanner = "本机未安装「\(opener.name)」，请在 Opener 设置中重新探测或更换默认编辑器。"
-            return
-        }
-        guard let bin = ShellEnvironmentResolver.shared.resolveExecutable(opener.command) else {
-            errorBanner = "找不到外部命令：\(opener.command)"
-            return
-        }
-        let args = opener.args.map {
-            $0.replacingOccurrences(of: "{{path}}", with: repo.path)
-                .replacingOccurrences(of: "{path}", with: repo.path)
-        }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = args
-        proc.environment = ShellEnvironmentResolver.shared.childEnvironment()
-        do {
-            try proc.run()
-            recordRepoWindowUsage(repo: repo, project: project)
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func redetectInstalledOpeners() {
-        config.reconcileInstalledOpeners()
-        try? config.save(to: env.paths)
-    }
-
-    public func setGlobalDefaultOpener(_ openerId: String) {
-        config.defaultOpenerId = openerId
-        try? config.save(to: env.paths)
-    }
-
-    public func setRepositoryDefaultOpener(projectRef: String, repoID: String, openerID: String?) {
-        guard var proj = try? env.projects.require(projectRef),
-              let idx = proj.repositories.firstIndex(where: { $0.id == repoID })
-        else { return }
-        proj.repositories[idx].defaultOpenerId = openerID
-        proj.updatedAt = ISO8601Clock.nowString()
-        try? CanonicalJSON.atomicWrite(proj, to: env.paths.projectsDir.appendingPathComponent("\(proj.slug).json"))
-        reloadAll()
-    }
-
-    public func saveOpener(_ opener: OpenerDefinition) {
-        if let idx = config.openers.firstIndex(where: { $0.id == opener.id }) {
-            config.openers[idx] = opener
-        } else {
-            config.openers.append(opener)
-        }
-        try? config.save(to: env.paths)
-    }
-
-    public func removeOpener(id: String) {
-        config.openers.removeAll { $0.id == id }
-        if config.defaultOpenerId == id, let first = config.openers.first {
-            config.defaultOpenerId = first.id
-        }
-        try? config.save(to: env.paths)
-    }
-
-    @discardableResult
-    public func addProjectRepository(projectRef: String, path: String, name: String?, slug: String?) -> RepositoryDefinition? {
-        do {
-            let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
-            let dirName = URL(fileURLWithPath: trimmedPath).lastPathComponent
-            let cleanSlug = (slug?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-                ?? dirName.lowercased().replacingOccurrences(of: " ", with: "-").filter { "abcdefghijklmnopqrstuvwxyz0123456789-_".contains($0) }
-            let resolvedSlug = cleanSlug.isEmpty ? "repo-\(Int.random(in: 100...999))" : cleanSlug
-            let resolvedName = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? dirName
-            let updated = try env.projects.addRepository(to: projectRef, slug: resolvedSlug, name: resolvedName, path: trimmedPath)
-            hooks.dispatch(event: "project.updated", projectId: updated.id, payload: [
-                "action": .string("repo_added"),
-                "project_id": .string(updated.id),
-                "project_slug": .string(updated.slug),
-                "repository_count": .number(Double(updated.repositories.count)),
-            ])
-            reloadAll()
-            return updated.repositories.first { $0.slug == resolvedSlug.lowercased() }
-        } catch {
-            errorBanner = error.localizedDescription
-            return nil
-        }
-    }
-
-    public func removeProjectRepository(projectRef: String, repoRef: String) {
-        do {
-            let updated = try env.projects.removeRepository(from: projectRef, repoIdentifier: repoRef)
-            hooks.dispatch(event: "project.updated", projectId: updated.id, payload: [
-                "action": .string("repo_removed"),
-                "project_id": .string(updated.id),
-                "project_slug": .string(updated.slug),
-                "repository_count": .number(Double(updated.repositories.count)),
-            ])
-            repoScanItems.removeAll { $0.repositoryId == repoRef || $0.repositorySlug == repoRef }
-            reloadAll()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    public func renameProjectRepository(projectRef: String, repoID: String, newName: String) {
-        guard var proj = try? env.projects.require(projectRef),
-              let idx = proj.repositories.firstIndex(where: { $0.id == repoID || $0.slug == repoID })
-        else { return }
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        proj.repositories[idx].name = trimmed
-        proj.updatedAt = ISO8601Clock.nowString()
-        try? CanonicalJSON.atomicWrite(proj, to: env.paths.projectsDir.appendingPathComponent("\(proj.slug).json"))
-        reloadAll()
-    }
-
     // MARK: - Managed Remote Replies
 
     func setRemoteReplyEnabled(_ enabled: Bool) {
@@ -1742,15 +1190,15 @@ public final class PiTaskAppState {
             }
             if role == "user", timelineByTask.consumeEcho(taskId, text: Self.stripPiImageDimensionNotes(text)) { return }
             if !text.isEmpty || !thinking.isEmpty {
-                timelineByTask.append(to: taskId, .message(id: "msg-\(UUID().uuidString)", segmentIndex: activeBrief?.activeSegmentIndex ?? 1,
+                timelineByTask.append(to: taskId, .message(id: "msg-\(UUID().uuidString)", segmentIndex: streamSegmentIndex(for: taskId),
                     role: role, text: text, thinking: thinking, images: [], timestamp: ISO8601Clock.nowString()))
             }
 
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
-            let segIdx = activeBrief?.activeSegmentIndex ?? 1
+            let segIdx = streamSegmentIndex(for: taskId)
             timelineByTask.append(to: taskId,
                 .toolActivity(
-                    id: "tool-\(callId)",
+                    id: "seg\(segIdx)-tool-\(callId)",
                     segmentIndex: segIdx,
                     toolName: toolName,
                     summary: "Running…",
@@ -1762,8 +1210,8 @@ public final class PiTaskAppState {
             )
 
         case let .toolCompleted(taskId, callId, toolName, isPiTaskTool, isError, resultText, images):
-            let entryId = "tool-\(callId)"
-            let segIdx = activeBrief?.activeSegmentIndex ?? 1
+            let segIdx = streamSegmentIndex(for: taskId)
+            let entryId = "seg\(segIdx)-tool-\(callId)"
             let entry = StreamTimelineEntry.toolActivity(
                 id: entryId,
                 segmentIndex: segIdx,
@@ -1804,7 +1252,7 @@ public final class PiTaskAppState {
             } else if req.method == "notify" {
                 let text = (req.message ?? req.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
-                    let segIdx = activeBrief?.activeSegmentIndex ?? 1
+                    let segIdx = streamSegmentIndex(for: taskId)
                     timelineByTask.append(to: taskId, .message(
                         id: "notify-\(req.id)",
                         segmentIndex: segIdx,

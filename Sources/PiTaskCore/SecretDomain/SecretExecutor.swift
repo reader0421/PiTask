@@ -15,181 +15,6 @@ public struct SecretExecResult: Codable, Sendable, Equatable {
     }
 }
 
-/// Redacts sensitive plaintext values (and their URL-encoded / Base64 variants) from child process outputs.
-public enum SecretRedactor {
-    public struct Rule: Sendable, Equatable {
-        public let needle: String
-        public let replacement: String
-    }
-
-    public static func buildRules(from slot: EphemeralConfigSlot) -> [Rule] {
-        var rules: [Rule] = []
-        var seen = Set<String>()
-
-        func addVariants(key: String, rawValue: String) {
-            guard !rawValue.isEmpty else { return }
-            let token = "[REDACTED:\(key)]"
-
-            let candidates: [String] = [
-                rawValue,
-                rawValue.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "",
-                Data(rawValue.utf8).base64EncodedString(),
-            ]
-            for candidate in candidates where candidate.count >= 4 {
-                if seen.insert(candidate).inserted {
-                    rules.append(Rule(needle: candidate, replacement: token))
-                }
-            }
-        }
-
-        switch slot.kind {
-        case .env:
-            let sensitiveKeys = Set(slot.fields.filter(\.sensitive).map(\.key))
-            let explicitPlainKeys = Set(slot.fields.filter { !$0.sensitive }.map(\.key))
-            let envMap = slot.resolvedEnvMap
-            for (key, value) in envMap {
-                // Redact declared sensitive fields, as well as any undeclared values (fail-safe default).
-                let isSensitive = sensitiveKeys.contains(key) || !explicitPlainKeys.contains(key)
-                if isSensitive {
-                    addVariants(key: key, rawValue: value)
-                }
-            }
-        case .file:
-            let trimmed = slot.fileContent.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                addVariants(key: "FILE_CONTENT", rawValue: trimmed)
-                // Also extract individual key-value secrets when the file is JSON, YAML, or .env
-                let parsed = EphemeralConfigStore.parseStructuredConfig(trimmed).values
-                for (k, v) in parsed where v.count >= 4 {
-                    addVariants(key: k, rawValue: v)
-                }
-                for line in trimmed.components(separatedBy: .newlines) {
-                    let cleanLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if cleanLine.count >= 8 {
-                        addVariants(key: "FILE_CONTENT", rawValue: cleanLine)
-                    }
-                }
-            }
-        }
-
-        // Longest needle first so substrings never shadow longer secrets
-        return rules.sorted { $0.needle.count > $1.needle.count }
-    }
-
-    public static func redact(_ text: String, using rules: [Rule]) -> (text: String, count: Int) {
-        guard !text.isEmpty, !rules.isEmpty else { return (text, 0) }
-        var output = text
-        var totalReplacements = 0
-        for rule in rules {
-            if output.contains(rule.needle) {
-                let parts = output.components(separatedBy: rule.needle)
-                totalReplacements += max(0, parts.count - 1)
-                output = parts.joined(separator: rule.replacement)
-            }
-        }
-        return (output, totalReplacements)
-    }
-}
-
-/// Line-oriented streaming redactor that emits complete redacted lines immediately while the child
-/// process is still running, holding back partial lines (and UTF-8 split bytes) so secrets split
-/// across pipe read chunks are never leaked.
-public final class StreamingSecretRedactor: @unchecked Sendable {
-    private let lock = NSLock()
-    private let rules: [SecretRedactor.Rule]
-    private let maxLineNeedleCount: Int
-    private var pendingBytes = Data()
-    private var pendingText = ""
-    private var redactedCount = 0
-
-    public init(rules: [SecretRedactor.Rule]) {
-        self.rules = rules
-        let longest = rules
-            .filter { !$0.needle.contains("\n") }
-            .map { $0.needle.count }
-            .max() ?? 0
-        self.maxLineNeedleCount = max(1, longest)
-    }
-
-    public func process(chunk: Data) -> String {
-        guard !chunk.isEmpty else { return "" }
-        lock.lock()
-        defer { lock.unlock() }
-
-        pendingBytes.append(chunk)
-        let decoded = drainValidUTF8Prefix()
-        if !decoded.isEmpty {
-            pendingText.append(decoded)
-        }
-        return emitAvailable(flushAll: false)
-    }
-
-    public func finish() -> (text: String, redactedCount: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-
-        if !pendingBytes.isEmpty {
-            pendingText.append(String(decoding: pendingBytes, as: UTF8.self))
-            pendingBytes.removeAll(keepingCapacity: false)
-        }
-        let tail = emitAvailable(flushAll: true)
-        return (tail, redactedCount)
-    }
-
-    private func drainValidUTF8Prefix() -> String {
-        guard !pendingBytes.isEmpty else { return "" }
-        if let str = String(data: pendingBytes, encoding: .utf8) {
-            pendingBytes.removeAll(keepingCapacity: true)
-            return str
-        }
-        let maxHoldback = min(3, pendingBytes.count)
-        for trim in 1...maxHoldback {
-            let cut = pendingBytes.count - trim
-            if cut == 0 { return "" }
-            let prefix = pendingBytes.subdata(in: 0..<cut)
-            if let str = String(data: prefix, encoding: .utf8) {
-                pendingBytes = pendingBytes.subdata(in: cut..<pendingBytes.count)
-                return str
-            }
-        }
-        let lossy = String(decoding: pendingBytes, as: UTF8.self)
-        pendingBytes.removeAll(keepingCapacity: true)
-        return lossy
-    }
-
-    private func emitAvailable(flushAll: Bool) -> String {
-        guard !pendingText.isEmpty else { return "" }
-
-        let segmentToEmit: String
-        if flushAll {
-            segmentToEmit = pendingText
-            pendingText = ""
-        } else if let lastNewline = pendingText.lastIndex(of: "\n") {
-            let splitIdx = pendingText.index(after: lastNewline)
-            segmentToEmit = String(pendingText[..<splitIdx])
-            pendingText = String(pendingText[splitIdx...])
-        } else {
-            let maxLineBuffer = max(4096, maxLineNeedleCount * 2)
-            if pendingText.count > maxLineBuffer {
-                let keepCount = maxLineNeedleCount
-                let cutIdx = pendingText.index(pendingText.endIndex, offsetBy: -keepCount)
-                segmentToEmit = String(pendingText[..<cutIdx])
-                pendingText = String(pendingText[cutIdx...])
-            } else {
-                return ""
-            }
-        }
-
-        guard !segmentToEmit.isEmpty else { return "" }
-        if rules.isEmpty {
-            return segmentToEmit
-        }
-        let redacted = SecretRedactor.redact(segmentToEmit, using: rules)
-        redactedCount += redacted.count
-        return redacted.text
-    }
-}
-
 public enum SecretStdinFormat: String, Codable, Sendable, CaseIterable {
     case raw
     case env
@@ -262,6 +87,30 @@ public final class SecretExecutor: Sendable {
         }
     }
 
+    /// Prevent accidental cross-owner injection through a PiTask runtime. A
+    /// standalone operator CLI has no runtime identity. Environment variables
+    /// describe context, not an OS-level security boundary.
+    static func validateOwner(_ slot: EphemeralConfigSlot, environment: [String: String]) throws {
+        let session = environment["PITASK_SESSION_ID"] ?? ""
+        let task = environment["PITASK_TASK_ID"] ?? ""
+        guard !session.isEmpty || !task.isEmpty else { return }
+        if !session.isEmpty {
+            guard task.isEmpty, slot.scope == .task, slot.taskId == session else {
+                throw PiTaskError.conflict("Secret slot is not owned by this temporary session.")
+            }
+            return
+        }
+        switch slot.scope {
+        case .task where slot.taskId == task, .global:
+            return
+        case .project:
+            if let project = environment["PITASK_PROJECT_ID"], !project.isEmpty, slot.projectId == project { return }
+        default:
+            break
+        }
+        throw PiTaskError.conflict("Secret slot is not available to this task.")
+    }
+
     public func execute(
         slotId: String,
         command: [String],
@@ -284,12 +133,14 @@ public final class SecretExecutor: Sendable {
         guard let slot = try store.get(id: slotId, now: now) else {
             throw PiTaskError.notFound("Secret slot '\(slotId)' does not exist or has expired.")
         }
+        let context = ProcessInfo.processInfo.environment
+        try Self.validateOwner(slot, environment: context)
         guard slot.status == .ready, slot.missingRequiredKeys.isEmpty else {
             let missing = slot.missingRequiredKeys.joined(separator: ", ")
             throw PiTaskError.notReady("Secret slot '\(slotId)' is pending human input (missing: \(missing)).")
         }
 
-        var env = ProcessInfo.processInfo.environment
+        var env = context
         var tempFilesToClean: [URL] = []
         var allInjectedSlots: [EphemeralConfigSlot] = [slot]
         defer {
@@ -332,6 +183,7 @@ public final class SecretExecutor: Sendable {
             guard let extraSlot = try store.get(id: extra.slotId, now: now) else {
                 throw PiTaskError.notFound("Extra secret slot '\(extra.slotId)' does not exist or has expired.")
             }
+            try Self.validateOwner(extraSlot, environment: context)
             guard extraSlot.status == .ready, extraSlot.missingRequiredKeys.isEmpty else {
                 let missing = extraSlot.missingRequiredKeys.joined(separator: ", ")
                 throw PiTaskError.notReady("Extra secret slot '\(extra.slotId)' is pending human input (missing: \(missing)).")
@@ -361,8 +213,14 @@ public final class SecretExecutor: Sendable {
         var stdinPipe: Pipe?
         if stdinData != nil {
             let pipe = Pipe()
+            guard fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw PiTaskError.ioError("Cannot configure secret input pipe.")
+            }
             process.standardInput = pipe
             stdinPipe = pipe
+        } else if !forwardSignals {
+            // In particular, never let a subprocess consume MCP's JSON-RPC input.
+            process.standardInput = FileHandle.nullDevice
         }
 
         let stdoutPipe = Pipe()
@@ -381,33 +239,32 @@ public final class SecretExecutor: Sendable {
         let stdoutCollector = StringAccumulator()
         let stderrCollector = StringAccumulator()
 
-        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            let emitted = stdoutRedactor.process(chunk: chunk)
-            if !emitted.isEmpty {
-                stdoutCollector.append(emitted)
-                onStdout?(emitted)
-            }
-        }
-        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            let emitted = stderrRedactor.process(chunk: chunk)
-            if !emitted.isEmpty {
-                stderrCollector.append(emitted)
-                onStderr?(emitted)
-            }
-        }
-
         do {
             try process.run()
         } catch {
-            stdoutPipe.fileHandleForReading.readabilityHandler = nil
-            stderrPipe.fileHandleForReading.readabilityHandler = nil
             try? stdinPipe?.fileHandleForWriting.close()
-            throw PiTaskError.processError("Failed to launch command '\(command.joined(separator: " "))': \(error.localizedDescription)")
+            throw PiTaskError.processError("Failed to launch command: \(error.localizedDescription)")
         }
+
+        // A single reader owns each pipe through EOF. Never race a readability
+        // callback with a final read or flush a partial credential out of order.
+        let readers = DispatchGroup()
+        func drain(_ pipe: Pipe, through filter: StreamingSecretRedactor, into collector: StringAccumulator,
+                   callback: (@Sendable (String) -> Void)?) {
+            DispatchQueue.global(qos: .userInitiated).async(group: readers) {
+                while true {
+                    let bytes = pipe.fileHandleForReading.availableData
+                    guard !bytes.isEmpty else { break }
+                    let text = filter.process(chunk: bytes)
+                    if !text.isEmpty {
+                        collector.append(text)
+                        callback?(text)
+                    }
+                }
+            }
+        }
+        drain(stdoutPipe, through: stdoutRedactor, into: stdoutCollector, callback: onStdout)
+        drain(stderrPipe, through: stderrRedactor, into: stderrCollector, callback: onStderr)
 
         var signalSources: [DispatchSourceSignal] = []
         if forwardSignals {
@@ -442,31 +299,13 @@ public final class SecretExecutor: Sendable {
         }
 
         process.waitUntilExit()
-        stdoutPipe.fileHandleForReading.readabilityHandler = nil
-        stderrPipe.fileHandleForReading.readabilityHandler = nil
-
-        let trailingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        if !trailingOut.isEmpty {
-            let emitted = stdoutRedactor.process(chunk: trailingOut)
-            if !emitted.isEmpty {
-                stdoutCollector.append(emitted)
-                onStdout?(emitted)
-            }
-        }
+        readers.wait()
         let finalOut = stdoutRedactor.finish()
         if !finalOut.text.isEmpty {
             stdoutCollector.append(finalOut.text)
             onStdout?(finalOut.text)
         }
 
-        let trailingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        if !trailingErr.isEmpty {
-            let emitted = stderrRedactor.process(chunk: trailingErr)
-            if !emitted.isEmpty {
-                stderrCollector.append(emitted)
-                onStderr?(emitted)
-            }
-        }
         let finalErr = stderrRedactor.finish()
         if !finalErr.text.isEmpty {
             stderrCollector.append(finalErr.text)
@@ -488,12 +327,17 @@ public final class SecretExecutor: Sendable {
     private func writeEphemeralTempFile(content: String, ext: String) throws -> URL {
         let fm = FileManager.default
         try fm.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
-        try? fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o700))], ofItemAtPath: paths.tmpDir.path)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o700))], ofItemAtPath: paths.tmpDir.path)
         let cleanExt = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        guard !cleanExt.contains("/"), !cleanExt.contains("\0") else {
+            throw PiTaskError.invalidInput("Invalid temporary file extension.")
+        }
         let filename = "pitask-secret-\(UUID().uuidString.lowercased()).\(cleanExt.isEmpty ? "tmp" : cleanExt)"
         let url = paths.tmpDir.appendingPathComponent(filename, isDirectory: false)
-        try Data(content.utf8).write(to: url, options: .atomic)
-        try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: url.path)
+        guard fm.createFile(atPath: url.path, contents: Data(content.utf8), attributes: [.posixPermissions: 0o600]) else {
+            try? fm.removeItem(at: url)
+            throw PiTaskError.ioError("Cannot create temporary configuration file.")
+        }
         return url
     }
 }

@@ -193,7 +193,7 @@ struct SessionStoreTests {
             try env.db.execute("PRAGMA user_version = 5;")
             try PiTaskSchema.initialize(env.db)
             try PiTaskSchema.initialize(env.db)
-            #expect(try env.db.userVersion() == 8)
+            #expect(try env.db.userVersion() == PiTaskSchema.currentVersion)
             #expect(try env.tasks.requireTask(original.id).launch == nil)
             let options = TaskLaunchOptions(provider: "example", model: "test/model", thinking: "high")
             let sub = try env.tasks.createTask(title: "new", parentId: original.id, launch: options)

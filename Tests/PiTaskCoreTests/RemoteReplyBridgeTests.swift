@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import PiTaskCore
@@ -93,7 +94,7 @@ struct RemoteReplyBridgeTests {
         try FileManager.default.createSymbolicLink(atPath: interpreter.path, withDestinationPath: "/bin/sh")
         let config = root.appendingPathComponent("bridge.json")
         let script = #"/usr/bin/env pitask-test-interpreter -c 'exit 0' || exit 127; echo '{"event":"ready"}'; read -r stop"#
-        try JSONSerialization.data(withJSONObject: ["executable": interpreter.path, "args": ["-c", script]]).write(to: config)
+        try JSONSerialization.data(withJSONObject: ["executable": interpreter.path, "args": ["-c", "\(recordShellPID)\n\(script)"]]).write(to: config)
         let bridge = RemoteReplyBridge(configurationURL: config) { _ in .forbidden }
         bridge.setEnabled(true)
         #expect(await eventually { bridge.status == .connected })
@@ -104,17 +105,22 @@ struct RemoteReplyBridgeTests {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let config = try makeConfiguration(root, script: #"""
+        echo "$$" > child.pid
         trap '' TERM
         printf '%s\n' '{"event":"ready"}'
         IFS= read -r until_shutdown
-        # Stay alive after EOF without spawning a child process.
-        while :; do :; done
+        # Replace the shell in-place (preserving SIG_IGN for TERM) with a bounded sleep
+        # so an aborted test run can never leave a busy-spinning orphan behind.
+        exec /bin/sleep 10
         """#)
         let bridge = RemoteReplyBridge(configurationURL: config) { _ in .forbidden }
         bridge.setEnabled(true)
         #expect(await eventually { bridge.status == .connected })
         await bridge.shutdown()
         #expect(bridge.status == .disabled)
+        let text = try String(contentsOf: root.appendingPathComponent("child.pid"), encoding: .utf8)
+        let pid = try #require(Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(await eventually { kill(pid, 0) == -1 && errno == ESRCH })
     }
 
     @Test func confirmationsRequireExactPendingYesNoRequest() {
@@ -137,7 +143,7 @@ struct RemoteReplyBridgeTests {
     @discardableResult
     private func makeConfiguration(_ root: URL, script: String, approvalExpected: String = "") throws -> URL {
         let config = root.appendingPathComponent("remote-reply.json")
-        let args = ["-c", "EXPECTED_APPROVAL=\(approvalExpected)\n\(script)"]
+        let args = ["-c", "\(recordShellPID)\nEXPECTED_APPROVAL=\(approvalExpected)\n\(script)"]
         let json = try JSONSerialization.data(withJSONObject: ["executable": "/bin/sh", "args": args])
         try json.write(to: config, options: .atomic)
         return config

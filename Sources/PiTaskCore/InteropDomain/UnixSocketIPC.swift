@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 
 public struct IPCNotificationFrame: Codable, Sendable, Equatable {
+    static let maximumBytes = 65_536
     public var event: String
     public var taskId: String?
     public var slotId: String?
@@ -77,6 +78,8 @@ public enum UnixSocketIPCClient {
         guard fd >= 0 else { return false }
         defer { close(fd) }
 
+        var suppressSignal: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &suppressSignal, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return false }
         var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
@@ -100,10 +103,18 @@ public enum UnixSocketIPCClient {
 
         guard let line = try? CanonicalJSON.encodeCompact(frame) + "\n" else { return false }
         let bytes = Array(line.utf8)
-        let sent = bytes.withUnsafeBytes { buf in
-            send(fd, buf.baseAddress, buf.count, 0)
+        guard bytes.count <= IPCNotificationFrame.maximumBytes else { return false }
+        return bytes.withUnsafeBytes { buf in
+            guard let base = buf.baseAddress else { return false }
+            var offset = 0
+            while offset < buf.count {
+                let n = send(fd, base.advanced(by: offset), buf.count - offset, 0)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return false }
+                offset += n
+            }
+            return true
         }
-        return sent == bytes.count
     }
 }
 
@@ -115,8 +126,9 @@ public final class UnixSocketIPCServer: @unchecked Sendable {
 
     private let lock = NSLock()
     private var serverFD: Int32 = -1
-    private var acceptQueue: DispatchQueue?
+    private var generation = 0
     private var isRunning = false
+    private var socketInode: ino_t?
 
     public init(socketURL: URL, onFrame: @escaping @Sendable (IPCNotificationFrame) -> Void) {
         self.socketURL = socketURL
@@ -136,8 +148,6 @@ public final class UnixSocketIPCServer: @unchecked Sendable {
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
 
         let path = socketURL.path
-        unlink(path)
-
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw PiTaskError.ioError("Failed to create Unix socket: errno=\(errno)")
@@ -157,6 +167,12 @@ public final class UnixSocketIPCServer: @unchecked Sendable {
         }
 
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+        do {
+            try Self.removeStaleSocket(path: path, address: &addr)
+        } catch {
+            close(fd)
+            throw error
+        }
         let bindRes = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                 bind(fd, sockPtr, addrLen)
@@ -168,60 +184,98 @@ public final class UnixSocketIPCServer: @unchecked Sendable {
             throw PiTaskError.ioError("Failed to bind Unix socket \(path): errno=\(err)")
         }
 
-        guard listen(fd, 32) == 0 else {
+        var bound = stat()
+        guard lstat(path, &bound) == 0, bound.st_mode & S_IFMT == S_IFSOCK,
+              chmod(path, 0o600) == 0, listen(fd, 32) == 0 else {
             let err = errno
             close(fd)
             unlink(path)
             throw PiTaskError.ioError("Failed to listen on Unix socket \(path): errno=\(err)")
         }
 
+        socketInode = bound.st_ino
         self.serverFD = fd
         self.isRunning = true
 
         let queue = DispatchQueue(label: "pitask.ipc.socket.accept", qos: .utility)
-        self.acceptQueue = queue
-        queue.async { [weak self] in
-            self?.acceptLoop(fd: fd)
+        generation &+= 1
+        queue.async { [weak self, generation] in
+            self?.acceptLoop(fd: fd, generation: generation)
         }
+    }
+
+    /// A second App instance must not take the first instance offline.
+    /// Only a refused connection identifies an abandoned filesystem socket.
+    private static func removeStaleSocket(path: String, address: inout sockaddr_un) throws {
+        var previous = stat()
+        guard lstat(path, &previous) == 0 else {
+            if errno == ENOENT { return }
+            throw PiTaskError.ioError("Cannot inspect existing IPC path.")
+        }
+        guard previous.st_mode & S_IFMT == S_IFSOCK, previous.st_uid == geteuid() else {
+            throw PiTaskError.conflict("IPC path is not an owned socket.")
+        }
+        let probe = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard probe >= 0 else { throw PiTaskError.ioError("Cannot probe IPC socket.") }
+        defer { close(probe) }
+        guard fcntl(probe, F_SETFL, O_NONBLOCK) == 0 else { throw PiTaskError.ioError("Cannot configure IPC probe.") }
+        let refused = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) < 0 && errno == ECONNREFUSED
+            }
+        }
+        var current = stat()
+        guard refused, lstat(path, &current) == 0, previous.st_ino == current.st_ino,
+              current.st_mode & S_IFMT == S_IFSOCK, current.st_uid == geteuid() else {
+            throw PiTaskError.conflict("IPC socket is in use or has changed.")
+        }
+        guard unlink(path) == 0 else { throw PiTaskError.ioError("Cannot remove old IPC socket.") }
     }
 
     public func stop() {
         lock.lock()
-        let fd = serverFD
-        serverFD = -1
+        defer { lock.unlock() }
+        guard serverFD >= 0 else { return }
         isRunning = false
-        lock.unlock()
-
-        if fd >= 0 {
-            shutdown(fd, SHUT_RDWR)
-            close(fd)
+        shutdown(serverFD, SHUT_RDWR)
+        close(serverFD)
+        serverFD = -1
+        var current = stat()
+        if lstat(socketURL.path, &current) == 0, current.st_mode & S_IFMT == S_IFSOCK, current.st_ino == socketInode {
+            unlink(socketURL.path)
         }
-        unlink(socketURL.path)
+        socketInode = nil
     }
 
-    private func acceptLoop(fd: Int32) {
-        while true {
+    private func acceptLoop(fd: Int32, generation: Int) {
+        while lock.withLock({ isRunning && self.generation == generation }) {
             let clientFD = accept(fd, nil, nil)
             if clientFD < 0 {
-                lock.lock()
-                let running = isRunning
-                lock.unlock()
-                if !running { break }
+                let code = errno
+                if code == EBADF || code == ENOTSOCK || code == EINVAL { break }
+                // A persistent resource error (e.g. EMFILE) must not spin.
+                if code != EINTR { Thread.sleep(forTimeInterval: 0.1) }
                 continue
             }
-            handleClient(clientFD)
+            Self.receive(clientFD, onFrame: onFrame)
             close(clientFD)
         }
     }
 
-    private func handleClient(_ clientFD: Int32) {
+    static func receive(_ clientFD: Int32, onFrame: (IPCNotificationFrame) -> Void) {
+        // A stalled peer must not occupy the serial accept queue indefinitely.
+        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        guard setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else { return }
+        let deadline = ContinuousClock.now + .seconds(2)
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = read(clientFD, &chunk, chunk.count)
-            if n <= 0 { break }
+            guard ContinuousClock.now < deadline else { return }
+            if n < 0 && errno == EINTR { continue }
+            if n == 0 { break }
+            guard n > 0, buffer.count + n <= IPCNotificationFrame.maximumBytes else { return }
             buffer.append(contentsOf: chunk[0..<n])
-            if buffer.count > 65_536 { break }
         }
         for lineData in ByteLineSplitter.splitAll(buffer) {
             if let frame = try? JSONDecoder().decode(IPCNotificationFrame.self, from: lineData) {

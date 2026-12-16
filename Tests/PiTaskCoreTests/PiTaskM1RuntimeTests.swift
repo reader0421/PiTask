@@ -18,7 +18,8 @@ struct PiTaskM1RuntimeTests {
     private func writeMockPiScript(in root: URL) throws -> URL {
         let scriptURL = root.appendingPathComponent("mock_pi_rpc.py")
         let script = #"""
-import json, os, sys, time
+\#(recordPythonPID)
+import json, sys, time
 
 session_path = None
 args = sys.argv[1:]
@@ -92,6 +93,12 @@ while True:
         emit({"id": cid, "type": "response", "command": "prompt", "success": True})
         append_session("user", msg)
         emit({"type": "agent_start"})
+        if "Structured Relay" in msg and model["id"] == "abort-flush":
+            emit({"type":"agent_end"})
+            emit({"type":"agent_settled", "aborted":True})
+            continue
+        if "Structured Relay" in msg and model["id"] == "error-flush":
+            msg = "EMPTY_ERROR"
         if msg == "RETRY_SUCCESS":
             emit({"type":"message_end", "message":{"role":"assistant", "content":[], "stopReason":"error", "errorMessage":"429 Too Many Requests"}})
             emit({"type":"agent_end", "willRetry":True})
@@ -241,6 +248,184 @@ while True:
         }
         #expect(try runtime.segmentStore.loadSplicedTimeline(taskId: id).count == 4)
         await runtime.shutdownAll()
+    }
+
+    @Test("RPC timeout, late response and cancelled compaction leave the next request intact")
+    func requestLifecycle() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let task = try env.tasks.createTask(title: "Request lifecycle")
+        let cwd = env.paths.resolveRelativeDataPath(task.path)
+        let script = #"""
+        \#(recordPythonPID)
+        import sys, json
+        first = True
+        delayed = None
+        for line in sys.stdin:
+            cmd = json.loads(line)
+            if first or cmd["type"] == "compact":
+                first = False
+                delayed = cmd
+                if cmd["type"] == "compact":
+                    open("compacting", "w").close()
+                continue
+            if delayed:
+                print(json.dumps(dict(type="response", command=delayed["type"], id=delayed["id"], success=False)))
+                delayed = None
+            print(json.dumps(dict(type="response", command=cmd["type"], id=cmd["id"], success=True)))
+        """#
+        let session = PiTaskStreamSession(
+            taskId: task.id, projectId: "", taskWorkingDirectory: cwd, paths: env.paths,
+            segmentStore: StreamSegmentStore(db: env.db, paths: env.paths),
+            launchOverride: .init(executablePath: "/usr/bin/python3") { _, _ in ["-u", "-c", script] },
+            commandTimeout: .milliseconds(750)
+        ) { _ in }
+        do {
+            await #expect(throws: PiTaskError.processError("Pi RPC 'get_state' timed out.")) {
+                try await session.getState()
+            }
+            #expect(try await session.getState().success)
+            let compact = Task { try await session.compact() }
+            try await waitUntil { FileManager.default.fileExists(atPath: cwd.appendingPathComponent("compacting").path) }
+            compact.cancel()
+            await #expect(throws: CancellationError.self) { try await compact.value }
+            #expect(try await session.getState().success)
+        } catch {
+            await session.stop()
+            throw error
+        }
+        await session.stop()
+    }
+
+    @Test("A full RPC pipe cannot block shutdown or restart a retired session")
+    func stopWhilePipeFull() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let task = try env.tasks.createTask(title: "Slow reader")
+        let runtime = PiRuntimeManager(env: env, launchOverride: .init(executablePath: "/bin/sh") { _, _ in
+            ["-c", recordShellPID + "\nexec /bin/sleep 6"]
+        })
+        let session = try await runtime.session(for: task.id)
+        try await session.startIfNeeded()
+        let prompt = Task { try await session.prompt(String(repeating: "a", count: 524288)) }
+        try? await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        await runtime.shutdownAll()
+        #expect(ContinuousClock.now - start < .seconds(3))
+        await #expect(throws: PiTaskError.self) { try await prompt.value }
+        await #expect(throws: PiTaskError.self) { try await session.getState() }
+        await #expect(throws: PiTaskError.self) { try await runtime.session(for: task.id) }
+    }
+
+    @Test("Failed or aborted flush never seals a segment")
+    func failedFlushKeepsActiveSegment() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = try writeMockPiScript(in: root)
+        let task = try env.tasks.createTask(title: "Flush")
+        let runtime = PiRuntimeManager(env: env, launchOverride: .init(executablePath: "/usr/bin/python3") { path, _ in
+            ["-u", script.path, "--session", path]
+        })
+        let session = try await runtime.session(for: task.id)
+        for model in ["abort-flush", "error-flush"] {
+            try await session.setModel(provider: "mock", modelId: model)
+            await #expect(throws: (any Error).self) { try await session.performFlushThenRelay() }
+            #expect(try runtime.segmentStore.listSegments(taskId: task.id).count == 1)
+            #expect(try runtime.segmentStore.activeSegment(taskId: task.id)?.segmentIndex == 1)
+            #expect(await session.status == .idle)
+        }
+        await runtime.shutdownAll()
+    }
+
+    @Test("Metrics stream across chunk, CRLF, segment and EOF boundaries")
+    func streamingMetrics() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = StreamSegmentStore(db: env.db, paths: env.paths)
+        let task = try env.tasks.createTask(title: "Metrics")
+        let first = try store.ensureActiveSegment(taskId: task.id)
+        let second = try store.sealAndRotate(taskId: task.id)
+        let long = String(repeating: "文", count: 32_000)
+        let firstData = "{\"type\":\"compaction\"}\r\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"\(long)\"}}\n"
+        try Data(firstData.utf8).write(to: store.absoluteURL(for: first))
+        let secondData = "{\"type\":\"auto_compaction\"}\n{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":3,\"output\":5}}}"
+        try Data(secondData.utf8).write(to: store.absoluteURL(for: second))
+        let metrics = store.sessionMetrics(taskId: task.id)
+        #expect(metrics.total.compactionCount == 2 && metrics.compactionCount == 1)
+        #expect(metrics.total.totalTokens == 8 && metrics.total.userMessages == 1)
+        #expect(metrics.startedAt == second.createdAt)
+    }
+
+    @Test("A frozen history read cannot replay a later append or resurrect an evicted task")
+    func frozenHistory() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = StreamSegmentStore(db: env.db, paths: env.paths)
+        let id = try env.tasks.createTask(title: "History").id
+        let url = store.absoluteURL(for: try store.ensureActiveSegment(taskId: id))
+        let old = #"{"type":"message","id":"old","message":{"role":"user","content":"repeat"}}"#
+        let new = #"{"type":"message","id":"new","message":{"role":"user","content":"repeat"}}"#
+        try Data((old + "\n").utf8).write(to: url)
+        var cache = StreamTimelineCache()
+        let load = try #require(try cache.beginLoading(id) { try store.timelineSnapshot(taskId: id) })
+        let live = StreamTimelineEntry.message(id: "local", segmentIndex: 1, role: "user", text: "repeat",
+                                               thinking: "", images: [], timestamp: "")
+        cache.append(to: id, live)
+        cache.expectEcho(id, id: "local", text: "repeat")
+        try Data((old + "\n" + new + "\n").utf8).write(to: url)
+        let failed = cache.finishLoading(load, history: nil)
+        #expect(failed)
+        let retry = try #require(try cache.beginLoading(id) { try store.timelineSnapshot(taskId: id) })
+        let prefix = try store.loadSplicedTimeline(snapshot: retry.snapshot)
+        #expect(prefix.count == 1)
+        let retried = cache.finishLoading(retry, history: prefix)
+        #expect(retried)
+        #expect(cache[id] == prefix + [live])
+        let consumed = cache.consumeEcho(id, text: "repeat")
+        #expect(consumed)
+        cache.evict(id)
+        let stale = try #require(try cache.beginLoading(id) { try store.timelineSnapshot(taskId: id) })
+        cache.evict(id)
+        let current = try #require(try cache.beginLoading(id) { try store.timelineSnapshot(taskId: id) })
+        let ignored = !cache.finishLoading(stale, history: prefix)
+        #expect(ignored)
+        let full = try store.loadSplicedTimeline(snapshot: current.snapshot)
+        let loaded = cache.finishLoading(current, history: full)
+        #expect(loaded)
+        #expect(cache[id]?.count == 2)
+    }
+
+    @Test("Streaming history preserves ordering, paging, visibility and relay context")
+    func streamingHistory() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = StreamSegmentStore(db: env.db, paths: env.paths)
+        let id = try env.tasks.createTask(title: "History").id
+        let first = try store.ensureActiveSegment(taskId: id)
+        let second = try store.sealAndRotate(taskId: id)
+        let older = #"{"type":"message","id":"old","message":{"role":"user","content":"Find older"}}"#
+        let newer = """
+        {"type":"message","message":{"role":"system","content":"Prefix <pitask_context>"}}
+        {"type":"message","id":"before","message":{"role":"user","content":"Find earlier"}}
+        {"type":"auto_compaction"}
+        malformed
+        {"type":"message","message":{"role":"assistant","content":"Find latest","usage":{"input":5e18,"output":5e18}}}
+        """
+        try Data(older.utf8).write(to: store.absoluteURL(for: first))
+        try Data(newer.utf8).write(to: store.absoluteURL(for: second))
+        let page = try store.searchHistory(taskId: id, query: "find", limit: 2)
+        #expect(page.totalHits == 3)
+        #expect(page.hits.map(\.entryId) == ["line4", "before"])
+        #expect(page.hits.map(\.visibleToModel) == [true, false])
+        let tail = try store.searchHistory(taskId: id, query: "find", offset: 2)
+        #expect(tail.hits.first?.entryId == "old" && tail.hits.first?.visibleToModel == false)
+        #expect(store.sessionMetrics(taskId: id).total.totalTokens == Int.max)
+        let timeline = try store.loadSplicedTimeline(taskId: id)
+        let previews = timeline.compactMap { entry -> String? in
+            if case let .relayDivider(_, _, _, _, _, _, preview, _) = entry { return preview }
+            return nil
+        }
+        #expect(previews == ["<pitask_context>"])
     }
 
     @Test("Mock Pi RPC: cwd isolation, U+2028 streaming, extension_ui blocking, and Flush-then-Relay")

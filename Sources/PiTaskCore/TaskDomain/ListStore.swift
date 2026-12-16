@@ -32,6 +32,22 @@ public final class ListStore: Sendable {
         return try rows.map(decodeList)
     }
 
+    func activeCounts(taskId: String) throws -> [Int64: Int] {
+        let rows = try db.query(
+            """
+            SELECT r.list_id, COUNT(*) AS cnt
+            FROM list_records r JOIN lists l ON l.id = r.list_id
+            WHERE l.task_id = ? AND l.state = 'active' AND r.state = 'active'
+            GROUP BY r.list_id
+            """, bindings: [.text(taskId)]
+        )
+        var counts: [Int64: Int] = [:]
+        for row in rows {
+            counts[try row.int64("list_id")] = try row.int("cnt")
+        }
+        return counts
+    }
+
     public func listAll(includeArchived: Bool = true) throws -> [GlobalListSummary] {
         let sql = includeArchived
             ? "SELECT * FROM lists WHERE state != 'deleted' ORDER BY updated_at DESC, id DESC;"
@@ -113,10 +129,11 @@ public final class ListStore: Sendable {
                 """,
                 bindings: [.integer(insertedId), .text(actor), .text(nowStr), .text(fieldsJson)]
             )
+            try snapshots.markPending(.lists, listID: insertedId, in: db)
             return insertedId
         }
 
-        try snapshots.exportLists(from: db)
+        try snapshots.publish(.lists, listID: listId, from: db)
         guard let created = try getList(id: listId) else {
             throw PiTaskError.notFound("Structured list #\(listId) not found after insert.")
         }
@@ -148,7 +165,7 @@ public final class ListStore: Sendable {
         let dataJson = try CanonicalJSON.encodeCompact(validated)
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        let resolvedRecordId: Int64 = try db.inTransaction {
+        let resolvedRecordId: Int64 = try snapshots.mutate(.lists, listID: listId, in: db) {
             if let recordId {
                 let existingRows = try db.query(
                     "SELECT revision FROM list_records WHERE id = ? AND list_id = ?;",
@@ -194,7 +211,6 @@ public final class ListStore: Sendable {
             }
         }
 
-        try snapshots.exportLists(from: db)
         let rows = try db.query("SELECT * FROM list_records WHERE id = ?;", bindings: [.integer(resolvedRecordId)])
         guard let first = rows.first else {
             throw PiTaskError.notFound("List record #\(resolvedRecordId) not found after upsert.")
@@ -204,12 +220,12 @@ public final class ListStore: Sendable {
 
     @discardableResult
     public func archiveList(listId: Int64, actor: String = "cli", now: Date = Date()) throws -> StructuredList {
-        guard let list = try getList(id: listId) else {
-            throw PiTaskError.notFound("Structured list #\(listId) not found.")
-        }
-        let nextRev = list.revision + 1
         let nowStr = ISO8601Clock.nowString(date: now)
-        try db.inTransaction {
+        try snapshots.mutate(.lists, listID: listId, in: db) {
+            guard let list = try getList(id: listId) else {
+                throw PiTaskError.notFound("Structured list #\(listId) not found.")
+            }
+            let nextRev = list.revision + 1
             try db.execute(
                 "UPDATE lists SET state = 'archived', revision = ?, updated_at = ? WHERE id = ?;",
                 bindings: [.integer(Int64(nextRev)), .text(nowStr), .integer(listId)]
@@ -222,21 +238,23 @@ public final class ListStore: Sendable {
                 bindings: [.integer(listId), .integer(Int64(nextRev)), .text(actor), .text(nowStr)]
             )
         }
-        try snapshots.exportLists(from: db)
-        return try getList(id: listId)!
+        guard let archived = try getList(id: listId) else {
+            throw PiTaskError.notFound("Structured list #\(listId) not found after archive.")
+        }
+        return archived
     }
 
     public func archiveItem(listId: Int64, recordId: Int64, actor: String = "ui", now: Date = Date()) throws {
-        let existingRows = try db.query(
-            "SELECT revision FROM list_records WHERE id = ? AND list_id = ?;",
-            bindings: [.integer(recordId), .integer(listId)]
-        )
-        guard let existing = existingRows.first else {
-            throw PiTaskError.notFound("List record #\(recordId) not found in list #\(listId).")
-        }
-        let nextRev = try existing.int("revision") + 1
         let nowStr = ISO8601Clock.nowString(date: now)
-        try db.inTransaction {
+        try snapshots.mutate(.lists, listID: listId, in: db) {
+            let existingRows = try db.query(
+                "SELECT revision FROM list_records WHERE id = ? AND list_id = ?;",
+                bindings: [.integer(recordId), .integer(listId)]
+            )
+            guard let existing = existingRows.first else {
+                throw PiTaskError.notFound("List record #\(recordId) not found in list #\(listId).")
+            }
+            let nextRev = try existing.int("revision") + 1
             try db.execute(
                 """
                 UPDATE list_records
@@ -253,7 +271,6 @@ public final class ListStore: Sendable {
                 bindings: [.integer(listId), .integer(recordId), .integer(Int64(nextRev)), .text(actor), .text(nowStr)]
             )
         }
-        try snapshots.exportLists(from: db)
     }
 
     public func listRevisions(listId: Int64, limit: Int = 150) throws -> [ListRevisionRecord] {
@@ -285,6 +302,10 @@ public final class ListStore: Sendable {
             throw PiTaskError.notFound("Structured list #\(listId) not found.")
         }
         let items = try listItems(listId: listId, includeArchived: false)
+        return try Self.stats(list: list, items: items, groupBy: fieldName)
+    }
+
+    public static func stats(list: StructuredList, items: [ListRecordItem], groupBy fieldName: String?) throws -> ListStats {
         var counts: [String: Int] = [:]
         if let fieldName, !fieldName.isEmpty {
             guard list.fields[fieldName] != nil else {

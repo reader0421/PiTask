@@ -44,7 +44,7 @@ public final class PiTaskEnvironment: Sendable {
     }
 
     /// Initializes the workspace directories, default `pitask.json`, SQLite schema, and initial snapshots.
-    public func initializeWorkspace() throws -> PiTaskConfig {
+    public func initializeWorkspace(onSnapshotError: ((Error) -> Void)? = nil) throws -> PiTaskConfig {
         try paths.ensureDirectories()
         let config: PiTaskConfig
         if FileManager.default.fileExists(atPath: paths.configFile.path) {
@@ -53,7 +53,12 @@ public final class PiTaskEnvironment: Sendable {
             config = PiTaskConfig()
             try config.save(to: paths)
         }
-        try snapshots.exportAll(from: db)
+        do {
+            try snapshots.initializeIfNeeded(from: db)
+        } catch {
+            guard let onSnapshotError else { throw error }
+            onSnapshotError(error)
+        }
         return config
     }
 }
@@ -121,21 +126,9 @@ public enum PiTaskDoctor {
     }
 
     private static func runQuickCommand(executable: String, args: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = args
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (text?.isEmpty == false) ? text : nil
-        } catch {
-            return nil
-        }
+        let command = TimedProcess(executable: executable, arguments: args, timeout: 5)
+        guard let result = try? command.runSynchronously(), result.exitCode == 0 else { return nil }
+        let text = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 }

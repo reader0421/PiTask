@@ -305,20 +305,73 @@ public final class SnapshotManager: Sendable {
         self.paths = paths
     }
 
-    public func exportAll(from db: SQLiteDatabase) throws {
-        try FileManager.default.createDirectory(at: paths.snapshotsDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: paths.listSnapshotsDir, withIntermediateDirectories: true)
+    /// Only seed an empty workspace. Existing snapshots can be the sole copy
+    /// transferred from another machine. Repair just our committed writes.
+    func initializeIfNeeded(from db: SQLiteDatabase) throws {
+        try db.inTransaction {
+            for dir in [paths.snapshotsDir, paths.listSnapshotsDir] {
+                let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+                if names.contains(where: { $0.hasSuffix(".json") }) { return }
+            }
+            try writeAll(from: db)
+        }
+        try retryPendingExports(from: db)
+    }
 
-        try exportTasks(from: db)
-        try exportMilestones(from: db)
-        try exportCheckpoints(from: db)
-        try exportInbox(from: db)
-        try exportTodos(from: db)
-        try exportJobs(from: db)
-        try exportLists(from: db)
+    public func exportAll(from db: SQLiteDatabase) throws {
+        try db.inTransaction { try writeAll(from: db) }
+    }
+
+    private func writeAll(from db: SQLiteDatabase) throws {
+        try writeTasks(from: db)
+        try writeMilestones(from: db)
+        try writeCheckpoints(from: db)
+        try writeInbox(from: db)
+        try writeTodos(from: db)
+        try writeJobs(from: db)
+        try writeLists(from: db)
+        try clearPending(from: db)
+    }
+
+    /// Every publisher reads, atomically renames and acknowledges under the
+    /// same SQLite writer lock. A delayed retry always sees the newest rows.
+    func publish(_ domain: Domain, listID: Int64 = 0, from db: SQLiteDatabase, onlyIfPending: Bool = false) throws {
+        do {
+            try db.inTransaction {
+                if onlyIfPending, try !isPending(domain, listID: listID, in: db) { return }
+                switch domain {
+                case .tasks: try writeTasks(from: db)
+                case .milestones: try writeMilestones(from: db)
+                case .checkpoints: try writeCheckpoints(from: db)
+                case .inbox: try writeInbox(from: db)
+                case .todos: try writeTodos(from: db)
+                case .jobs: try writeJobs(from: db)
+                case .lists:
+                    if listID == 0 {
+                        try writeLists(from: db)
+                    } else {
+                        guard let row = try db.query("SELECT * FROM lists WHERE id = ?", bindings: [.integer(listID)]).first else {
+                            throw PiTaskError.notFound("Structured list #\(listID) not found during export.")
+                        }
+                        _ = try writeList(row, from: db)
+                    }
+                }
+                try clearPending(domain, listID: listID, from: db)
+            }
+        } catch {
+            guard onlyIfPending || (try? isPending(domain, listID: listID, in: db)) == true else { throw error }
+            throw PiTaskError.ioError(
+                "Database changes are saved. Snapshot '\(domain.rawValue)' is pending. " +
+                "Fix the destination and run 'pitask init' to retry the export. \(error.localizedDescription)"
+            )
+        }
     }
 
     public func exportTasks(from db: SQLiteDatabase) throws {
+        try publish(.tasks, from: db)
+    }
+
+    private func writeTasks(from db: SQLiteDatabase) throws {
         let rows = try db.query("SELECT * FROM tasks ORDER BY id ASC;")
         let items = try rows.map { row in
             TaskSnapshotItem(
@@ -345,6 +398,10 @@ public final class SnapshotManager: Sendable {
     }
 
     public func exportMilestones(from db: SQLiteDatabase) throws {
+        try publish(.milestones, from: db)
+    }
+
+    private func writeMilestones(from db: SQLiteDatabase) throws {
         let depRows = try db.query("SELECT task_id, milestone_id, depends_on_id FROM milestone_deps ORDER BY task_id ASC, milestone_id ASC, depends_on_id ASC;")
         var depMap: [String: [String]] = [:]
         for row in depRows {
@@ -375,6 +432,10 @@ public final class SnapshotManager: Sendable {
     }
 
     public func exportCheckpoints(from db: SQLiteDatabase) throws {
+        try publish(.checkpoints, from: db)
+    }
+
+    private func writeCheckpoints(from db: SQLiteDatabase) throws {
         let rows = try db.query("SELECT * FROM checkpoints ORDER BY id ASC;")
         let items = try rows.map { row in
             CheckpointSnapshotItem(
@@ -394,6 +455,10 @@ public final class SnapshotManager: Sendable {
     }
 
     public func exportInbox(from db: SQLiteDatabase) throws {
+        try publish(.inbox, from: db)
+    }
+
+    private func writeInbox(from db: SQLiteDatabase) throws {
         let rows = try db.query("SELECT * FROM inbox ORDER BY id ASC;")
         let items = try rows.map { row in
             InboxSnapshotItem(
@@ -418,6 +483,10 @@ public final class SnapshotManager: Sendable {
     }
 
     public func exportTodos(from db: SQLiteDatabase) throws {
+        try publish(.todos, from: db)
+    }
+
+    private func writeTodos(from db: SQLiteDatabase) throws {
         let rows = try db.query("SELECT * FROM todos ORDER BY id ASC;")
         let items = try rows.map { row in
             TodoSnapshotItem(
@@ -440,6 +509,10 @@ public final class SnapshotManager: Sendable {
     }
 
     public func exportJobs(from db: SQLiteDatabase) throws {
+        try publish(.jobs, from: db)
+    }
+
+    private func writeJobs(from db: SQLiteDatabase) throws {
         let rows = try db.query("SELECT * FROM jobs ORDER BY id ASC;")
         let items = try rows.map { row in
             JobSnapshotItem(
@@ -473,361 +546,70 @@ public final class SnapshotManager: Sendable {
     }
 
     public func exportLists(from db: SQLiteDatabase) throws {
+        try publish(.lists, from: db)
+    }
+
+    private func writeLists(from db: SQLiteDatabase) throws {
         try FileManager.default.createDirectory(at: paths.listSnapshotsDir, withIntermediateDirectories: true)
         let listRows = try db.query("SELECT * FROM lists ORDER BY id ASC;")
         var activeFilenames = Set<String>()
-
         for row in listRows {
-            let listId = try row.int64("id")
-            let recordRows = try db.query("SELECT * FROM list_records WHERE list_id = ? ORDER BY id ASC;", bindings: [.integer(listId)])
-            let records = try recordRows.map { r in
-                ListRecordSnapshotItem(
-                    id: try r.int64("id"),
-                    listId: try r.int64("list_id"),
-                    dataJson: try r.string("data_json"),
-                    state: try r.string("state"),
-                    revision: try r.int("revision"),
-                    createdAt: try r.string("created_at"),
-                    updatedAt: try r.string("updated_at")
-                )
-            }
+            activeFilenames.insert(try writeList(row, from: db))
+        }
 
-            let revRows = try db.query("SELECT * FROM list_revisions WHERE list_id = ? ORDER BY id ASC;", bindings: [.integer(listId)])
-            let revisions = try revRows.map { r in
-                ListRevisionSnapshotItem(
-                    id: try r.int64("id"),
-                    listId: try r.int64("list_id"),
-                    recordId: try r.optionalInt64("record_id"),
-                    revision: try r.int("revision"),
-                    action: try r.string("action"),
-                    actor: try r.string("actor"),
-                    occurredAt: try r.string("occurred_at"),
-                    changesJson: try r.string("changes_json")
-                )
-            }
+        let existing = try FileManager.default.contentsOfDirectory(at: paths.listSnapshotsDir, includingPropertiesForKeys: nil)
+        for url in existing where url.pathExtension == "json" && !activeFilenames.contains(url.lastPathComponent) {
+            guard Int64(url.deletingPathExtension().lastPathComponent) != nil, !url.hasDirectoryPath else { continue }
+            try FileManager.default.removeItem(at: url)
+        }
+    }
 
-            let snapshot = ListSnapshotFile(
-                schemaVersion: 1,
-                id: listId,
-                taskId: try row.string("task_id"),
-                key: try row.string("key"),
-                title: try row.string("title"),
-                description: try row.string("description"),
-                fieldsJson: try row.string("fields_json"),
-                state: try row.string("state"),
-                revision: try row.int("revision"),
-                createdAt: try row.string("created_at"),
-                updatedAt: try row.string("updated_at"),
-                records: records,
-                revisions: revisions
+    private func writeList(_ row: SQLiteRow, from db: SQLiteDatabase) throws -> String {
+        let listId = try row.int64("id")
+        let recordRows = try db.query("SELECT * FROM list_records WHERE list_id = ? ORDER BY id ASC;", bindings: [.integer(listId)])
+        let records = try recordRows.map { r in
+            ListRecordSnapshotItem(
+                id: try r.int64("id"),
+                listId: try r.int64("list_id"),
+                dataJson: try r.string("data_json"),
+                state: try r.string("state"),
+                revision: try r.int("revision"),
+                createdAt: try r.string("created_at"),
+                updatedAt: try r.string("updated_at")
             )
-            let filename = "\(listId).json"
-            activeFilenames.insert(filename)
-            try CanonicalJSON.atomicWrite(snapshot, to: paths.listSnapshotsDir.appendingPathComponent(filename))
         }
 
-        // Remove stale list snapshot files
-        if let existing = try? FileManager.default.contentsOfDirectory(at: paths.listSnapshotsDir, includingPropertiesForKeys: nil) {
-            for url in existing where url.pathExtension == "json" && !activeFilenames.contains(url.lastPathComponent) {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-    }
-
-    // MARK: - Rebuild from Snapshots
-
-    public func rebuild(into db: SQLiteDatabase) throws -> RebuildReport {
-        let tasks = try decodeOptionalEnvelope(TaskSnapshotItem.self, filename: "tasks.json")
-        let milestones = try decodeOptionalEnvelope(MilestoneSnapshotItem.self, filename: "milestones.json")
-        let checkpoints = try decodeOptionalEnvelope(CheckpointSnapshotItem.self, filename: "checkpoints.json")
-        let inbox = try decodeOptionalEnvelope(InboxSnapshotItem.self, filename: "inbox.json")
-        let todos = try decodeOptionalEnvelope(TodoSnapshotItem.self, filename: "todos.json")
-        let jobs = try decodeOptionalEnvelope(JobSnapshotItem.self, filename: "jobs.json")
-        let listFiles = try decodeListSnapshots()
-
-        // Sort tasks topologically (parents before children)
-        let orderedTasks = try topologicalSortTasks(tasks)
-
-        var totalListRecords = 0
-
-        try db.inTransaction {
-            // Clear business tables in reverse dependency order
-            try db.execute("DELETE FROM list_revisions;")
-            try db.execute("DELETE FROM list_records;")
-            try db.execute("DELETE FROM lists;")
-            try db.execute("DELETE FROM jobs;")
-            try db.execute("DELETE FROM todos;")
-            try db.execute("DELETE FROM inbox;")
-            try db.execute("DELETE FROM checkpoints;")
-            try db.execute("DELETE FROM milestone_deps;")
-            try db.execute("DELETE FROM milestones;")
-            // ON DELETE RESTRICT is immediate even for a whole-table delete.
-            // Unlink the old tree inside the same rollback-safe rebuild transaction.
-            try db.execute("UPDATE tasks SET parent_id = NULL WHERE parent_id IS NOT NULL;")
-            try db.execute("DELETE FROM tasks;")
-
-            for t in orderedTasks {
-                try db.execute(
-                    """
-                    INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, source_session_id, project_ids_json, launch_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bindings: [
-                        .text(t.id),
-                        t.parentId.map { .text($0) } ?? .null,
-                        .text(t.projectId),
-                        .text(t.title),
-                        .text(t.status),
-                        .text(t.wakePolicy),
-                        .text(t.path),
-                        .text(t.archiveNote),
-                        .integer(Int64(t.sortOrder)),
-                        .text(t.createdAt),
-                        .text(t.updatedAt),
-                        t.sourceSessionId.map { .text($0) } ?? .null,
-                        .text(try CanonicalJSON.encodeCompact(t.projectIds ?? [])),
-                        try t.launch?.encoded() ?? .null,
-                    ]
-                )
-            }
-
-            for m in milestones {
-                try db.execute(
-                    """
-                    INSERT INTO milestones (id, task_id, title, status, note, sort_order, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bindings: [
-                        .text(m.id),
-                        .text(m.taskId),
-                        .text(m.title),
-                        .text(m.status),
-                        .text(m.note),
-                        .integer(Int64(m.sortOrder)),
-                        .text(m.createdAt),
-                        .text(m.updatedAt),
-                    ]
-                )
-            }
-
-            for m in milestones {
-                for dep in m.dependsOn {
-                    try db.execute(
-                        "INSERT INTO milestone_deps (task_id, milestone_id, depends_on_id) VALUES (?, ?, ?);",
-                        bindings: [.text(m.taskId), .text(m.id), .text(dep)]
-                    )
-                }
-            }
-
-            for cp in checkpoints {
-                try db.execute(
-                    """
-                    INSERT INTO checkpoints (id, task_id, summary, level, meta_json, actor, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bindings: [
-                        .integer(cp.id),
-                        .text(cp.taskId),
-                        .text(cp.summary),
-                        .text(cp.level),
-                        .text(cp.metaJson),
-                        .text(cp.actor),
-                        .text(cp.createdAt),
-                    ]
-                )
-            }
-
-            for msg in inbox {
-                try db.execute(
-                    """
-                    INSERT INTO inbox (id, to_task_id, from_task_id, kind, summary, payload_json, ref, level, state, actor, created_at, acked_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bindings: [
-                        .integer(msg.id),
-                        .text(msg.toTaskId),
-                        .text(msg.fromTaskId),
-                        .text(msg.kind),
-                        .text(msg.summary),
-                        .text(msg.payloadJson),
-                        .text(msg.ref),
-                        .text(msg.level),
-                        .text(msg.state),
-                        .text(msg.actor),
-                        .text(msg.createdAt),
-                        msg.ackedAt.map { .text($0) } ?? .null,
-                    ]
-                )
-            }
-
-            for todo in todos {
-                try db.execute(
-                    """
-                    INSERT INTO todos (id, title, task_id, project_id, due_at, status, note, actor, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bindings: [
-                        .text(todo.id),
-                        .text(todo.title),
-                        todo.taskId.map { .text($0) } ?? .null,
-                        .text(todo.projectId),
-                        .text(todo.dueAt),
-                        .text(todo.status),
-                        .text(todo.note),
-                        .text(todo.actor),
-                        .text(todo.createdAt),
-                        .text(todo.updatedAt),
-                    ]
-                )
-            }
-
-            for listFile in listFiles {
-                try db.execute(
-                    """
-                    INSERT INTO lists (id, task_id, key, title, description, fields_json, state, revision, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bindings: [
-                        .integer(listFile.id),
-                        .text(listFile.taskId),
-                        .text(listFile.key),
-                        .text(listFile.title),
-                        .text(listFile.description),
-                        .text(listFile.fieldsJson),
-                        .text(listFile.state),
-                        .integer(Int64(listFile.revision)),
-                        .text(listFile.createdAt),
-                        .text(listFile.updatedAt),
-                    ]
-                )
-                for rec in listFile.records {
-                    totalListRecords += 1
-                    try db.execute(
-                        """
-                        INSERT INTO list_records (id, list_id, data_json, state, revision, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?);
-                        """,
-                        bindings: [
-                            .integer(rec.id),
-                            .integer(rec.listId),
-                            .text(rec.dataJson),
-                            .text(rec.state),
-                            .integer(Int64(rec.revision)),
-                            .text(rec.createdAt),
-                            .text(rec.updatedAt),
-                        ]
-                    )
-                }
-                for rev in listFile.revisions {
-                    try db.execute(
-                        """
-                        INSERT INTO list_revisions (id, list_id, record_id, revision, action, actor, occurred_at, changes_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-                        """,
-                        bindings: [
-                            .integer(rev.id),
-                            .integer(rev.listId),
-                            rev.recordId.map { .integer($0) } ?? .null,
-                            .integer(Int64(rev.revision)),
-                            .text(rev.action),
-                            .text(rev.actor),
-                            .text(rev.occurredAt),
-                            .text(rev.changesJson),
-                        ]
-                    )
-                }
-            }
-
-            for job in jobs {
-                try db.execute(
-                    """
-                    INSERT INTO jobs (id, task_id, project_id, title, schedule_kind, interval_seconds, next_run_at, until_at, max_runs, run_count, shell_command, working_directory, inbox_trigger, wake_override, status, last_run_at, last_status, last_summary, actor, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    bindings: [
-                        .text(job.id),
-                        job.taskId.map { .text($0) } ?? .null,
-                        .text(job.projectId),
-                        .text(job.title),
-                        .text(job.scheduleKind),
-                        .integer(Int64(job.intervalSeconds)),
-                        .text(job.nextRunAt),
-                        .text(job.untilAt),
-                        .integer(Int64(job.maxRuns)),
-                        .integer(Int64(job.runCount)),
-                        .text(job.shellCommand),
-                        .text(job.workingDirectory),
-                        .text(job.inboxTrigger),
-                        .text(job.wakeOverride),
-                        .text(job.status),
-                        .text(job.lastRunAt),
-                        .text(job.lastStatus),
-                        .text(job.lastSummary),
-                        .text(job.actor),
-                        .text(job.createdAt),
-                        .text(job.updatedAt),
-                    ]
-                )
-            }
-
-            let fkIssues = try db.foreignKeyCheck()
-            if !fkIssues.isEmpty {
-                throw PiTaskError.validationError("Foreign key check failed during rebuild: \(fkIssues.joined(separator: "; "))")
-            }
+        let revRows = try db.query("SELECT * FROM list_revisions WHERE list_id = ? ORDER BY id ASC;", bindings: [.integer(listId)])
+        let revisions = try revRows.map { r in
+            ListRevisionSnapshotItem(
+                id: try r.int64("id"),
+                listId: try r.int64("list_id"),
+                recordId: try r.optionalInt64("record_id"),
+                revision: try r.int("revision"),
+                action: try r.string("action"),
+                actor: try r.string("actor"),
+                occurredAt: try r.string("occurred_at"),
+                changesJson: try r.string("changes_json")
+            )
         }
 
-        return RebuildReport(
-            tasks: orderedTasks.count,
-            milestones: milestones.count,
-            checkpoints: checkpoints.count,
-            inbox: inbox.count,
-            todos: todos.count,
-            lists: listFiles.count,
-            listRecords: totalListRecords,
-            jobs: jobs.count
+        let snapshot = ListSnapshotFile(
+            schemaVersion: 1,
+            id: listId,
+            taskId: try row.string("task_id"),
+            key: try row.string("key"),
+            title: try row.string("title"),
+            description: try row.string("description"),
+            fieldsJson: try row.string("fields_json"),
+            state: try row.string("state"),
+            revision: try row.int("revision"),
+            createdAt: try row.string("created_at"),
+            updatedAt: try row.string("updated_at"),
+            records: records,
+            revisions: revisions
         )
-    }
-
-    private func decodeOptionalEnvelope<T: Codable & Sendable & Equatable>(_ type: T.Type, filename: String) throws -> [T] {
-        let url = paths.snapshotsDir.appendingPathComponent(filename)
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        let envelope = try CanonicalJSON.decode(SnapshotEnvelope<T>.self, from: url)
-        return envelope.items
-    }
-
-    private func decodeListSnapshots() throws -> [ListSnapshotFile] {
-        guard FileManager.default.fileExists(atPath: paths.listSnapshotsDir.path) else { return [] }
-        let urls = try FileManager.default.contentsOfDirectory(at: paths.listSnapshotsDir, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        return try urls.map { try CanonicalJSON.decode(ListSnapshotFile.self, from: $0) }
-    }
-
-    private func topologicalSortTasks(_ tasks: [TaskSnapshotItem]) throws -> [TaskSnapshotItem] {
-        var remaining = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
-        var inserted = Set<String>()
-        var ordered: [TaskSnapshotItem] = []
-        ordered.reserveCapacity(tasks.count)
-
-        while !remaining.isEmpty {
-            let ready = remaining.values
-                .filter { task in
-                    guard let parentId = task.parentId, !parentId.isEmpty else { return true }
-                    return inserted.contains(parentId)
-                }
-                .sorted { $0.id < $1.id }
-
-            guard !ready.isEmpty else {
-                let ids = remaining.keys.sorted().joined(separator: ", ")
-                throw PiTaskError.validationError("Cannot rebuild tasks: cyclic or missing parent reference among [\(ids)]")
-            }
-
-            for task in ready {
-                ordered.append(task)
-                inserted.insert(task.id)
-                remaining.removeValue(forKey: task.id)
-            }
-        }
-        return ordered
+        let filename = "\(listId).json"
+        try CanonicalJSON.atomicWrite(snapshot, to: paths.listSnapshotsDir.appendingPathComponent(filename))
+        return filename
     }
 }

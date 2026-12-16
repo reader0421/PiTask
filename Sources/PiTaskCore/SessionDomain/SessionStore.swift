@@ -178,6 +178,7 @@ public final class SessionStore: Sendable {
             let table = temporary ? "temporary_sessions" : "tasks"
             try db.execute("UPDATE \(table) SET project_ids_json = ?, updated_at = ? WHERE id = ?",
                            bindings: [.text(try Self.encoded(refs, excluding: primary)), .text(ISO8601Clock.nowString()), .text(id)])
+            if !temporary { try tasks.snapshots.markPending(.tasks, in: db) }
             return !temporary
         }
         if permanent { try exportTasks() }
@@ -186,7 +187,7 @@ public final class SessionStore: Sendable {
     // Serialize read + atomic rename across concurrent CLI references, not
     // just the SQL append, so an older export cannot overwrite a newer one.
     func exportTasks() throws {
-        try db.inTransaction { try tasks.snapshots.exportTasks(from: db) }
+        try tasks.snapshots.exportTasks(from: db)
     }
 
     public func expirationCandidates(days: Int = 7, now: Date = Date()) throws -> [TemporarySessionRecord] {

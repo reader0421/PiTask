@@ -44,24 +44,26 @@ public final class StreamSegmentStore: Sendable {
             return existing
         }
 
-        let existingAll = try listSegments(taskId: taskId)
-        let nextIndex = (existingAll.last?.segmentIndex ?? 0) + 1
-        let relPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
-        let nowStr = ISO8601Clock.nowString(date: now)
-
-        try db.inTransaction {
+        let created = try db.inTransaction {
+            // The first check may race a second App/CLI connection.
+            if let existing = try activeSegment(taskId: taskId) { return existing }
+            let tableName = try table(taskId)
+            let row = try db.query("SELECT MAX(segment_index) AS last FROM \(tableName) WHERE task_id = ?",
+                                   bindings: [.text(taskId)]).first
+            let nextIndex = Int(try row?.optionalInt64("last") ?? 0) + 1
+            let relPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
             try db.execute(
                 """
-                INSERT INTO \(table(taskId))
+                INSERT INTO \(tableName)
                     (task_id, segment_index, jsonl_path, relay_reason, handoff_note, tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
                 VALUES (?, ?, ?, 'initial', '', 0, '', '', 1, ?, NULL);
                 """,
-                bindings: [.text(taskId), .integer(Int64(nextIndex)), .text(relPath), .text(nowStr)]
+                bindings: [.text(taskId), .integer(Int64(nextIndex)), .text(relPath), .text(ISO8601Clock.nowString(date: now))]
             )
-        }
-
-        guard let created = try activeSegment(taskId: taskId) else {
-            throw PiTaskError.sqliteError(code: -1, message: "Failed to create initial stream segment for \(taskId).")
+            guard let inserted = try activeSegment(taskId: taskId) else {
+                throw PiTaskError.sqliteError(code: -1, message: "Failed to create initial stream segment for \(taskId).")
+            }
+            return inserted
         }
         try ensureSegmentParentDir(for: created)
         return created
@@ -74,23 +76,23 @@ public final class StreamSegmentStore: Sendable {
         handoff: StructuredHandoff,
         now: Date = Date()
     ) throws -> StreamSegmentRecord {
-        let current = try ensureActiveSegment(taskId: taskId, now: now)
+        _ = try ensureActiveSegment(taskId: taskId, now: now)
         let jsonStr = try CanonicalJSON.encodeCompact(handoff)
         let summary = handoff.summaryText
-        try db.inTransaction {
+        return try db.inTransaction {
             try db.execute(
                 """
                 UPDATE \(table(taskId))
                 SET handoff_note = ?, handoff_json = ?, handoff_source = 'structured'
-                WHERE id = ? AND task_id = ?;
+                WHERE task_id = ? AND is_active = 1;
                 """,
-                bindings: [.text(summary), .text(jsonStr), .integer(current.id), .text(taskId)]
+                bindings: [.text(summary), .text(jsonStr), .text(taskId)]
             )
+            guard try db.changes() == 1, let updated = try activeSegment(taskId: taskId) else {
+                throw PiTaskError.conflict("Expected one active stream segment for \(taskId).")
+            }
+            return updated
         }
-        guard let updated = try activeSegment(taskId: taskId) else {
-            throw PiTaskError.notFound("Active stream segment not found for \(taskId).")
-        }
-        return updated
     }
 
     /// Seals the current active segment with `handoffNote` and rotates to `segment-000(N+1).jsonl`.
@@ -106,24 +108,27 @@ public final class StreamSegmentStore: Sendable {
         modelId: String = "",
         now: Date = Date()
     ) throws -> StreamSegmentRecord {
-        let current = try ensureActiveSegment(taskId: taskId, now: now)
-        let nextIndex = current.segmentIndex + 1
-        let nextRelPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
-        let nowStr = ISO8601Clock.nowString(date: now)
+        let expected = try ensureActiveSegment(taskId: taskId, now: now)
+        let nextSeg = try db.inTransaction {
+            guard let current = try activeSegment(taskId: taskId), current.id == expected.id else {
+                throw PiTaskError.conflict("Active segment changed during relay.")
+            }
+            let nextIndex = current.segmentIndex + 1
+            let nextRelPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
+            let nowStr = ISO8601Clock.nowString(date: now)
 
-        let resolvedJson = !handoffJson.isEmpty ? handoffJson : current.handoffJson
-        let resolvedSource: String = {
-            if !handoffSource.isEmpty { return handoffSource }
-            if !resolvedJson.isEmpty { return current.handoffSource.isEmpty ? "structured" : current.handoffSource }
-            return handoffNote.isEmpty ? "" : "fallback"
-        }()
-        let resolvedNote: String = {
-            if !handoffNote.isEmpty { return handoffNote }
-            if !current.handoffNote.isEmpty { return current.handoffNote }
-            return current.parsedHandoff?.summaryText ?? ""
-        }()
+            let resolvedJson = !handoffJson.isEmpty ? handoffJson : current.handoffJson
+            let resolvedSource: String = {
+                if !handoffSource.isEmpty { return handoffSource }
+                if !resolvedJson.isEmpty { return current.handoffSource.isEmpty ? "structured" : current.handoffSource }
+                return handoffNote.isEmpty ? "" : "fallback"
+            }()
+            let resolvedNote: String = {
+                if !handoffNote.isEmpty { return handoffNote }
+                if !current.handoffNote.isEmpty { return current.handoffNote }
+                return current.parsedHandoff?.summaryText ?? ""
+            }()
 
-        try db.inTransaction {
             try db.execute(
                 """
                 UPDATE \(table(taskId))
@@ -157,109 +162,62 @@ public final class StreamSegmentStore: Sendable {
                     .text(nowStr),
                 ]
             )
-        }
-
-        guard let nextSeg = try activeSegment(taskId: taskId) else {
-            throw PiTaskError.sqliteError(code: -1, message: "Failed to rotate stream segment for \(taskId).")
+            guard let next = try activeSegment(taskId: taskId) else {
+                throw PiTaskError.sqliteError(code: -1, message: "Failed to rotate stream segment for \(taskId).")
+            }
+            return next
         }
         try ensureSegmentParentDir(for: nextSeg)
         return nextSeg
     }
 
-    /// Counts compaction events recorded in the currently active segment file (since the last Structured Relay).
-    public func activeSegmentRelayMetrics(taskId: String) -> (compactionCount: Int, startedAt: String) {
-        guard let seg = try? activeSegment(taskId: taskId) else {
-            return (0, "")
-        }
-        let fileURL = absoluteURL(for: seg)
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
-            return (0, seg.createdAt)
-        }
-        let frames = ByteLineSplitter.splitAll(data)
-        var compactions = 0
-        for frame in frames {
-            guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame),
-                  case let .string(type) = obj["type"]
-            else { continue }
-            if type == "compaction" || type == "auto_compaction" {
-                compactions += 1
-            }
-        }
-        return (compactions, seg.createdAt)
+    public struct TimelineSnapshot: Sendable {
+        fileprivate let parts: [(segment: StreamSegmentRecord, byteCount: Int)]
     }
 
-    /// Aggregates cumulative Token, Cost, Turn, Tool, and Compaction metrics across ALL segments (1..N) since task start.
-    public func computeTaskCumulativeStats(taskId: String) -> TaskCumulativeUsageStats {
-        guard let segments = try? listSegments(taskId: taskId), !segments.isEmpty else {
-            return TaskCumulativeUsageStats()
-        }
-        var total = TaskCumulativeUsageStats(segmentCount: segments.count)
-        for seg in segments {
-            let fileURL = absoluteURL(for: seg)
-            guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { continue }
-            for frame in ByteLineSplitter.splitAll(data) {
-                guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame),
-                      case let .string(type) = obj["type"]
-                else { continue }
-                if type == "compaction" || type == "auto_compaction" {
-                    total.compactionCount += 1
-                    continue
+    /// Freeze append-only file boundaries before accepting live events. Reading
+    /// the historical prefix can then run off the main actor without tailing Pi.
+    public func timelineSnapshot(taskId: String) throws -> TimelineSnapshot {
+        let parts = try listSegments(taskId: taskId).map { segment in
+            let url = absoluteURL(for: segment)
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                guard let length = attributes[.size] as? NSNumber else {
+                    throw PiTaskError.ioError("Missing stream file size.")
                 }
-                guard type == "message",
-                      case let .object(msg) = obj["message"],
-                      case let .string(role) = msg["role"]
-                else { continue }
-                if role == "user" {
-                    total.userMessages += 1
-                } else if role == "toolResult" {
-                    total.toolCalls += 1
-                } else if role == "assistant", case let .object(usage) = msg["usage"] {
-                    let inp = intVal(usage["input"])
-                    let out = intVal(usage["output"])
-                    let cr = intVal(usage["cacheRead"])
-                    let cw = intVal(usage["cacheWrite"])
-                    let tot = intVal(usage["totalTokens"])
-                    total.inputTokens += inp
-                    total.outputTokens += out
-                    total.cacheReadTokens += cr
-                    total.cacheWriteTokens += cw
-                    total.totalTokens += tot > 0 ? tot : (inp + out + cr + cw)
-                    if case let .object(costObj) = usage["cost"], case let .number(c) = costObj["total"] {
-                        total.cost += c
-                    } else if case let .number(c) = usage["cost"] {
-                        total.cost += c
+                return (segment, length.intValue)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return (segment, 0)
+            }
+        }
+        return TimelineSnapshot(parts: parts)
+    }
+
+    public func loadSplicedTimeline(taskId: String) throws -> [StreamTimelineEntry] {
+        try loadSplicedTimeline(snapshot: timelineSnapshot(taskId: taskId))
+    }
+
+    public func loadSplicedTimeline(snapshot: TimelineSnapshot) throws -> [StreamTimelineEntry] {
+        var entries: [StreamTimelineEntry] = []
+
+        for (idx, part) in snapshot.parts.enumerated() {
+            try Task.checkCancellation()
+            let seg = part.segment
+            let start = entries.count
+            var injectedPreview = ""
+            if part.byteCount > 0 {
+                try forEachSessionLine(in: seg, byteLimit: part.byteCount) { lineNo, obj in
+                    if idx > 0, lineNo < 12, injectedPreview.isEmpty {
+                        injectedPreview = extractInitialInjectedContext(from: obj)
+                    }
+                    if let entry = parseSessionLine(obj, segmentIndex: seg.segmentIndex, lineNo: lineNo) {
+                        entries.append(entry)
                     }
                 }
             }
-        }
-        return total
-    }
-
-    private func intVal(_ value: JSONValue?) -> Int {
-        if case let .number(n) = value { return Int(n) }
-        return 0
-    }
-
-    /// Loads and splices all segments (`1..N`) into a single continuous timeline with relay dividers.
-    public func loadSplicedTimeline(taskId: String) throws -> [StreamTimelineEntry] {
-        let segments = try listSegments(taskId: taskId)
-        var entries: [StreamTimelineEntry] = []
-
-        for (idx, seg) in segments.enumerated() {
-            let fileURL = absoluteURL(for: seg)
-            let segData: Data
-            do {
-                segData = try Data(contentsOf: fileURL)
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                // A segment may not have been written yet. Still display other segments.
-                segData = Data()
-            }
-            let frames = ByteLineSplitter.splitAll(segData)
-
             if idx > 0 {
-                let prev = segments[idx - 1]
-                let injectedPreview = extractInitialInjectedContext(from: frames)
-                entries.append(.relayDivider(
+                let prev = snapshot.parts[idx - 1].segment
+                entries.insert(.relayDivider(
                     id: "relay-\(seg.taskId)-\(seg.segmentIndex)",
                     segmentIndex: seg.segmentIndex,
                     relayReason: seg.relayReason,
@@ -268,43 +226,32 @@ public final class StreamSegmentStore: Sendable {
                     handoffSource: prev.handoffSource,
                     injectedContextPreview: injectedPreview,
                     sealedAt: prev.sealedAt ?? seg.createdAt
-                ))
-            }
-
-            guard !frames.isEmpty else { continue }
-            for (lineNo, frame) in frames.enumerated() {
-                guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame) else { continue }
-                if let entry = parseSessionLine(obj, segmentIndex: seg.segmentIndex, lineNo: lineNo) {
-                    entries.append(entry)
-                }
+                ), at: start)
             }
         }
         return entries
     }
 
-    /// Extracts PiTask-injected prompt sections from the first system/context entry of a new segment
-    /// so humans can inspect what the model actually received after a Structured Relay.
-    private func extractInitialInjectedContext(from frames: [Data]) -> String {
-        for frame in frames.prefix(12) {
-            guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame),
-                  case let .string(type) = obj["type"]
-            else { continue }
-            if type == "message",
-               case let .object(msg) = obj["message"],
-               case let .string(role) = msg["role"],
-               role == "system"
-            {
-                let text = extractTextContent(from: msg["content"])
-                if !text.isEmpty {
-                    // Prefer showing PiTask's own injected sections if present
-                    if let range = text.range(of: "<pitask_") ?? text.range(of: "# PiTask Structured Context") {
-                        return String(text[range.lowerBound...].prefix(4000))
-                    }
-                    return String(text.prefix(4000))
-                }
-            }
+    /// Preserve JSONL frame numbers even when a partial or malformed record is skipped.
+    func forEachSessionLine(in segment: StreamSegmentRecord, byteLimit: Int? = nil, _ visit: (Int, [String: JSONValue]) -> Void) throws {
+        let decoder = JSONDecoder()
+        var number = 0
+        try ByteLineSplitter.forEachFrame(in: absoluteURL(for: segment), byteLimit: byteLimit) { frame in
+            defer { number += 1 }
+            guard let obj = try? decoder.decode([String: JSONValue].self, from: frame) else { return }
+            visit(number, obj)
         }
-        return ""
+    }
+
+    private func extractInitialInjectedContext(from obj: [String: JSONValue]) -> String {
+        guard case .string("message") = obj["type"],
+              case let .object(message) = obj["message"],
+              case .string("system") = message["role"] else { return "" }
+        let text = extractTextContent(from: message["content"])
+        if let range = text.range(of: "<pitask_") ?? text.range(of: "# PiTask Structured Context") {
+            return String(text[range.lowerBound...].prefix(4000))
+        }
+        return String(text.prefix(4000))
     }
 
     private func extractTextContent(from value: JSONValue?) -> String {
@@ -536,7 +483,7 @@ public final class StreamSegmentStore: Sendable {
         let timestamp: String
         let role: String        // user | assistant | tool_call | tool_result
         let tool: String?
-        let visibleToModel: Bool
+        var visibleToModel: Bool
         let content: String
     }
 
@@ -563,17 +510,21 @@ public final class StreamSegmentStore: Sendable {
         let activeSegIdx = segments.last(where: \.isActive)?.segmentIndex ?? segments.last?.segmentIndex ?? 0
         let targetSegments = segment.map { target in segments.filter { $0.segmentIndex == target } } ?? segments
 
-        var allHits: [HistorySearchHit] = []
-        for seg in targetSegments {
+        // Newest first. Keep the match count, but materialize only this page.
+        var page: [HistorySearchHit] = []
+        var total = 0
+        for seg in targetSegments.reversed() {
             let entries = loadSearchableEntries(for: seg, activeSegmentIndex: activeSegIdx)
-            for item in entries {
+            for item in entries.reversed() {
                 if let roles, !roles.isEmpty, !roles.contains(item.role) { continue }
                 if let since, !since.isEmpty, !item.timestamp.isEmpty, item.timestamp < since { continue }
 
                 let hay = item.content.lowercased()
                 guard terms.allSatisfy({ hay.contains($0) }) else { continue }
 
-                allHits.append(HistorySearchHit(
+                total += 1
+                guard total > clampedOffset, page.count < clampedLimit else { continue }
+                page.append(HistorySearchHit(
                     segment: item.segment,
                     entryId: item.entryId,
                     timestamp: item.timestamp,
@@ -585,16 +536,6 @@ public final class StreamSegmentStore: Sendable {
             }
         }
 
-        // Most recent hits first
-        allHits.reverse()
-        let total = allHits.count
-        let page: [HistorySearchHit]
-        if clampedOffset < total {
-            let end = min(total, clampedOffset + clampedLimit)
-            page = Array(allHits[clampedOffset..<end])
-        } else {
-            page = []
-        }
         return HistorySearchResult(totalHits: total, hits: page)
     }
 
@@ -606,6 +547,9 @@ public final class StreamSegmentStore: Sendable {
         after: Int = 2,
         maxCharsPerEntry: Int = 4000
     ) throws -> HistoryReadResult {
+        guard maxCharsPerEntry >= 0 else {
+            throw PiTaskError.invalidInput("max_chars must be nonnegative.")
+        }
         let segments = try listSegments(taskId: taskId)
         guard let seg = segments.first(where: { $0.segmentIndex == segmentIndex }) else {
             throw PiTaskError.notFound("Segment #\(segmentIndex) not found for task '\(taskId)'.")
@@ -652,30 +596,17 @@ public final class StreamSegmentStore: Sendable {
     }
 
     private func loadSearchableEntries(for seg: StreamSegmentRecord, activeSegmentIndex: Int) -> [IndexedHistoryEntry] {
-        let fileURL = absoluteURL(for: seg)
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return [] }
-        let frames = ByteLineSplitter.splitAll(data)
-
-        // Locate the last compaction line inside this segment (only matters when seg is active)
-        var lastCompactionLine = -1
-        var decodedFrames: [(lineNo: Int, obj: [String: JSONValue])] = []
-        decodedFrames.reserveCapacity(frames.count)
-        for (lineNo, frame) in frames.enumerated() {
-            guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame) else { continue }
-            if case let .string(type) = obj["type"], type == "compaction" || type == "auto_compaction" {
-                lastCompactionLine = lineNo
-            }
-            decodedFrames.append((lineNo, obj))
-        }
-
-        let isCurrentSegment = (seg.segmentIndex == activeSegmentIndex)
         var results: [IndexedHistoryEntry] = []
-
-        for (lineNo, obj) in decodedFrames {
+        var visibleStart = 0
+        try? forEachSessionLine(in: seg) { lineNo, obj in
+            if case let .string(type) = obj["type"], type == "compaction" || type == "auto_compaction" {
+                visibleStart = results.count
+                return
+            }
             guard case let .string(type) = obj["type"], type == "message",
                   case let .object(msg) = obj["message"],
                   case let .string(role) = msg["role"]
-            else { continue }
+            else { return }
 
             let ts: String = {
                 if case let .string(t) = obj["timestamp"] { return t }
@@ -685,17 +616,16 @@ public final class StreamSegmentStore: Sendable {
                 if case let .string(id) = obj["id"], !id.isEmpty { return id }
                 return "line\(lineNo)"
             }()
-            let visible = isCurrentSegment && lineNo > lastCompactionLine
 
             if role == "user" {
                 let text = extractTextContent(from: msg["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
+                guard !text.isEmpty else { return }
                 // Skip PiTask internal harness prompts
                 if text.hasPrefix("[PiTask Structured Relay")
                     || text.hasPrefix("[PiTask Inbox Auto-Wake]")
                     || text.hasPrefix("[PiTask Auto-Wake]")
                 {
-                    continue
+                    return
                 }
                 results.append(IndexedHistoryEntry(
                     segment: seg.segmentIndex,
@@ -703,7 +633,7 @@ public final class StreamSegmentStore: Sendable {
                     timestamp: ts,
                     role: "user",
                     tool: nil,
-                    visibleToModel: visible,
+                    visibleToModel: false,
                     content: text
                 ))
             } else if role == "assistant" {
@@ -716,7 +646,7 @@ public final class StreamSegmentStore: Sendable {
                         timestamp: ts,
                         role: "assistant",
                         tool: nil,
-                        visibleToModel: visible,
+                        visibleToModel: false,
                         content: text
                     ))
                 }
@@ -747,14 +677,14 @@ public final class StreamSegmentStore: Sendable {
                             timestamp: ts,
                             role: "tool_call",
                             tool: toolName,
-                            visibleToModel: visible,
+                            visibleToModel: false,
                             content: body
                         ))
                     }
                 }
             } else if role == "toolResult" {
                 let text = extractTextContent(from: msg["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
+                guard !text.isEmpty else { return }
                 let toolName: String = {
                     if case let .string(n) = msg["toolName"], !n.isEmpty { return n }
                     return "tool"
@@ -769,10 +699,13 @@ public final class StreamSegmentStore: Sendable {
                     timestamp: ts,
                     role: "tool_result",
                     tool: toolName,
-                    visibleToModel: visible,
+                    visibleToModel: false,
                     content: text
                 ))
             }
+        }
+        if seg.segmentIndex == activeSegmentIndex {
+            for i in visibleStart..<results.count { results[i].visibleToModel = true }
         }
         return results
     }

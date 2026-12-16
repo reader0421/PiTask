@@ -13,8 +13,15 @@ public struct ByteLineSplitter: Sendable {
     /// Appends raw bytes from a pipe/stream and returns all complete `0x0A`-terminated frames.
     public mutating func append(_ chunk: Data) -> [Data] {
         guard !chunk.isEmpty else { return [] }
-        buffer.append(chunk)
-        return drainCompleteLines()
+        var lines: [Data] = []
+        var start = chunk.startIndex
+        while let lf = chunk[start...].firstIndex(of: 0x0A) {
+            buffer.append(chunk[start..<lf])
+            if let frame = finish() { lines.append(frame) }
+            start = chunk.index(after: lf)
+        }
+        buffer.append(chunk[start...])
+        return lines
     }
 
     /// Flushes any trailing bytes remaining at EOF (if non-empty).
@@ -28,26 +35,20 @@ public struct ByteLineSplitter: Sendable {
         return remaining.isEmpty ? nil : remaining
     }
 
-    private mutating func drainCompleteLines() -> [Data] {
-        var lines: [Data] = []
-        var searchStart = buffer.startIndex
-
-        while let newlineIdx = buffer[searchStart...].firstIndex(of: 0x0A) {
-            var lineEnd = newlineIdx
-            if lineEnd > searchStart && buffer[buffer.index(before: lineEnd)] == 0x0D {
-                lineEnd = buffer.index(before: lineEnd)
-            }
-            let frame = Data(buffer[searchStart..<lineEnd])
-            if !frame.isEmpty {
-                lines.append(frame)
-            }
-            searchStart = buffer.index(after: newlineIdx)
+    /// Stream large transcripts without retaining the complete file and a second
+    /// array of all frames. Peak input storage is one chunk plus the longest line.
+    static func forEachFrame(in url: URL, byteLimit: Int? = nil, _ visit: (Data) -> Void) throws {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var splitter = ByteLineSplitter()
+        var remaining = byteLimit ?? Int.max
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard let bytes = try file.read(upToCount: min(remaining, 64 * 1024)), !bytes.isEmpty else { break }
+            remaining -= bytes.count
+            for frame in splitter.append(bytes) { visit(frame) }
         }
-
-        if searchStart > buffer.startIndex {
-            buffer.removeSubrange(buffer.startIndex..<searchStart)
-        }
-        return lines
+        if let tail = splitter.finish() { visit(tail) }
     }
 
     /// Convenience helper to split a complete file/blob strictly by `0x0A`.

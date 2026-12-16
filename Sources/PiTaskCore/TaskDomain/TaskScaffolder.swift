@@ -2,6 +2,12 @@ import Foundation
 
 /// Manages the clean English directory scaffold under `<PiTaskData>/tasks/`.
 public enum TaskScaffolder {
+    static func validateID(_ id: String) throws {
+        guard !id.isEmpty, !id.contains("/"), !id.contains("\0"), id != ".", id != ".." else {
+            throw PiTaskError.invalidInput("Invalid task ID.")
+        }
+    }
+
     /// Produces a safe, deterministic folder name segment from a task title.
     public static func sanitizeTitle(_ raw: String) -> String {
         let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n\t\0")
@@ -89,22 +95,24 @@ public enum TaskScaffolder {
     }
 
     /// Moves a root task directory when its status changes (`todo` <-> `active` <-> `done` <-> `archived`).
+    @discardableResult
     public static func moveRootTaskDirectoryIfNeeded(
         paths: PiTaskPaths,
         fromRelativePath oldRelative: String,
         toRelativePath newRelative: String
-    ) throws {
-        guard oldRelative != newRelative else { return }
+    ) throws -> Bool {
+        guard oldRelative != newRelative else { return false }
         let fm = FileManager.default
         let srcURL = paths.resolveRelativeDataPath(oldRelative)
         let dstURL = paths.resolveRelativeDataPath(newRelative)
-        guard fm.fileExists(atPath: srcURL.path) else { return }
+        guard fm.fileExists(atPath: srcURL.path) else { return false }
         guard !fm.fileExists(atPath: dstURL.path) else {
             throw PiTaskError.conflict("Target task directory already exists: \(dstURL.path)")
         }
         do {
             try fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.moveItem(at: srcURL, to: dstURL)
+            return true
         } catch {
             throw PiTaskError.ioError("Failed to move task directory from \(srcURL.path) to \(dstURL.path): \(error.localizedDescription)")
         }

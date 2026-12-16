@@ -1,9 +1,51 @@
-/// Only a successful history read can create a cache entry. Background RPC events
-/// for unopened tasks are already persisted by Pi and replayed on first selection.
+import Foundation
+
+/// Ignore events for unopened tasks. During the first read, hold live entries
+/// separately from the frozen JSONL prefix until the two can be joined.
 public struct StreamTimelineCache: Sendable {
     private var loaded: [String: [StreamTimelineEntry]] = [:]
 
+    public struct Load: Sendable {
+        fileprivate let id = UUID()
+        fileprivate let taskId: String
+        public let snapshot: StreamSegmentStore.TimelineSnapshot
+    }
+
+    private var loading: [String: Load] = [:]
+    private var retries: [String: StreamSegmentStore.TimelineSnapshot] = [:]
+
     public init() {}
+
+    public mutating func beginLoading(_ taskId: String, snapshot: () throws -> StreamSegmentStore.TimelineSnapshot) rethrows -> Load? {
+        guard loading[taskId] == nil, loaded[taskId] == nil || retries[taskId] != nil else { return nil }
+        let prefix = try retries.removeValue(forKey: taskId) ?? snapshot()
+        let load = Load(taskId: taskId, snapshot: prefix)
+        loading[taskId] = load
+        if loaded[taskId] == nil { loaded[taskId] = [] }
+        return load
+    }
+
+    @discardableResult
+    public mutating func finishLoading(_ load: Load, history: [StreamTimelineEntry]?) -> Bool {
+        let key = load.taskId
+        guard loading[key]?.id == load.id else { return false }
+        loading[key] = nil
+        let live = loaded[key] ?? []
+        guard let history else {
+            // Retry the same prefix if local messages were buffered. Moving the
+            // boundary to the new EOF could replay already buffered messages.
+            if live.isEmpty { loaded[key] = nil } else { retries[key] = load.snapshot }
+            return true
+        }
+        if live.isEmpty {
+            loaded[key] = history
+        } else {
+            let liveIDs = Set(live.map(\.id))
+            loaded[key] = history.filter { !liveIDs.contains($0.id) } + live
+        }
+        return true
+    }
+
 
     public subscript(taskId: String) -> [StreamTimelineEntry]? { loaded[taskId] }
 
@@ -15,6 +57,8 @@ public struct StreamTimelineCache: Sendable {
     private var pending: [String: [(id: String, text: String)]] = [:]
 
     public mutating func evict(_ id: String) {
+        loading[id] = nil
+        retries[id] = nil
         loaded.removeValue(forKey: id)
         clearEchoes(id)
     }

@@ -24,6 +24,7 @@ extension SessionStore {
                 try files.copy(session, to: task, created: &created)
                 try transferSegments(session, to: task)
                 try retire(id)
+                try tasks.snapshots.markPending(.tasks, in: db)
                 return task
             }
         } catch {
@@ -41,7 +42,13 @@ extension SessionStore {
     public func resumePendingCleanup() throws {
         let pending = try db.query("SELECT id FROM session_cleanup").map { try $0.string("id") }
         guard !pending.isEmpty else { return }
-        try exportTasks()
+        // Deleting a temporary session alone must not publish an empty
+        // task table over transferred snapshots. Keep legacy promotion retries.
+        if try !db.query("""
+            SELECT 1 FROM tasks JOIN session_cleanup ON tasks.source_session_id = session_cleanup.id LIMIT 1
+            """).isEmpty {
+            try exportTasks()
+        }
         var failure: Error?
         for id in pending {
             do { try clean(id) } catch { failure = error }

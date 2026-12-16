@@ -2,13 +2,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 
 const first = { id: 'p1', name: '示例', slug: 'sample', aliases: ['演示'], repository_count: 5 };
 const other = { ...first, id: 'p2', name: 'Second', slug: 'second', aliases: [] };
 const discovery = ['pitask_project_list', 'pitask_project_search', 'pitask_project_context', 'pitask_project_path'];
 
-async function harness(t, task = '', session = 'S-101') {
+async function harness(t, task = '', session = 'S-101', dataDir = '') {
   const tools = {}, events = {}, calls = [];
   const state = { index: [first, other], refs: [], external: { service: 'distinct-id' }, fail: '' };
   // Replace only the promisified CLI boundary. No subprocess or live workspace access.
@@ -16,6 +19,7 @@ async function harness(t, task = '', session = 'S-101') {
     calls.push(argv);
     const [group, verb, ref] = argv;
     const command = `${group} ${verb}`;
+    if (command === state.rawFailure) throw new Error('Command failed with synthetic private arguments');
     if (command === state.fail) {
       const stdout = JSON.stringify({ ok: false, error: { code: 'ambiguous', message: 'Choose p1 or p2' } });
       throw Object.assign(new Error('exit 1'), { stdout });
@@ -45,7 +49,7 @@ async function harness(t, task = '', session = 'S-101') {
   syncBuiltinESMExports();
   const original = process.env;
   try {
-    process.env = { PITASK_TASK_ID: task, PITASK_SESSION_ID: session, PITASK_PROJECT_ID: 'p1' };
+    process.env = { PITASK_DATA_DIR: dataDir, PITASK_TASK_ID: task, PITASK_SESSION_ID: session, PITASK_PROJECT_ID: 'p1' };
     const { default: bridge } = await import(`../../Sources/PiTaskApp/Resources/pi-extensions/pitask-bridge.ts?case=${encodeURIComponent(t.name)}`);
     bridge({ on: (name, cb) => events[name] = cb, registerTool: tool => tools[tool.name] = tool });
   } finally {
@@ -182,4 +186,50 @@ test('no valid identity leaves Pi untouched', async t => {
   const { events, tools } = await harness(t, '', 'invalid');
   assert.deepEqual(events, {});
   assert.deepEqual(tools, {});
+});
+
+test('subtask dispatch requires explicit consent by default and follows the live auto setting', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pitask-bridge-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { tools, calls } = await harness(t, 'parent', '', dir);
+  const spawn = async (ctx, expected, auto_start = true) => {
+    const result = await tools.pitask_subtask_spawn.execute('id', { title: 'Child', auto_start }, null, null, ctx);
+    assert.equal(JSON.parse(result.content[0].text).auto_start_approved, expected);
+    const argv = calls.at(-1);
+    assert.equal(argv[argv.indexOf('--status') + 1], expected ? 'active' : 'todo');
+  };
+  const decision = value => ({ hasUI: true, ui: { confirm: async () => value } });
+  await spawn(undefined, false);
+  await spawn(decision(false), false);
+  await spawn(decision('true'), false);
+  await spawn(decision(true), true);
+  await spawn({ ...decision(true), hasUI: false }, false);
+  const config = join(dir, 'pitask.json');
+  writeFileSync(config, JSON.stringify({ subtask_dispatch_mode: 'auto' }));
+  await spawn(undefined, true);
+  await spawn(decision(false), true);
+  await spawn(undefined, false, false);
+  writeFileSync(config, '{');
+  await spawn(undefined, false);
+});
+
+test('secret transport errors omit raw child arguments', async t => {
+  const { call, state } = await harness(t);
+  state.rawFailure = 'secret exec';
+  await assert.rejects(call('secret_exec', { slot_id: 'slot', command: ['check'] }),
+    { message: 'PiTask secret command failed' });
+});
+
+test('prompt inspector redacts both the system prompt and nested transport credentials', async () => {
+  const { extractInspectSnapshot } = await import('../../Sources/PiTaskApp/Resources/pi-extensions/lib/prompt-inspect.ts');
+  const payload = {
+    headers: { authorization: ['private-value'], cookie: 'private-cookie' },
+    access_token: 'private-token',
+    messages: [{ role: 'user', content: 'hello' }],
+  };
+  const snapshot = extractInspectSnapshot(payload, 'context bearer private-credential', 'test', 'T-1');
+  assert.equal(snapshot.task_id, 'T-1');
+  assert.equal(snapshot.messages[0].content, 'hello');
+  assert.equal(snapshot.system_prompt, 'context Bearer [REDACTED]');
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-/);
 });

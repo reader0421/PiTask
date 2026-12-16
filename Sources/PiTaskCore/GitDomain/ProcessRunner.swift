@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Result of a subprocess invocation.
@@ -102,6 +103,10 @@ public struct SystemProcessRunner: ProcessInputRunning {
             var stdinPipe: Pipe?
             if standardInput != nil {
                 let pipe = Pipe()
+                guard fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                    continuation.resume(throwing: PiTaskError.ioError("Cannot configure process stdin."))
+                    return
+                }
                 process.standardInput = pipe
                 stdinPipe = pipe
             }

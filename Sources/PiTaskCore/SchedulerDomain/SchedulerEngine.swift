@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// 0-Token deterministic shell scheduler.
@@ -8,6 +9,8 @@ public actor SchedulerEngine {
     private let wakeCoordinator: InboxWakeCoordinator?
     private let hookDispatcher: HookDispatcher?
     private var tickerTask: Task<Void, Never>?
+    private var shuttingDown = false
+    private var executions = [String: Task<ProcessTranscript, Error>]()
 
     public init(
         env: PiTaskEnvironment,
@@ -72,11 +75,13 @@ public actor SchedulerEngine {
 
         let id = (customId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? "JOB-\(String(UUID().uuidString.prefix(8)).uppercased())"
+        try Self.validateJobID(id)
         let clampedInterval = max(10, intervalSeconds)
         let nowStr = ISO8601Clock.nowString(date: now)
         let nextRunStr = ISO8601Clock.nowString(date: now.addingTimeInterval(TimeInterval(clampedInterval)))
 
-        try env.db.inTransaction {
+        try env.snapshots.mutate(.jobs, in: env.db) {
+            try env.snapshots.checkFirstJobWrite(env.db)
             try env.db.execute(
                 """
                 INSERT INTO jobs (id, task_id, project_id, title, schedule_kind, interval_seconds, next_run_at, until_at, max_runs, run_count, shell_command, working_directory, inbox_trigger, wake_override, status, last_run_at, last_status, last_summary, actor, created_at, updated_at)
@@ -101,22 +106,19 @@ public actor SchedulerEngine {
                 ]
             )
         }
-        try env.snapshots.exportJobs(from: env.db)
         return try requireJob(id)
     }
 
     @discardableResult
     public nonisolated func updateJobStatus(_ id: String, status: JobStatus, now: Date = Date()) throws -> JobRecord {
         let nowStr = ISO8601Clock.nowString(date: now)
-        let changed: Int32 = try env.db.inTransaction {
+        try env.snapshots.mutate(.jobs, in: env.db) {
             try env.db.execute(
                 "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?;",
                 bindings: [.text(status.rawValue), .text(nowStr), .text(id)]
             )
-            return try env.db.changes()
+            guard try env.db.changes() > 0 else { throw PiTaskError.notFound("Job not found: '\(id)'") }
         }
-        guard changed > 0 else { throw PiTaskError.notFound("Job not found: '\(id)'") }
-        try env.snapshots.exportJobs(from: env.db)
         return try requireJob(id)
     }
 
@@ -132,10 +134,10 @@ public actor SchedulerEngine {
     // MARK: - Ticker & Deterministic Execution
 
     public func startTicker(pollIntervalSeconds: Double = 15.0) {
-        guard tickerTask == nil else { return }
+        guard !shuttingDown, tickerTask == nil, pollIntervalSeconds.isFinite, pollIntervalSeconds > 0 else { return }
         tickerTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(pollIntervalSeconds * 1_000_000_000))
+                try? await Task.sleep(for: .seconds(pollIntervalSeconds))
                 guard !Task.isCancelled else { break }
                 await self?.tickOnce()
             }
@@ -147,28 +149,80 @@ public actor SchedulerEngine {
         tickerTask = nil
     }
 
+    public func shutdown() async {
+        shuttingDown = true
+        stopTicker()
+        let active = Array(executions.values)
+        for task in active { task.cancel() }
+        for task in active { _ = await task.result }
+    }
+
     public func tickOnce(now: Date = Date()) async {
         guard let activeJobs = try? listJobs(status: .active) else { return }
         for job in activeJobs {
+            guard !shuttingDown, !Task.isCancelled else { return }
             if let nextRun = ISO8601Clock.parse(job.nextRunAt), now >= nextRun {
-                _ = try? await runNow(jobId: job.id, now: now)
+                _ = try? await run(jobId: job.id, timeoutSeconds: 120, now: now, scheduled: true)
             }
         }
     }
 
     @discardableResult
     public func runNow(jobId: String, timeoutSeconds: Double = 120.0, now: Date = Date()) async throws -> JobRunRecord {
+        try await run(jobId: jobId, timeoutSeconds: timeoutSeconds, now: now, scheduled: false)
+    }
+
+    private static func validateJobID(_ id: String) throws {
+        guard !id.contains("/"), !id.contains("\0"), id != ".", id != ".." else {
+            throw PiTaskError.invalidInput("Invalid job ID.")
+        }
+    }
+
+    private func run(jobId: String, timeoutSeconds: Double, now: Date, scheduled: Bool) async throws -> JobRunRecord {
+        try Task.checkCancellation()
+        guard !shuttingDown else { throw CancellationError() }
+        try Self.validateJobID(jobId)
+        // A job can also be started by another process via CLI or MCP. An OS lock
+        // releases on exit/crash and leaves different jobs free to run concurrently.
+        let lockURL = env.paths.jobLogsDir.appendingPathComponent(".\(jobId).lock")
+        let fd = open(lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw PiTaskError.ioError("Cannot open job lock.") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PiTaskError.conflict("Job is already running.") }
         let job = try requireJob(jobId)
+        if scheduled {
+            guard job.status == .active, let due = ISO8601Clock.parse(job.nextRunAt), now >= due else {
+                throw PiTaskError.conflict("Job is no longer due.")
+            }
+        }
         let startedAt = ISO8601Clock.nowString(date: now)
-        let startMonotonic = Date()
+        let startMonotonic = ProcessInfo.processInfo.systemUptime
 
         let cwd = workingDirectory(for: job)
 
-        let execResult = await executeShell(command: job.shellCommand, cwd: cwd, timeoutSeconds: timeoutSeconds)
-        let durationMs = Int(Date().timeIntervalSince(startMonotonic) * 1000)
+        let command = TimedProcess(executable: "/bin/zsh", arguments: ["-lc", job.shellCommand],
+                                   workingDirectory: URL(fileURLWithPath: cwd, isDirectory: true),
+                                   environment: ShellEnvironmentResolver.shared.childEnvironment(), timeout: timeoutSeconds)
+        let execution = Task { try await command.runLogged() }
+        executions[jobId] = execution
+        defer { executions[jobId] = nil }
+        let execResult: ProcessTranscript
+        do {
+            execResult = try await withTaskCancellationHandler {
+                try await execution.value
+            } onCancel: {
+                execution.cancel()
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            var failure = ProcessTranscript.Stream()
+            failure.append(Data(error.localizedDescription.utf8), limit: 65536)
+            execResult = ProcessTranscript(exitCode: -1, stdout: .init(), stderr: failure)
+        }
+        let durationMs = Int((ProcessInfo.processInfo.systemUptime - startMonotonic) * 1000)
         let statusStr = execResult.exitCode == 0 ? "ok" : "error"
-        let combinedOutput = [execResult.stdout, execResult.stderr]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let combinedOutput = [execResult.stdout.summaryText, execResult.stderr.summaryText]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
 
@@ -182,19 +236,20 @@ public actor SchedulerEngine {
         // Write full log file under logs/jobs/
         try? FileManager.default.createDirectory(at: env.paths.jobLogsDir, withIntermediateDirectories: true)
         let safeTs = startedAt.replacingOccurrences(of: ":", with: "-")
-        let logFile = env.paths.jobLogsDir.appendingPathComponent("\(job.id)-\(safeTs).log")
-        let logBody = """
+        let logFile = env.paths.jobLogsDir.appendingPathComponent("\(job.id)-\(safeTs)-\(UUID().uuidString).log")
+        let header = """
         # Job: \(job.id) (\(job.title))
         # Started: \(startedAt) | Exit: \(execResult.exitCode) | Duration: \(durationMs)ms
         # Command: \(job.shellCommand)
 
         --- STDOUT ---
-        \(execResult.stdout)
-
-        --- STDERR ---
-        \(execResult.stderr)
         """
-        try? logBody.write(to: logFile, atomically: true, encoding: .utf8)
+        let logFD = open(logFile.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if logFD >= 0 {
+            let file = FileHandle(fileDescriptor: logFD, closeOnDealloc: true)
+            defer { try? file.close() }
+            try? execResult.write(to: file, header: header + "\n", separator: "\n\n--- STDERR ---\n")
+        }
 
         // Optional Inbox delivery based on `inbox_trigger`
         var deliveredInboxId: Int64?
@@ -243,14 +298,16 @@ public actor SchedulerEngine {
         // Persist run & advance schedule
         let finishNow = Date()
         let finishStr = ISO8601Clock.nowString(date: finishNow)
-        let nextRunCount = job.runCount + 1
-        var nextStatus = job.status
-        if job.scheduleKind == .once || (job.maxRuns > 0 && nextRunCount >= job.maxRuns) {
-            nextStatus = .done
-        }
         let nextRunAt = ISO8601Clock.nowString(date: finishNow.addingTimeInterval(TimeInterval(max(10, job.intervalSeconds))))
 
-        let runId: Int64 = try env.db.inTransaction {
+        let runId: Int64 = try env.snapshots.mutate(.jobs, in: env.db) {
+            // A pause/cancel may have been committed while the process ran.
+            let latest = try requireJob(job.id)
+            let nextRunCount = latest.runCount + 1
+            var nextStatus = latest.status
+            if latest.status != .cancelled && (latest.scheduleKind == .once || (latest.maxRuns > 0 && nextRunCount >= latest.maxRuns)) {
+                nextStatus = .done
+            }
             try env.db.execute(
                 """
                 INSERT INTO job_runs (job_id, status, exit_code, duration_ms, summary, log_path, inbox_id, started_at, created_at)
@@ -288,52 +345,12 @@ public actor SchedulerEngine {
             )
             return insertedId
         }
-        try env.snapshots.exportJobs(from: env.db)
 
         let rows = try env.db.query("SELECT * FROM job_runs WHERE id = ?;", bindings: [.integer(runId)])
         guard let first = rows.first else {
             throw PiTaskError.notFound("Job run #\(runId) not found.")
         }
         return try Self.decodeRun(first)
-    }
-
-    private func executeShell(command: String, cwd: String, timeoutSeconds: Double) async -> (exitCode: Int32, stdout: String, stderr: String) {
-        await Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            proc.arguments = ["-lc", command]
-            proc.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
-            proc.environment = ShellEnvironmentResolver.shared.childEnvironment()
-
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = errPipe
-            proc.standardInput = FileHandle.nullDevice
-
-            do {
-                try proc.run()
-            } catch {
-                return (-1, "", error.localizedDescription)
-            }
-
-            let deadline = Date().addingTimeInterval(timeoutSeconds)
-            while proc.isRunning && Date() < deadline {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-            if proc.isRunning {
-                proc.terminate()
-                return (124, "", "Job timed out after \(Int(timeoutSeconds))s")
-            }
-
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            return (
-                proc.terminationStatus,
-                String(data: outData, encoding: .utf8) ?? "",
-                String(data: errData, encoding: .utf8) ?? ""
-            )
-        }.value
     }
 
     private static func decodeJob(_ row: SQLiteRow) throws -> JobRecord {

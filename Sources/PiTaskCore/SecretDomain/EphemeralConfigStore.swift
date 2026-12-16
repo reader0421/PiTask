@@ -21,7 +21,7 @@ public final class EphemeralConfigStore: Sendable {
         if !fm.fileExists(atPath: directoryURL.path) {
             try fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         }
-        try? fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o700))], ofItemAtPath: directoryURL.path)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o700))], ofItemAtPath: directoryURL.path)
     }
 
     private func fileURL(for id: String) throws -> URL {
@@ -57,28 +57,10 @@ public final class EphemeralConfigStore: Sendable {
     public static func parseTTL(_ raw: String) throws -> Int {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return defaultTTLSeconds }
-        let multiplier: Int
-        let numPart: String
-        if trimmed.hasSuffix("d") {
-            multiplier = 86_400
-            numPart = String(trimmed.dropLast())
-        } else if trimmed.hasSuffix("h") {
-            multiplier = 3_600
-            numPart = String(trimmed.dropLast())
-        } else if trimmed.hasSuffix("m") {
-            multiplier = 60
-            numPart = String(trimmed.dropLast())
-        } else if trimmed.hasSuffix("s") {
-            multiplier = 1
-            numPart = String(trimmed.dropLast())
-        } else {
-            multiplier = 1
-            numPart = trimmed
-        }
-        guard let value = Int(numPart), value > 0 else {
+        guard let value = DurationArgument.seconds(trimmed) else {
             throw PiTaskError.invalidInput("Invalid TTL '\(raw)'. Use formats like 30m, 4h, 24h, 7d, or seconds.")
         }
-        return min(max(value * multiplier, 60), 30 * 86_400)
+        return min(max(60, value), 30 * 86_400)
     }
 
     /// Parses `--key` specification:
@@ -366,8 +348,21 @@ public final class EphemeralConfigStore: Sendable {
         try ensureDirectory()
         purgeExpired(now: now)
 
-        let resolvedID = try Self.validateID((id?.isEmpty == false) ? id! : Self.generateID())
-        let existing = try? get(id: resolvedID, now: now)
+        let resolvedID = try Self.validateID(id.flatMap { $0.isEmpty ? nil : $0 } ?? Self.generateID())
+        let existing = try get(id: resolvedID, now: now)
+        if let existing {
+            guard existing.kind == kind, existing.scope == scope,
+                  scope != .task || existing.taskId == taskId,
+                  scope != .project || existing.projectId == projectId else {
+                throw PiTaskError.conflict("Secret slot already belongs to a different owner or kind. Use another ID.")
+            }
+            let plainKeys = Set(existing.fields.filter { !$0.sensitive }.map(\.key))
+            for field in fields where !field.sensitive && !plainKeys.contains(field.key) {
+                guard existing.values[field.key] == nil else {
+                    throw PiTaskError.conflict("Cannot change a saved secret to plaintext. Use another slot.")
+                }
+            }
+        }
 
         let nowStr = ISO8601Clock.nowString(date: now)
         let clampedTTL = min(max(ttlSeconds, 60), 30 * 86_400)
@@ -481,6 +476,6 @@ public final class EphemeralConfigStore: Sendable {
         try ensureDirectory()
         let url = try fileURL(for: slot.id)
         try CanonicalJSON.atomicWrite(slot, to: url)
-        try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: url.path)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: url.path)
     }
 }

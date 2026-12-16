@@ -137,7 +137,7 @@ extension PiTaskAppState {
     }
 
     private func evictTemporarySession(_ id: String) {
-        timelineByTask.evict(id)
+        evictTimeline(id)
         temporarySessions.removeAll { $0.id == id }
         pendingSessionPromotions.remove(id)
         if promotionRequestId == id { promotionRequestId = nil }

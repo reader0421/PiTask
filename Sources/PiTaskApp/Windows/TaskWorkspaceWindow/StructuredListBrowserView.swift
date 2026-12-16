@@ -75,6 +75,7 @@ struct StructuredListBrowserView: View {
     @Bindable var appState: PiTaskAppState
     let summary: GlobalListSummary
 
+    @State private var browserData = ListBrowserData()
     @State private var browserMode: ListBrowserMode = .data
     @State private var presentation: ListDataPresentation = .table
     @State private var searchText = ""
@@ -96,7 +97,7 @@ struct StructuredListBrowserView: View {
 
     var body: some View {
         let list = summary.list
-        let rawRecords = appState.activeListsRecords[list.id] ?? appState.loadListItems(listId: list.id)
+        let rawRecords = browserData.listID == list.id ? browserData.rows : []
         let fields = list.fields
         let allColumns = orderedFieldKeys(fields: fields, records: rawRecords)
         let visibleColumns = allColumns.filter { !hiddenColumns.contains($0) }
@@ -170,6 +171,8 @@ struct StructuredListBrowserView: View {
                 revisionHistoryView(listId: list.id)
             }
         }
+        .loadList(.init(listID: list.id, generation: appState.listRefreshGeneration, history: browserMode == .history),
+                  data: $browserData, state: appState)
         .onChange(of: summary.id) { _, _ in
             filterRules.removeAll()
             hiddenColumns.removeAll()
@@ -862,7 +865,7 @@ struct StructuredListBrowserView: View {
     }
 
     private func revisionHistoryView(listId: Int64) -> some View {
-        let revisions = appState.loadListRevisions(listId: listId, limit: 150)
+        let revisions = browserData.listID == listId ? browserData.revisions : []
         return Group {
             if revisions.isEmpty {
                 PiTaskEmptyState(icon: "clock", title: L10n.t("暂无修订历史", "No Revision History"), accent: PiTaskModuleAccent.task.color)

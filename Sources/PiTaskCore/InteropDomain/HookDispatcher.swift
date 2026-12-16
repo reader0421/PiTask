@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Synchronization
 
@@ -67,6 +68,12 @@ public struct HookEventPayload: Codable, Sendable, Equatable {
 public final class HookDispatcher: Sendable {
     public let paths: PiTaskPaths
 
+    private struct RunningHooks: Sendable {
+        var closed = false
+        var tasks = [UUID: Task<Void, Never>]()
+    }
+
+    private let running = Mutex(RunningHooks())
     private let notificationGate: Mutex<Bool>
     public var remoteNotificationsEnabled: Bool {
         get { notificationGate.withLock { $0 } }
@@ -115,11 +122,25 @@ public final class HookDispatcher: Sendable {
 
         for rule in matching {
             let logDir = paths.hookLogsDir
-            Task.detached(priority: .utility) { [self] in
-                guard rule.remoteNotification != true || remoteNotificationsEnabled else { return }
-                Self.runHook(rule: rule, stdinData: stdinData, logDir: logDir)
+            let id = UUID()
+            running.withLock { state in
+                guard !state.closed else { return }
+                state.tasks[id] = Task.detached(priority: .utility) { [self] in
+                    defer { running.withLock { $0.tasks[id] = nil } }
+                    guard !Task.isCancelled, rule.remoteNotification != true || remoteNotificationsEnabled else { return }
+                    await Self.runHook(rule: rule, stdinData: stdinData, logDir: logDir)
+                }
             }
         }
+    }
+
+    public func shutdown() async {
+        let tasks = running.withLock { state in
+            state.closed = true
+            return Array(state.tasks.values)
+        }
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
     }
 
     /// Synchronous helper for deterministic testing.
@@ -146,59 +167,32 @@ public final class HookDispatcher: Sendable {
         await withTaskGroup(of: Void.self) { group in
             for rule in matching {
                 group.addTask {
-                    Self.runHook(rule: rule, stdinData: stdinData, logDir: logDir)
+                    await Self.runHook(rule: rule, stdinData: stdinData, logDir: logDir)
                 }
             }
         }
         return matching.count
     }
 
-    private static func runHook(rule: HookRule, stdinData: Data, logDir: URL) {
-        guard let bin = ShellEnvironmentResolver.shared.resolveExecutable(rule.command) else {
-            return
-        }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = rule.args
-        proc.environment = ShellEnvironmentResolver.shared.childEnvironment()
+    private static let logWrites = Mutex(())
 
-        let inPipe = Pipe()
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardInput = inPipe
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-
-        do {
-            try proc.run()
-            try? inPipe.fileHandleForWriting.write(contentsOf: stdinData)
-            try? inPipe.fileHandleForWriting.close()
-        } catch {
-            return
-        }
-
-        let timeout = TimeInterval(max(1, rule.timeoutSeconds))
-        let deadline = Date().addingTimeInterval(timeout)
-        while proc.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        if proc.isRunning {
-            proc.terminate()
-        }
-
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        if !outData.isEmpty || !errData.isEmpty || proc.terminationStatus != 0 {
-            try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
-            let logFile = logDir.appendingPathComponent("\(rule.id).log")
-            let entry = "[\(ISO8601Clock.nowString())] exit=\(proc.terminationStatus) out=\(String(data: outData, encoding: .utf8) ?? "") err=\(String(data: errData, encoding: .utf8) ?? "")\n"
-            if let existing = try? Data(contentsOf: logFile) {
-                var merged = existing
-                merged.append(Data(entry.utf8))
-                try? merged.write(to: logFile, options: .atomic)
-            } else {
-                try? Data(entry.utf8).write(to: logFile, options: .atomic)
-            }
+    private static func runHook(rule: HookRule, stdinData: Data, logDir: URL) async {
+        guard let bin = ShellEnvironmentResolver.shared.resolveExecutable(rule.command) else { return }
+        let process = TimedProcess(executable: bin, arguments: rule.args,
+                                   environment: ShellEnvironmentResolver.shared.childEnvironment(),
+                                   input: stdinData, timeout: TimeInterval(max(1, rule.timeoutSeconds)))
+        guard let result = try? await process.runLogged(),
+              !result.stdout.preview.isEmpty || !result.stderr.preview.isEmpty || result.exitCode != 0,
+              !rule.id.isEmpty, !rule.id.contains("/"), !rule.id.contains("\0") else { return }
+        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let url = logDir.appendingPathComponent("\(rule.id).log")
+        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
+        guard fd >= 0 else { return }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        let header = "[\(ISO8601Clock.nowString())] exit=\(result.exitCode) out="
+        logWrites.withLock { _ in
+            try? result.write(to: file, header: header, separator: " err=")
         }
     }
 }

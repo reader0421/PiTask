@@ -53,7 +53,8 @@ public final class TodoStore: Sendable {
             ?? "TD-\(String(UUID().uuidString.prefix(8)).uppercased())"
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        try db.inTransaction {
+        try snapshots.mutate(.todos, in: db) {
+            try snapshots.checkFirstTodoWrite(db)
             try db.execute(
                 """
                 INSERT INTO todos (id, title, task_id, project_id, due_at, status, note, actor, created_at, updated_at)
@@ -72,7 +73,6 @@ public final class TodoStore: Sendable {
                 ]
             )
         }
-        try snapshots.exportTodos(from: db)
         let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(id)])
         guard let first = rows.first else {
             throw PiTaskError.notFound("Todo '\(id)' not found after insert.")
@@ -83,7 +83,7 @@ public final class TodoStore: Sendable {
     @discardableResult
     public func updateStatus(id: String, status: TodoStatus, note: String? = nil, now: Date = Date()) throws -> TodoRecord {
         let nowStr = ISO8601Clock.nowString(date: now)
-        let updated: Int32 = try db.inTransaction {
+        try snapshots.mutate(.todos, in: db) {
             if let note {
                 try db.execute(
                     "UPDATE todos SET status = ?, note = ?, updated_at = ? WHERE id = ?;",
@@ -95,12 +95,10 @@ public final class TodoStore: Sendable {
                     bindings: [.text(status.rawValue), .text(nowStr), .text(id)]
                 )
             }
-            return try db.changes()
+            guard try db.changes() > 0 else {
+                throw PiTaskError.notFound("Todo not found: '\(id)'")
+            }
         }
-        guard updated > 0 else {
-            throw PiTaskError.notFound("Todo not found: '\(id)'")
-        }
-        try snapshots.exportTodos(from: db)
         let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(id)])
         guard let first = rows.first else {
             throw PiTaskError.notFound("Todo '\(id)' not found.")

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Actor-isolated subprocess session managing a single Task's `pi --mode rpc` stream,
@@ -18,7 +19,9 @@ public actor PiTaskStreamSession {
     private let eventHandler: @Sendable (PiRuntimeEvent) async -> Void
 
     private var process: Process?
-    private var stdinHandle: FileHandle?
+    private var input: PiRPCInput?
+    private var stopping: Task<Void, Never>?
+    private var responding = Set<String>()
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
 
@@ -29,8 +32,21 @@ public actor PiTaskStreamSession {
     private var coalescer: DeltaCoalescer?
 
     private var requestCounter: Int = 0
-    private var pendingRequests: [String: CheckedContinuation<PiRPCResponse, Error>] = [:]
-    private var agentEndWaiters: [CheckedContinuation<String, Error>] = []
+    private struct PendingRequest {
+        let continuation: CheckedContinuation<PiRPCResponse, Error>
+        let ticket: PiRPCInput.Ticket
+        let timeout: Task<Void, Never>?
+
+        func finish(_ result: Result<PiRPCResponse, Error>) {
+            timeout?.cancel()
+            ticket.cancel()
+            continuation.resume(with: result)
+        }
+    }
+
+    private let commandTimeout: Duration
+    private var pendingRequests: [String: PendingRequest] = [:]
+    private var relaySettlement: AsyncThrowingStream<String, Error>.Continuation?
 
     public private(set) var status: TaskStreamStatus = .stopped
     public private(set) var currentSegment: StreamSegmentRecord?
@@ -59,6 +75,7 @@ public actor PiTaskStreamSession {
         bridgeExtensionPath: String? = nil,
         pitaskBinPath: String? = nil,
         launchOverride: PiLaunchOverride? = nil,
+        commandTimeout: Duration = .seconds(30),
         eventHandler: @escaping @Sendable (PiRuntimeEvent) async -> Void
     ) {
         self.taskId = taskId
@@ -71,6 +88,7 @@ public actor PiTaskStreamSession {
         self.bridgeExtensionPath = bridgeExtensionPath
         self.pitaskBinPath = pitaskBinPath
         self.launchOverride = launchOverride
+        self.commandTimeout = commandTimeout
         self.eventHandler = eventHandler
     }
 
@@ -86,6 +104,8 @@ public actor PiTaskStreamSession {
     }
 
     public func startIfNeeded() async throws {
+        try Task.checkCancellation()
+        guard stopping == nil else { throw PiTaskError.conflict("Session is stopping") }
         guard !retired else { throw PiTaskError.conflict("Session has closed") }
         if let process, process.isRunning {
             return
@@ -94,6 +114,16 @@ public actor PiTaskStreamSession {
     }
 
     private func startProcess() async throws {
+        guard !retired, stopping == nil else { throw PiTaskError.conflict("Session has closed") }
+        if process?.isRunning == true { return }
+        if process != nil {
+            // The child has exited but its termination callback is still queued.
+            disconnectIO()
+            failAllWaiters(with: PiTaskError.processError("Pi RPC process exited."))
+            pendingUIRequests.removeAll()
+            awaitingSettlement = false
+            process = nil
+        }
         let segment = try segmentStore.ensureActiveSegment(taskId: taskId)
         self.currentSegment = segment
         let sessionFileURL = segmentStore.absoluteURL(for: segment)
@@ -148,13 +178,14 @@ public actor PiTaskStreamSession {
         }
 
         let inPipe = Pipe()
+        let writer = try PiRPCInput(inPipe.fileHandleForWriting)
         let outPipe = Pipe()
         let errPipe = Pipe()
         proc.standardInput = inPipe
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
-        self.stdinHandle = inPipe.fileHandleForWriting
+        self.input = writer
         self.stdoutPipe = outPipe
         self.stderrPipe = errPipe
         self.stdoutSplitter = ByteLineSplitter()
@@ -171,12 +202,14 @@ public actor PiTaskStreamSession {
 
         self.stdoutReaderTask = Task { [weak self] in
             for await chunk in stdoutStream {
+                guard !Task.isCancelled else { return }
                 await self?.handleStdoutChunk(chunk)
             }
-            await self?.handleStdoutEOF()
+            if !Task.isCancelled { await self?.handleStdoutEOF() }
         }
         self.stderrReaderTask = Task { [weak self] in
             for await chunk in stderrStream {
+                guard !Task.isCancelled else { return }
                 await self?.handleStderrChunk(chunk)
             }
         }
@@ -211,6 +244,10 @@ public actor PiTaskStreamSession {
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
+            stdoutContinuation.finish()
+            stderrContinuation.finish()
+            disconnectIO()
+            coalescer = nil
             throw PiTaskError.processError("Failed to launch pi RPC process: \(error.localizedDescription)")
         }
 
@@ -218,41 +255,59 @@ public actor PiTaskStreamSession {
         await setStatus(.idle)
     }
 
-    /// Gracefully stops the subprocess: closes stdin, sends SIGTERM, waits up to 1.5s, falls back to SIGKILL.
-    public func stop() async {
-        await coalescer?.flushNow()
-        await coalescer?.cancel()
-        coalescer = nil
+    func retire() async {
+        retired = true
+        await stop()
+    }
 
+    private func disconnectIO() {
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
         stdoutReaderTask?.cancel()
         stderrReaderTask?.cancel()
         stdoutReaderTask = nil
         stderrReaderTask = nil
-
-        if let stdinHandle {
-            try? stdinHandle.close()
-        }
-        stdinHandle = nil
-
-        if let proc = process, proc.isRunning {
-            proc.terminate() // SIGTERM
-            let deadline = Date().addingTimeInterval(1.5)
-            while proc.isRunning && Date() < deadline {
-                try? await Task.sleep(nanoseconds: 30_000_000)
-            }
-            if proc.isRunning {
-                kill(proc.processIdentifier, SIGKILL)
-            }
-        }
-
-        process = nil
+        input?.close()
+        input = nil
         stdoutPipe = nil
         stderrPipe = nil
+        responding.removeAll()
+    }
+
+    /// All concurrent callers wait for the same shutdown. Its grace period
+    /// must still run if the original caller has already been cancelled.
+    public func stop() async {
+        if let stopping { return await stopping.value }
+        let shutdown = Task { await self.stopProcess() }
+        stopping = shutdown
+        await shutdown.value
+        stopping = nil
+    }
+
+    private func stopProcess() async {
+        let child = process
+        let previous = coalescer
+        process = nil
+        coalescer = nil
+        disconnectIO()
         pendingUIRequests.removeAll()
         awaitingSettlement = false
         failAllWaiters(with: PiTaskError.processError("Pi RPC session stopped."))
+        if let child, child.isRunning {
+            child.terminate()
+            let deadline = ContinuousClock.now + .milliseconds(1500)
+            while child.isRunning && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            if child.isRunning && kill(child.processIdentifier, SIGKILL) == 0 {
+                let reapUntil = ContinuousClock.now + .milliseconds(500)
+                while child.isRunning && ContinuousClock.now < reapUntil {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+            }
+        }
+        await previous?.flushNow()
+        await previous?.cancel()
         await setStatus(.stopped)
     }
 
@@ -339,7 +394,7 @@ public actor PiTaskStreamSession {
                 if case let .string(p) = model["provider"] { snap.provider = p }
                 if case let .string(mid) = model["id"] { snap.modelId = mid }
                 if case let .string(mname) = model["name"] { snap.modelName = mname }
-                if case let .number(cw) = model["contextWindow"] { snap.contextWindow = Int(cw) }
+                if case let .number(cw) = model["contextWindow"] { snap.contextWindow = Int(exactly: cw) ?? 0 }
             }
             if case let .string(tl) = data["thinkingLevel"], let parsed = ThinkingLevel(rawValue: tl) {
                 snap.thinkingLevel = parsed
@@ -383,7 +438,7 @@ public actor PiTaskStreamSession {
             }
             let contextWindow: Int
             if case let .number(cw) = obj["contextWindow"] {
-                contextWindow = Int(cw)
+                contextWindow = Int(exactly: cw) ?? 0
             } else {
                 contextWindow = 0
             }
@@ -476,7 +531,15 @@ public actor PiTaskStreamSession {
         guard pendingUIRequests[response.id] != nil else {
             throw PiTaskError.notFound("No pending extension_ui_request with id '\(response.id)'.")
         }
-        try writeJSONLine(response.toJSONObject())
+        guard let input, responding.insert(response.id).inserted else {
+            throw PiTaskError.conflict("UI request is already being answered or the session closed.")
+        }
+        defer { if self.input === input { responding.remove(response.id) } }
+        let data = try Self.encodeFrame(response.toJSONObject())
+        try await withCheckedThrowingContinuation { continuation in
+            input.enqueue(data, ticket: .init()) { continuation.resume(with: $0) }
+        }
+        guard self.input === input else { throw PiTaskError.processError("Session closed while answering UI request.") }
         pendingUIRequests.removeValue(forKey: response.id)
         await eventHandler(.uiRequestResolved(taskId: taskId, requestId: response.id))
         if pendingUIRequests.isEmpty && status == .waitingInput {
@@ -496,7 +559,7 @@ public actor PiTaskStreamSession {
         skipFlushPrompt: Bool = false
     ) async throws -> StreamSegmentRecord {
         guard !isTemporary else { throw PiTaskError.conflict("Promote the session before structured relay") }
-        guard status == .idle || status == .stopped else {
+        guard !awaitingSettlement, status == .idle || status == .stopped else {
             throw PiTaskError.conflict("Flush-then-Relay can only run when task stream is idle (current: \(status)).")
         }
 
@@ -525,11 +588,7 @@ public actor PiTaskStreamSession {
             Then call `pitask_handoff` ONCE with `current_state`, `next_action`, and any `blockers`, \
             `open_questions`, or `key_refs`.
             """
-            let waiterTask = Task<String, Error> {
-                try await self.waitForNextAgentEnd()
-            }
-            _ = try await sendCommand(type: "prompt", payload: ["message": .string(flushInstruction)])
-            var captured = try await waiterTask.value
+            var captured = try await flushForRelay(flushInstruction)
 
             // Check if the model submitted structured handoff via `pitask_handoff`
             var activeAfterFlush = try? segmentStore.activeSegment(taskId: taskId)
@@ -539,11 +598,7 @@ public actor PiTaskStreamSession {
                 [PiTask Structured Relay — Handoff Required]
                 Please call the `pitask_handoff` tool now with `current_state` and `next_action` so the next segment receives a structured handoff.
                 """
-                let retryWaiter = Task<String, Error> {
-                    try await self.waitForNextAgentEnd()
-                }
-                _ = try await sendCommand(type: "prompt", payload: ["message": .string(retryInstruction)])
-                let retryCaptured = try await retryWaiter.value
+                let retryCaptured = try await flushForRelay(retryInstruction)
                 if !retryCaptured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     captured = retryCaptured
                 }
@@ -563,6 +618,10 @@ public actor PiTaskStreamSession {
             }
         }
 
+        try Task.checkCancellation()
+        guard !retired, stopping == nil, status == .relaying else {
+            throw PiTaskError.conflict("Session closed before relay.")
+        }
         // Step 2: Seal & Rotate
         let newSegment = try segmentStore.sealAndRotate(
             taskId: taskId,
@@ -616,40 +675,63 @@ public actor PiTaskStreamSession {
 
     // MARK: - Low-level Wire Protocol
 
+    private static func encodeFrame(_ obj: [String: JSONValue]) throws -> Data {
+        Data((try CanonicalJSON.encodeCompact(obj) + "\n").utf8)
+    }
+
     private func sendCommand(type: String, payload: [String: JSONValue]) async throws -> PiRPCResponse {
+        try Task.checkCancellation()
+        guard let input, stopping == nil else { throw PiTaskError.processError("Pi RPC stdin is closed.") }
         requestCounter += 1
         let reqId = "req-\(requestCounter)"
         var obj = payload
         obj["id"] = .string(reqId)
         obj["type"] = .string(type)
+        let frame = try Self.encodeFrame(obj)
+        let ticket = PiRPCInput.Ticket()
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingRequests[reqId] = continuation
-            do {
-                try writeJSONLine(obj)
-            } catch {
-                pendingRequests.removeValue(forKey: reqId)
-                continuation.resume(throwing: error)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                // A prompt acknowledgement is separate from agent_settled.
+                // Explicit compaction itself can involve a lengthy model call.
+                var timer: Task<Void, Never>?
+                if type != "compact" {
+                    timer = Task { [weak self, commandTimeout] in
+                        do { try await Task.sleep(for: commandTimeout) } catch { return }
+                        await self?.finishRequest(reqId, .failure(PiTaskError.processError("Pi RPC '\(type)' timed out.")))
+                    }
+                }
+                pendingRequests[reqId] = PendingRequest(continuation: continuation, ticket: ticket, timeout: timer)
+                input.enqueue(frame, ticket: ticket) { [weak self] result in
+                    if case let .failure(error) = result {
+                        Task { await self?.finishRequest(reqId, .failure(error)) }
+                    }
+                }
             }
+        } onCancel: {
+            ticket.cancel()
+            Task { await self.finishRequest(reqId, .failure(CancellationError())) }
         }
     }
 
-    private func writeJSONLine(_ obj: [String: JSONValue]) throws {
-        guard let stdinHandle else {
-            throw PiTaskError.processError("Pi RPC stdin is closed.")
-        }
-        let line = try CanonicalJSON.encodeCompact(obj) + "\n"
-        do {
-            try stdinHandle.write(contentsOf: Data(line.utf8))
-        } catch {
-            throw PiTaskError.processError("Failed to write JSONL frame to pi stdin: \(error.localizedDescription)")
-        }
+    private func finishRequest(_ id: String, _ result: Result<PiRPCResponse, Error>) {
+        pendingRequests.removeValue(forKey: id)?.finish(result)
     }
 
-    private func waitForNextAgentEnd() async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            agentEndWaiters.append(continuation)
+    /// Register before writing the prompt. A fast process can settle even
+    /// before its command response is handled. A rejected prompt leaves no waiter.
+    private func flushForRelay(_ instruction: String) async throws -> String {
+        let (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
+        relaySettlement = continuation
+        defer {
+            continuation.finish()
+            relaySettlement = nil
         }
+        _ = try await sendCommand(type: "prompt", payload: ["message": .string(instruction)])
+        var iterator = stream.makeAsyncIterator()
+        guard let text = try await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return text
     }
 
     // MARK: - Incoming Frame Routing
@@ -657,6 +739,7 @@ public actor PiTaskStreamSession {
     private func handleStdoutChunk(_ chunk: Data) async {
         let frames = stdoutSplitter.append(chunk)
         for frame in frames {
+            guard !Task.isCancelled else { return }
             await processIncomingFrame(frame)
         }
     }
@@ -686,7 +769,7 @@ public actor PiTaskStreamSession {
         guard process === terminated else { return }
         coalescer = nil
         process = nil
-        stdinHandle = nil
+        disconnectIO()
         pendingUIRequests.removeAll()
         failAllWaiters(with: PiTaskError.processError("Pi RPC process exited with code \(exitCode)."))
         if status != .stopped {
@@ -723,8 +806,8 @@ public actor PiTaskStreamSession {
             await eventHandler(.compactionChanged(taskId: taskId, active: eventType.hasSuffix("_start")))
 
         case "auto_retry_start":
-            if case let .number(attempt) = obj["attempt"], case let .number(maximum) = obj["maxAttempts"] {
-                await eventHandler(.retrying(taskId: taskId, attempt: Int(attempt), maximum: Int(maximum)))
+            if let attempt = intField(obj, "attempt"), let maximum = intField(obj, "maxAttempts") {
+                await eventHandler(.retrying(taskId: taskId, attempt: attempt, maximum: maximum))
             }
 
         case "auto_retry_end":
@@ -740,10 +823,12 @@ public actor PiTaskStreamSession {
             let failure = invocationAborted ? nil : invocationFailure
             let finalText = invocationAborted || failure != nil ? "" : lastAssistantText
             await coalescer?.flushNow()
-            let waiters = agentEndWaiters
-            agentEndWaiters.removeAll()
-            for waiter in waiters {
-                waiter.resume(returning: finalText)
+            if invocationAborted {
+                relaySettlement?.finish(throwing: CancellationError())
+            } else if let failure {
+                relaySettlement?.finish(throwing: PiTaskError.processError(failure))
+            } else {
+                relaySettlement?.yield(finalText)
             }
             if status != .relaying {
                 await setStatus(.idle)
@@ -871,12 +956,11 @@ public actor PiTaskStreamSession {
         let errorMsg = stringField(obj, "error")
         let response = PiRPCResponse(id: id, command: command, success: success, data: obj["data"], error: errorMsg)
 
-        if let id, let continuation = pendingRequests.removeValue(forKey: id) {
-            if success {
-                continuation.resume(returning: response)
-            } else {
-                continuation.resume(throwing: PiTaskError.processError(errorMsg ?? "RPC command '\(command)' failed."))
-            }
+        guard let id else { return }
+        if success {
+            finishRequest(id, .success(response))
+        } else {
+            finishRequest(id, .failure(PiTaskError.processError(errorMsg ?? "RPC command '\(command)' failed.")))
         }
     }
 
@@ -975,7 +1059,7 @@ public actor PiTaskStreamSession {
     }
 
     private func intField(_ obj: [String: JSONValue], _ key: String) -> Int? {
-        if case let .number(n) = obj[key] { return Int(n) }
+        if case let .number(n) = obj[key] { return Int(exactly: n) }
         return nil
     }
 
@@ -989,13 +1073,9 @@ public actor PiTaskStreamSession {
         let reqs = pendingRequests
         pendingRequests.removeAll()
         for (_, cont) in reqs {
-            cont.resume(throwing: error)
+            cont.finish(.failure(error))
         }
-        let waiters = agentEndWaiters
-        agentEndWaiters.removeAll()
-        for w in waiters {
-            w.resume(throwing: error)
-        }
+        relaySettlement?.finish(throwing: error)
     }
 
     /// Truncates fallback handoff text cleanly on a sentence or newline boundary rather than mid-sentence.
