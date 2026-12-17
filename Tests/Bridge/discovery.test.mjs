@@ -9,11 +9,16 @@ import { syncBuiltinESMExports } from 'node:module';
 
 const first = { id: 'p1', name: '示例', slug: 'sample', aliases: ['演示'], repository_count: 5 };
 const other = { ...first, id: 'p2', name: 'Second', slug: 'second', aliases: [] };
-const discovery = ['pitask_project_list', 'pitask_project_search', 'pitask_project_context', 'pitask_project_path'];
 
 async function harness(t, task = '', session = 'S-101', dataDir = '') {
   const tools = {}, events = {}, calls = [];
-  const state = { index: [first, other], refs: [], external: { service: 'distinct-id' }, fail: '' };
+  const state = {
+    index: [first, other],
+    refs: [],
+    external: { service: 'distinct-id' },
+    fail: '',
+    briefProject: first,
+  };
   // Replace only the promisified CLI boundary. No subprocess or live workspace access.
   function respond(argv) {
     calls.push(argv);
@@ -29,8 +34,28 @@ async function harness(t, task = '', session = 'S-101', dataDir = '') {
       case 'session show': return ok({ id: session, title: 'Quick', project_ids: state.refs });
       case 'task create': return ok({ id: 'new' });
       case 'task list': return ok([{ id: 'task-B', title: 'Review', path: '/private', status: 'active' }]);
-      case 'inbox send': return ok({});
-      case 'task brief': return ok({ task: { id: task, title: 'Formal' }, project: first, task_dir: '/task' });
+      case 'milestone add': return ok({ id: 'M-1', title: argv[4], status: 'pending' });
+      case 'milestone update': return ok({ id: argv[2], status: 'done' });
+      case 'checkpoint add': return ok({ id: 7, summary: argv[4], level: 'ok' });
+      case 'inbox list': return ok([{ id: 11, summary: 'unread item', level: 'warn', kind: 'alert' }]);
+      case 'inbox send': return ok({ message: { id: 12, to_task_id: argv[3], summary: argv[7] } });
+      case 'inbox ack': return ok({ acked_count: 1, acked_ids: [11] });
+      case 'job list': return ok([{ id: 'job-1', title: 'Poll', shell_command: 'echo ok' }]);
+      case 'job add': return ok({ id: 'job-2', title: argv[3] });
+      case 'job run-now': return ok({ job_id: argv[2], status: 'ok' });
+      case 'history search': return ok({
+        total_hits: 2,
+        hits: [
+          { segment: 1, entry_id: 'e-10', role: 'assistant', snippet: 'root cause found' },
+          { segment: 1, entry_id: 'e-20', role: 'tool_result', snippet: 'exit 0' },
+        ],
+      });
+      case 'history read': return ok({
+        segment: Number(argv[4]),
+        target_entry_id: argv[6],
+        entries: [{ segment: Number(argv[4]), entry_id: argv[6], role: 'assistant', content: 'full detail' }],
+      });
+      case 'task brief': return ok({ task: { id: task, title: 'Formal' }, project: state.briefProject, task_dir: '/task' });
       case 'session references': return ok(state.refs);
       case 'project index': return ok(state.index);
       case 'project search': return ok([{ ...first, match_reason: 'partial' }]);
@@ -69,11 +94,15 @@ async function harness(t, task = '', session = 'S-101', dataDir = '') {
   return { state, tools, events, calls, start, call };
 }
 
-test('temporary session has only discovery, scoped credentials and confirmation request', async t => {
+test('temporary session registers consolidated discovery, scoped credentials, and promotion request (4 tools)', async t => {
   const { tools, events, calls, start, call } = await harness(t);
-  assert.deepEqual(Object.keys(tools).sort(), [...discovery, 'pitask_secret_request', 'pitask_secret_exec', 'pitask_session_promote'].sort());
+  assert.deepEqual(
+    Object.keys(tools).sort(),
+    ['pitask_project', 'pitask_secret_request', 'pitask_secret_exec', 'pitask_session_promote'].sort()
+  );
   const sections = await start('[PiTask Auto-Wake]');
   assert.match(sections.pitask_identity, /Temporary Session S-101.*Quick/);
+  assert.equal(sections.pitask_wake_budget, undefined);
   assert.doesNotMatch(JSON.stringify(sections), /pitask_milestone|pitask_brief|pitask_checkpoint/);
   assert.deepEqual(calls, [['session', 'show', 'S-101', '--json'], ['project', 'index', '--json']]);
   assert.equal(await events.tool_call({ toolName: 'write', input: { path: 'draft' } }), undefined);
@@ -102,59 +131,143 @@ test('bounded index projects only display fields and revalidates references each
   assert.doesNotMatch((await start()).pitask_projects, /示例|no longer active/);
 });
 
-test('search and failed resolution do not bind; successful context and path use canonical IDs', async t => {
+test('pitask_project search and failed resolution do not bind; successful context and path use canonical IDs', async t => {
   const { state, calls, call } = await harness(t);
-  assert.deepEqual(await call('project_list'), state.index);
-  assert.equal((await call('project_search', { query: '示' }))[0].match_reason, 'partial');
+  assert.deepEqual(await call('project', { action: 'list' }), state.index);
+  assert.equal((await call('project', { action: 'search', query: '示' }))[0].match_reason, 'partial');
   state.fail = 'project context';
-  await assert.rejects(call('project_context', { ref: '示例' }), /ambiguous: Choose p1 or p2/);
-  await assert.rejects(call('project_path', { ref: '--help' }), /Invalid/);
+  await assert.rejects(call('project', { action: 'context', ref: '示例' }), /ambiguous: Choose p1 or p2/);
+  await assert.rejects(call('project', { action: 'path', ref: '--help' }), /Invalid/);
   assert.deepEqual(state.refs, []);
   state.fail = '';
-  const local = await call('project_context', { ref: '示例' });
+  const local = await call('project', { action: 'context', ref: '示例' });
   assert.equal(local.external_refs, undefined);
   assert.equal(local.repositories[0].agents_path, '/registered/AGENTS.md');
   assert.deepEqual(calls.at(-1), ['session', 'reference', 'S-101', '--project', 'p1', '--json']);
-  await call('project_path', { ref: 'second/web' });
+  await call('project', { action: 'path', ref: 'second/web' });
   assert.deepEqual(calls.at(-2), ['project', 'path', 'second/web', '--json']);
   assert.deepEqual(state.refs, ['p1', 'p2']);
 });
 
 test('external mappings are opt-in; missing mapping and failed reference preserve local data', async t => {
   const { state, call } = await harness(t);
-  const params = { ref: '演示', external: true };
-  assert.deepEqual((await call('project_context', params)).external_refs, state.external);
+  const params = { action: 'context', ref: '演示', external: true };
+  assert.deepEqual((await call('project', params)).external_refs, state.external);
   state.external = {};
   state.fail = 'session reference';
-  const local = await call('project_context', params);
+  const local = await call('project', params);
   assert.match(local.external_status, /unavailable/);
   assert.match(local.reference_warning, /not saved/);
   assert.equal(local.repositories[0].path, '/registered');
 });
 
-test('formal task retains task tools, primary binding and cross-project references on legacy Pi', async t => {
+test('formal bound task omits unrelated project catalog by default and loads secondary references on demand', async t => {
   const { state, tools, events, call, calls } = await harness(t, 'T-2', '');
-  for (const name of [...discovery, 'pitask_brief', 'pitask_milestone', 'pitask_job_create', 'pitask_history_read']) assert.ok(tools[name]);
+  for (const name of ['pitask_project', 'pitask_brief', 'pitask_milestone', 'pitask_inbox', 'pitask_job', 'pitask_history']) {
+    assert.ok(tools[name], `expected consolidated tool ${name}`);
+  }
+  assert.equal(tools.pitask_project_list, undefined);
+  assert.equal(tools.pitask_inbox_list, undefined);
+  assert.equal(tools.pitask_job_create, undefined);
+  assert.equal(tools.pitask_history_read, undefined);
   assert.equal(tools.pitask_session_promote, undefined);
-  await call('project_context', { ref: '示例' });
+
+  // Single-project task without extra refs skips `project index` subprocess and omits unrelated projects
+  calls.length = 0;
+  const initial = await events.before_agent_start({ systemPrompt: 'base' });
+  assert.doesNotMatch(initial.systemPrompt, /Second/);
+  assert.match(initial.systemPrompt, /Cross-project discovery/);
+  assert(!calls.some(argv => argv[0] === 'project' && argv[1] === 'index'));
+
+  // Referencing the primary project does not add redundant secondary ref
+  await call('project', { action: 'context', ref: '示例' });
   assert.deepEqual(state.refs, []);
-  await call('project_context', { ref: 'Second' });
+
+  // Referencing a secondary project surfaces only that referenced project
+  await call('project', { action: 'context', ref: 'Second' });
   assert.deepEqual(calls.at(-1), ['session', 'reference', 'T-2', '--project', 'p2', '--json']);
   const { systemPrompt } = await events.before_agent_start({ systemPrompt: 'base' });
   assert.match(systemPrompt, /^base[\s\S]*T-2: Formal[\s\S]*\* .*Second/);
+
   state.fail = 'project index';
   const degraded = await events.before_agent_start({ systemPrompt: 'base' });
   assert.match(degraded.systemPrompt, /Formal/);
   assert.match(degraded.systemPrompt, /index unavailable/);
 });
 
-test('later formal auto-wake guards previously discovered repository writes', async t => {
-  const { events, start, call } = await harness(t, 'T-2', '');
-  await call('project_path', { ref: 'second/web' });
-  await start('[PiTask Auto-Wake]');
-  const verdict = await events.tool_call({ toolName: 'edit', input: { path: '/second/main.js' } }, { hasUI: false });
-  assert.equal(verdict.block, true);
-  assert.match(verdict.reason, /auto_wake_repo_write/);
+test('consolidated history expand_top and compound milestone updates save extra round-trips', async t => {
+  const { call, calls } = await harness(t, 'T-2', '');
+  const searchWithExpand = await call('history', { action: 'search', query: 'root cause', expand_top: 1 });
+  assert.equal(searchWithExpand.total_hits, 2);
+  assert.equal(searchWithExpand.expanded.length, 1);
+  assert.equal(searchWithExpand.expanded[0].target_entry_id, 'e-10');
+
+  const compound = await call('milestone', {
+    action: 'update',
+    id: 'M-1',
+    status: 'done',
+    checkpoint_summary: 'M-1 verified',
+    checkpoint_pct: 50,
+    ack_inbox_ids: [11],
+  });
+  assert.equal(compound.status, 'done');
+  assert.equal(compound.checkpoint.id, 7);
+  assert.equal(compound.inbox_ack.acked_count, 1);
+
+  const jobs = await call('job', { action: 'list' });
+  assert.equal(jobs.length, 1);
+  await call('job', { action: 'run_now', job_id: 'job-1' });
+  assert.deepEqual(calls.at(-1), ['job', 'run-now', 'job-1', '--json']);
+});
+
+test('later formal auto-wake guards repository writes, allows read-only inspection & configured prefixes, and grants bookkeeping grace at turn limit', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pitask-autowake-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, 'pitask.json'),
+    JSON.stringify({
+      auto_wake_max_turns: 3,
+      auto_wake_restricted_mode: true,
+      auto_wake_allowed_bash_prefixes: ['my-ro-cli log', 'my-ro-cli status'],
+    })
+  );
+
+  const { events, start, call } = await harness(t, 'T-2', '', dir);
+  await call('project', { action: 'path', ref: 'second/web' });
+  const sections = await start('[PiTask Inbox Auto-Wake] (time=2026-12-17T11:30:00+08:00, turn_budget=3)');
+  assert.match(sections.pitask_wake_budget, /max 3 turns/);
+
+  // Repo write is blocked in auto-wake
+  const repoWrite = await events.tool_call({ toolName: 'edit', input: { path: '/second/main.js' } }, { hasUI: false });
+  assert.equal(repoWrite.block, true);
+  assert.match(repoWrite.reason, /auto_wake_repo_write/);
+
+  // Read-only docker/kubectl inspection and configured prefix CLI are allowed; mutating docker run / shell injection are blocked
+  assert.equal(await events.tool_call({ toolName: 'bash', input: { command: 'docker ps && docker logs app-1' } }, { hasUI: false }), undefined);
+  assert.equal(await events.tool_call({ toolName: 'bash', input: { command: 'kubectl get pods -n prod' } }, { hasUI: false }), undefined);
+  assert.equal(await events.tool_call({ toolName: 'bash', input: { command: 'my-ro-cli log --limit 20' } }, { hasUI: false }), undefined);
+  assert.equal((await events.tool_call({ toolName: 'bash', input: { command: 'docker run --rm alpine sh' } }, { hasUI: false })).block, true);
+  assert.equal((await events.tool_call({ toolName: 'bash', input: { command: 'my-ro-cli log && ssh prod' } }, { hasUI: false })).block, true);
+  assert.equal((await events.tool_call({ toolName: 'bash', input: { command: 'my-ro-cli log > /second/leak' } }, { hasUI: false })).block, true);
+
+  // Advance turns and verify transient remaining-turn clock signal + graceful bookkeeping allowlist at limit
+  await events.turn_end(); // turn 1 -> 2 remaining
+  const ctxAt2 = events.context_with_system({ messages: [{ role: 'user', content: 'wake' }] });
+  assert.match(ctxAt2.messages[0].content, /2 turn\(s\) remaining \(1\/3\)/);
+
+  await events.turn_end(); // turn 2 -> 1 remaining
+  await events.turn_end(); // turn 3 -> limit reached (3/3)
+
+  const blockedBash = await events.tool_call({ toolName: 'bash', input: { command: 'ls' } }, { hasUI: false });
+  assert.equal(blockedBash.block, true);
+  assert.match(blockedBash.reason, /Auto-wake turn limit reached/);
+
+  // Bookkeeping calls (checkpoint & inbox ack) are still permitted up to the grace cap (3)
+  assert.equal(await events.tool_call({ toolName: 'pitask_checkpoint', input: { summary: 'done' } }, { hasUI: false }), undefined);
+  assert.equal(await events.tool_call({ toolName: 'pitask_inbox', input: { action: 'ack', ids: [11] } }, { hasUI: false }), undefined);
+  assert.equal(await events.tool_call({ toolName: 'pitask_handoff', input: { current_state: 'a', next_action: 'b' } }, { hasUI: false }), undefined);
+  // 4th bookkeeping call after limit is blocked so runaway loops cannot spin forever
+  assert.equal((await events.tool_call({ toolName: 'pitask_checkpoint', input: { summary: 'extra' } }, { hasUI: false })).block, true);
 });
 
 test('task creation forwards explicit or inherited model without touching global defaults', async t => {
@@ -172,13 +285,13 @@ test('task lookup projects only identity; auto-wake cannot start a reply loop', 
   assert.match(JSON.stringify(matches), /task-B/);
   assert.doesNotMatch(JSON.stringify(matches), /private/);
   await start('[PiTask Inbox Auto-Wake] check');
-  await call('inbox_send', { to_task_id: 'task-B', summary: 'ok', reply_to: 1, checkpoint_id: 2 });
+  await call('inbox', { action: 'send', to_task_id: 'task-B', summary: 'ok', reply_to: 1, checkpoint_id: 2 });
   assert.deepEqual(calls.at(-1).slice(-6), ['--reply-to', '1', '--checkpoint', '2', '--no-wake', '--json']);
   await start('normal run');
-  await call('inbox_send', { to_task_id: 'task-B', summary: 'manual' });
+  await call('inbox', { action: 'send', to_task_id: 'task-B', summary: 'manual' });
   assert(!calls.at(-1).includes('--no-wake'));
   events.message_start({ message: { role: 'user', content: [{ type: 'text', text: '[PiTask Inbox Auto-Wake] queued' }] } });
-  await call('inbox_send', { to_task_id: 'task-B', summary: 'queued' });
+  await call('inbox', { action: 'send', to_task_id: 'task-B', summary: 'queued' });
   assert(calls.at(-1).includes('--no-wake'));
 });
 

@@ -86,7 +86,7 @@
    - 解析 `assistantMessageEvent` 中的 `text_delta`（正文流）、`thinking_delta`（可折叠思考过程流）以及 `usage`（实时上下文 Token 水位，用于提示用户何时适合点“原地接力”）。
 4. **工具执行流（`tool_execution_start` / `tool_execution_update` / `tool_execution_end`）**：
    - **差异化渲染规则**：
-     - 若 `toolName` 为内置桥接工具（`pitask_milestone`、`pitask_checkpoint`、`pitask_inbox_send`、`pitask_subtask_spawn`、`pitask_list`），在对话流中直接渲染为**紧凑的原生 SwiftUI 结构化状态变更胶囊**，并立即刷新右侧任务详情栏！
+     - 若 `toolName` 为内置桥接工具（`pitask_milestone`、`pitask_checkpoint`、`pitask_inbox`、`pitask_subtask_spawn`、`pitask_list`、`pitask_handoff`、`pitask_log`、`pitask_subscribe`、`pitask_history`、`pitask_job`、`pitask_project` 等，同时向下兼容历史分段中的旧窄工具名），在对话流中直接渲染为**紧凑的原生 SwiftUI 结构化状态变更胶囊**，并立即刷新右侧任务详情栏！
      - 若 `toolName` 为常规工具（`bash`、`read`、`edit`、`write` 等），仅展示极简的**单行工具活动状态条**（如 `⚡ bash: swift test (1.2s)`，点击可展开原始输出），**严禁在对话流中渲染局部代码 Diff 视图**。
 5. **原生交互请求（`extension_ui_request`）**：
    - 阻塞型方法（`confirm`、`select`、`input`、`editor`）：将任务状态标为 `waiting_input`（触发 MenuBar 提醒与 `pi.waiting_input` Hook），在对话流底部内联弹出原生 SwiftUI 交互卡片，用户提交后写回同 `id` 的 `extension_ui_response`。
@@ -137,30 +137,36 @@
    - `manual`：仅写入未读收件箱 + 更新左侧任务树未读角标 + 发送 macOS 系统通知，不自动唤醒 `pi`。
    - `on_attention`：仅当消息 `level IN ('warn', 'error')` 或 `kind == 'milestone'` 时进入自动唤醒队列。
    - `always`：所有新入箱消息均进入自动唤醒队列。
-3. **防抖合并与熔断护栏**：
+3. **防抖合并、静默时段与费用/频率熔断护栏**：
+   - **静默时段（Quiet Hours）** 与 **每日费用上限（`auto_wake_budget_usd_per_day` / `auto_wake_budget_usd_per_task_per_day`）**：命中静默时段或超出每日被动唤醒预算时自动降级为手动未读提醒，主动注册的订阅快通道（`pitask_subscribe`）不受被动预算限制。
    - **合并防抖（Debounce）**：等待 `wake_debounce_ms`（默认 `3s`），若期间有多个子任务相继汇报，合并为单次批量唤醒消息。
-   - **频率熔断（Circuit Breaker）**：统计 `task_wake_events` 中该任务过去 1 小时内的自动唤醒次数；若超过 `max_auto_wakes_per_hour`（默认 `20` 次），中止自动唤醒并弹出 macOS 警告通知，防止父子任务异常死循环烧穿额度。
-4. **投递到 `PiRuntime`**：
-   - 若任务 `T` 的 `pi` 进程未启动或处于 `idle`：拉起进程（若未启动）并发送 `prompt`（附带所有未读 Inbox 消息列表，提示处理完毕后调用 `pitask_inbox_ack`）；
-   - 若任务 `T` 的 `pi` 进程正处于 `running`：调用 Pi RPC 的 **`follow_up`** 将唤醒消息排入下一轮队列。
+   - **频率熔断（Circuit Breaker）**：统计 `task_wake_events` 中该任务过去 1 小时内的自动唤醒次数；若超过 `max_auto_wakes_per_hour`（默认 `20` 次），中止自动唤醒并发送警告通知，防止父子任务异常死循环。
+4. **投递到 `PiRuntime` 与透明时钟预算**：
+   - 唤醒消息头显式携带当前时间戳与 `turn_budget`（无需先调 `inbox list` 重复核验），处理完毕后通过 `pitask_inbox(action="ack", ids=[...])` 批量确认；
+   - 若任务 `T` 的 `pi` 进程未启动或处于 `idle`：拉起进程（若未启动）并发送 `prompt`；若正处于 `running`：调用 Pi RPC 的 **`follow_up`** 将唤醒消息排入下一轮队列；
+   - 自动唤醒轮受限模式下拦截绑定代码库写入（含 Shell 重定向写入）与变更型命令，放行纯只读容器/集群检视与 `auto_wake_allowed_bash_prefixes` 只读白名单命令；临近 `auto_wake_max_turns`（剩余 `≤ 2` 轮）时向请求副本注入轻量倒计时提醒，触顶关闭外部工具后保留最多 3 次结构化记账宽限调用。
 
 ---
 
-## 7. 内置轻量扩展 `pitask-bridge.ts` 规范
+## 7. 内置桥接扩展 `pitask-bridge.ts` 规范
 
-随 App 打包在 `Resources/pi-extensions/pitask-bridge.ts`，核心职责严格限定在 250 行以内：
+随 App 打包在 `Resources/pi-extensions/pitask-bridge.ts`（配合 `lib/context.ts` 与 `lib/prompt-inspect.ts`），遵循 **薄提示词、渐进式披露、宽工具收敛** 原则：
 
-1. **动态上下文注入（`before_agent_start` / 系统提示词增强）**：
-   - 调用 `$PITASK_BIN task brief $PITASK_TASK_ID --json`，将当前任务的 `TaskBrief`（任务目录、目标、所属项目及 `0..N` 代码库绝对路径、父子任务 ID、里程碑 DAG、未读 Inbox、活跃清单结构）格式化为精炼结构化提示块注入给模型，并明确告知行为准则：
-     - *“临时文件、排查脚本与草稿一律保存在当前工作目录（Task 目录），严禁污染业务代码仓库；”*
-     - *“每完成关键节点请调用 `pitask_milestone` / `pitask_checkpoint` 固化进度；需要并行或独立深挖复杂支线时优先使用 `pitask_subtask_spawn`。”*
-2. **注册原生强类型工具（`pi.registerTool`）**：
-   - `pitask_brief`: 重新读取最新任务、里程碑、未读收件箱与可用临时环境变量槽快照；
-   - `pitask_milestone`: 新增或更新里程碑状态（`pending` / `active` / `blocked` / `done`）；
+1. **动态上下文渐进注入（`before_agent_start` / 命名分段缓存友好）**：
+   - 调用 `$PITASK_BIN task brief $PITASK_TASK_ID --json` 组装 `pitask_identity`、`pitask_handoff`、`pitask_progress`（仅注入里程碑与最新 1 条 Checkpoint / 清单行数索引，按需查询明细）、`pitask_inbox`、`pitask_secrets`；
+   - **按需折叠跨项目目录**：当正式任务已绑定主项目且无额外跨项目引用时，不启动 `pitask project index` 子进程、也不注入无关项目目录，仅在跨项目引用或临时会话中展开项目索引；
+   - **按需请求快照探针（`before_provider_request`）**：默认零开销关闭；仅在调试开启 `.arm` 标记时将脱敏后的真实模型请求写入 `tmp/prompt-inspect-<task-id>.json`（`0600`），供 UI 检视或 `pitask doctor --harness-audit` 审计。
+2. **注册收敛后的多动作原生工具（`pi.registerTool`）**：
+   - `pitask_project`: 项目按需发现（`action: "list" | "search" | "context" | "path"`，支持 `external=true` 显式读取非敏感外部映射）；
+   - `pitask_brief`: 重新读取最新任务简报快照；
+   - `pitask_milestone`: 新增或更新里程碑（支持内联 `checkpoint_summary` 与 `ack_inbox_ids` 单次原子记账）；
    - `pitask_checkpoint`: 记录进度心跳（`summary`, `level`, `pct`）；
-   - `pitask_inbox_send` / `pitask_inbox_ack`: 向父任务（或指定关联任务）发送结构化汇报/阻塞求助，或确认已处理的收件箱消息；
-   - `pitask_subtask_spawn`: 创建子任务并按全局策略申请/自动启动子任务流；
-   - `pitask_list`: 创建强类型清单、新增/修改清单行记录、按分组统计清单数据；
+   - `pitask_inbox`: 任务收件箱管理（`action: "list" | "send" | "ack"`，支持 `ids: [...]` 或 `all: true` 批量确认，自动唤醒轮发信强制带 `--no-wake` 防回环）；
+   - `pitask_task_search` / `pitask_task_create` / `pitask_subtask_spawn`: 检索关联任务、创建独立待办任务或派生持久化子任务（遵循 `confirm` / `auto` 策略与模型继承）；
+   - `pitask_todo` / `pitask_list`: 待办事项与强类型宽表清单管理；
+   - `pitask_job`: 0-Token 确定性 Shell 定时任务（`action: "list" | "create" | "run_now" | "pause" | "resume" | "runs"`）；
+   - `pitask_handoff` / `pitask_log` / `pitask_subscribe`: 结构化交接载荷提交、持久化实时输出流端口与外部事件主动订阅快通道；
+   - `pitask_history`: 跨分段与压缩前历史对话检索与展开（`action: "search" | "read"`，`search` 支持 `expand_top: 1..5` 单跳内联上下文）；
    - `pitask_secret_request` / `pitask_secret_exec`: **深度集成的临时环境变量申请与受控执行工具（降低误泄露）**（详见下节）。
 
 ---

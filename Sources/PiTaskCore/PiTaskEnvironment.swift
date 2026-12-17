@@ -75,6 +75,7 @@ public struct DoctorReport: Codable, Sendable, Equatable {
     public var piBinaryConfigured: String
     public var piBinaryResolved: String?
     public var piVersion: String?
+    public var harnessAudit: HarnessAuditReport?
 
     enum CodingKeys: String, CodingKey {
         case ok
@@ -88,11 +89,16 @@ public struct DoctorReport: Codable, Sendable, Equatable {
         case piBinaryConfigured = "pi_binary_configured"
         case piBinaryResolved = "pi_binary_resolved"
         case piVersion = "pi_version"
+        case harnessAudit = "harness_audit"
     }
 }
 
 public enum PiTaskDoctor {
-    public static func run(env: PiTaskEnvironment) throws -> DoctorReport {
+    public static func run(
+        env: PiTaskEnvironment,
+        includeHarnessAudit: Bool = false,
+        auditPaths: [String] = []
+    ) throws -> DoctorReport {
         let config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
         let journalMode = try env.db.journalMode()
         let userVersion = try env.db.userVersion()
@@ -101,6 +107,7 @@ public enum PiTaskDoctor {
 
         let piResolved = resolveExecutable(config.piBinaryPath)
         let piVersion = piResolved.flatMap { runQuickCommand(executable: $0, args: ["--version"]) }
+        let audit = includeHarnessAudit ? HarnessAuditor.run(env: env, extraPaths: auditPaths) : nil
 
         return DoctorReport(
             ok: fkIssues.isEmpty && journalMode.lowercased() == "wal" && userVersion == PiTaskSchema.currentVersion,
@@ -113,7 +120,8 @@ public enum PiTaskDoctor {
             snapshotsDirExists: snapshotsExist,
             piBinaryConfigured: config.piBinaryPath,
             piBinaryResolved: piResolved,
-            piVersion: piVersion
+            piVersion: piVersion,
+            harnessAudit: audit
         )
     }
 

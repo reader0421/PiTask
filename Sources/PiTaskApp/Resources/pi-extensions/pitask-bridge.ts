@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import {
-  DISCOVERY_RULES, PITASK_RULES_TEXT, SESSION_RULES, formatProjects, promptData,
+  DISCOVERY_RULES, PITASK_RULES_TEXT, SESSION_RULES, formatProjects, formatBoundTaskProjects, promptData,
   formatIdentitySection, formatProgressSection, formatInboxSection, formatSecretsSection, formatHandoffSection,
 } from "./lib/context.ts";
 import { extractInspectSnapshot } from "./lib/prompt-inspect.ts";
@@ -20,10 +20,11 @@ const PITASK_PROJECT_ID = process.env.PITASK_PROJECT_ID || "";
 const PITASK_DATA_DIR = process.env.PITASK_DATA_DIR || "";
 const PITASK_APP_SUPPORT_DIR = process.env.PITASK_APP_SUPPORT_DIR || "";
 
-interface GuardConfig {
+export interface GuardConfig {
   subtask_dispatch_mode: "confirm" | "auto";
   auto_wake_max_turns: number;
   auto_wake_restricted_mode: boolean;
+  auto_wake_allowed_bash_prefixes: string[];
   block_secret_directory_access: boolean;
 }
 
@@ -32,12 +33,19 @@ function loadGuardConfig(): GuardConfig {
     subtask_dispatch_mode: "confirm",
     auto_wake_max_turns: 30,
     auto_wake_restricted_mode: true,
+    auto_wake_allowed_bash_prefixes: [],
     block_secret_directory_access: true,
   };
   if (!PITASK_DATA_DIR) return defaults;
   try {
     const raw = readFileSync(join(PITASK_DATA_DIR, "pitask.json"), "utf8");
     const parsed = JSON.parse(raw);
+    const prefixes = Array.isArray(parsed.auto_wake_allowed_bash_prefixes)
+      ? parsed.auto_wake_allowed_bash_prefixes
+          .filter((v: unknown) => typeof v === "string")
+          .map((v: string) => v.trim())
+          .filter(Boolean)
+      : defaults.auto_wake_allowed_bash_prefixes;
     return {
       subtask_dispatch_mode: parsed.subtask_dispatch_mode === "auto" ? "auto" : "confirm",
       auto_wake_max_turns:
@@ -46,6 +54,7 @@ function loadGuardConfig(): GuardConfig {
         typeof parsed.auto_wake_restricted_mode === "boolean"
           ? parsed.auto_wake_restricted_mode
           : defaults.auto_wake_restricted_mode,
+      auto_wake_allowed_bash_prefixes: prefixes,
       block_secret_directory_access:
         typeof parsed.block_secret_directory_access === "boolean"
           ? parsed.block_secret_directory_access
@@ -66,7 +75,6 @@ const DANGEROUS_BASH_PATTERNS: Array<{ id: string; regex: RegExp; label: string 
   { id: "git_write", regex: /\bgit\s+(push|commit|reset|rebase|checkout|clean)\b/i, label: "git write/history mutation" },
   { id: "rm_rf", regex: /\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r/i, label: "recursive force delete (rm -rf)" },
   { id: "remote_exec", regex: /\b(ssh|scp|rsync)\b/i, label: "remote host access (ssh/scp/rsync)" },
-  { id: "cluster_ops", regex: /\b(kubectl|docker|helm)\b/i, label: "container/cluster command" },
   {
     id: "db_cli_write",
     regex: /\b(mysql|psql|redis-cli)\b.*\b(insert|update|delete|drop|alter|truncate|set|del|flush)\b/i,
@@ -80,7 +88,44 @@ const DANGEROUS_BASH_PATTERNS: Array<{ id: string; regex: RegExp; label: string 
   { id: "secret_cli_write", regex: /\bpitask\s+secret\s+set\b/i, label: "pitask secret set" },
 ];
 
-function classifyToolRisk(
+const READONLY_CLUSTER_SEGMENT_RE =
+  /^\s*(?:docker\s+(?:ps|logs|inspect|stats|images|version|info|top|port)|kubectl\s+(?:get|describe|logs|top|explain|api-resources|version|cluster-info)|helm\s+(?:list|ls|status|get|history|show|search|version))\b/i;
+
+function hasUnsafeShellSubstitutionOrRedirect(cmd: string): boolean {
+  return /`|\$\(|<\(|>\(|[\r\n]|>/.test(cmd);
+}
+
+function matchesAllowedBashPrefixes(cmd: string, prefixes: string[]): boolean {
+  if (!prefixes.length || !cmd.trim() || hasUnsafeShellSubstitutionOrRedirect(cmd)) return false;
+  const segments = cmd.split(/&&|\|\||;|\|/).map(s => s.trim()).filter(Boolean);
+  if (!segments.length) return false;
+  return segments.every(seg =>
+    prefixes.some(prefix => seg === prefix || seg.startsWith(prefix + " "))
+  );
+}
+
+function hasMutatingClusterCommand(cmd: string): boolean {
+  if (!/\b(kubectl|docker|helm)\b/i.test(cmd)) return false;
+  if (hasUnsafeShellSubstitutionOrRedirect(cmd)) return true;
+  const segments = cmd.split(/&&|\|\||;|\|/).map(s => s.trim()).filter(Boolean);
+  for (const seg of segments) {
+    if (!/\b(kubectl|docker|helm)\b/i.test(seg)) continue;
+    if (!READONLY_CLUSTER_SEGMENT_RE.test(seg)) return true;
+  }
+  return false;
+}
+
+const AUTO_WAKE_BOOKKEEPING_TOOLS = new Set([
+  "pitask_checkpoint",
+  "pitask_milestone",
+  "pitask_handoff",
+  "pitask_inbox",
+  "pitask_inbox_ack",
+  "pitask_todo",
+  "pitask_list",
+]);
+
+export function classifyToolRisk(
   toolName: string,
   input: any,
   opts: {
@@ -153,6 +198,28 @@ function classifyToolRisk(
 
   if (toolName === "bash") {
     const cmd = String(args.command || "");
+    if (/(?:>|>>|\btee\b)/.test(cmd)) {
+      for (const repoPath of opts.boundRepoPaths) {
+        const normRepo = resolve(repoPath);
+        if (normRepo && cmd.includes(normRepo)) {
+          const preview = cmd.replace(/\s+/g, " ").trim().slice(0, 140);
+          return {
+            ruleId: "auto_wake_repo_write",
+            summary: `Bash output redirection into bound repository (${normRepo}): ${preview}`,
+          };
+        }
+      }
+    }
+    if (matchesAllowedBashPrefixes(cmd, opts.config.auto_wake_allowed_bash_prefixes)) {
+      return null;
+    }
+    if (hasMutatingClusterCommand(cmd)) {
+      const preview = cmd.replace(/\s+/g, " ").trim().slice(0, 140);
+      return {
+        ruleId: "auto_wake_cluster_ops",
+        summary: `Bash (container/cluster mutation): ${preview}`,
+      };
+    }
     for (const pat of DANGEROUS_BASH_PATTERNS) {
       if (pat.regex.test(cmd)) {
         const preview = cmd.replace(/\s+/g, " ").trim().slice(0, 140);
@@ -219,67 +286,95 @@ function textResult(data: unknown) {
 }
 
 function registerDiscoveryTools(pi: any, trackPaths: (paths: string[]) => void) {
-  const tools = [
-    ["list", "index", "", "List active projects without paths or descriptions."],
-    ["search", "search", "query", "Find project candidates and match reasons. Does not add references."],
-    ["context", "context", "ref", "Resolve an exact project ID, slug, name or alias, add a reference and return repositories and conventions. Set external=true only for external operations context."],
-    ["path", "path", "ref", "Resolve a registered project[/repository] and add a reference. Do not pass a filesystem path."],
-  ] as const;
-  for (const [name, command, key, description] of tools) {
-    pi.registerTool({
-      name: `pitask_project_${name}`,
-      label: `PiTask Project ${name}`,
-      description,
-      parameters: {
-        type: "object",
-        properties: {
-          ...(key ? { [key]: { type: "string", minLength: 1 } } : {}),
-          ...(command === "context" ? { external: { type: "boolean" } } : {}),
+  pi.registerTool({
+    name: "pitask_project",
+    label: "PiTask Project Discovery",
+    description:
+      "Discover and resolve registered projects across 4 actions: 'list' (lightweight active catalog without paths), 'search' (find candidates by query; does not add references), 'context' (resolve exact ID/slug/name/alias, save reference, and return repositories & conventions; set external=true only for ops context), or 'path' (resolve registered project[/repository] path; never pass a raw filesystem path).",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "search", "context", "path"],
+          description: "Discovery operation to execute",
         },
-        required: key ? [key] : [],
+        query: {
+          type: "string",
+          description: "Search keywords (required when action='search')",
+        },
+        ref: {
+          type: "string",
+          description: "Exact project ID/slug/name/alias or project/repo (required when action='context' or 'path')",
+        },
+        external: {
+          type: "boolean",
+          description: "Include external_refs mappings when action='context' (default: false)",
+        },
       },
-      async execute(_id: string, params: any, signal: AbortSignal) {
-        const args = ["project", command];
-        if (key) {
-          const value = params[key].trim();
-          if (!value || value.startsWith("-")) throw new Error(`Invalid ${key}`);
-          args.push(value);
+      required: ["action"],
+    },
+    async execute(_id: string, params: any, signal?: AbortSignal) {
+      const action = String(params?.action || "").trim();
+      const commandMap: Record<string, { cmd: string; key: "" | "query" | "ref" }> = {
+        list: { cmd: "index", key: "" },
+        search: { cmd: "search", key: "query" },
+        context: { cmd: "context", key: "ref" },
+        path: { cmd: "path", key: "ref" },
+      };
+      const spec = commandMap[action];
+      if (!spec) throw new Error(`Unsupported pitask_project action: ${action}`);
+
+      const args = ["project", spec.cmd];
+      if (spec.key) {
+        const value = String(params?.[spec.key] ?? "").trim();
+        if (!value || value.startsWith("-")) throw new Error(`Invalid ${spec.key}`);
+        args.push(value);
+      }
+
+      const data = await runPiTask(args);
+      if (spec.cmd === "index" || spec.cmd === "search") return textResult(data);
+
+      const projectId = spec.cmd === "context" ? data.id : data.project_id;
+      if (typeof projectId !== "string" || !projectId || projectId.startsWith("-")) {
+        throw new Error("Missing resolved project ID");
+      }
+      if (spec.cmd === "context") {
+        trackPaths((data.repositories || []).map((repo: any) => repo.path).filter(Boolean));
+        if (!params?.external) delete data.external_refs;
+        else if (!Object.keys(data.external_refs || {}).length) {
+          data.external_status = "No explicit mapping; external context unavailable. Continue locally.";
+        } else {
+          data.external_status = "Mappings only. Use matching installed read-only skills; report missing clients and continue locally.";
         }
-        const data = await runPiTask(args);
-        if (command === "index" || command === "search") return textResult(data);
-        const projectId = command === "context" ? data.id : data.project_id;
-        if (typeof projectId !== "string" || !projectId || projectId.startsWith("-")) throw new Error("Missing resolved project ID");
-        if (command === "context") {
-          trackPaths(data.repositories.map((repo: any) => repo.path).filter(Boolean));
-          if (!params.external) delete data.external_refs;
-          else if (!Object.keys(data.external_refs || {}).length) {
-            data.external_status = "No explicit mapping; external context unavailable. Continue locally.";
-          } else {
-            data.external_status = "Mappings only. Use matching installed read-only skills; report missing clients and continue locally.";
-          }
-        } else if (data.path) trackPaths([data.path]);
-        signal?.throwIfAborted();
-        if (temporary || projectId !== PITASK_PROJECT_ID) {
-          try {
-            await runPiTask(["session", "reference", ownerId, "--project", projectId]);
-          } catch {
-            data.reference_warning = "Project resolved but reference not saved. Retry before promotion.";
-          }
+      } else if (data.path) {
+        trackPaths([data.path]);
+      }
+
+      signal?.throwIfAborted();
+      if (temporary || projectId !== PITASK_PROJECT_ID) {
+        try {
+          await runPiTask(["session", "reference", ownerId, "--project", projectId]);
+        } catch {
+          data.reference_warning = "Project resolved but reference not saved. Retry before promotion.";
         }
-        return textResult(data);
+      }
+      return textResult(data);
+    },
+  });
+
+  if (temporary) {
+    pi.registerTool({
+      name: "pitask_session_promote",
+      label: "PiTask Request Promotion",
+      description: "Only on explicit user request, ask the app to open the promotion confirmation dialog. Does not create a task.",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        await runPiTask(["session", "promote", ownerId]);
+        return textResult({ session_id: ownerId, status: "confirmation_requested" });
       },
     });
   }
-  if (temporary) pi.registerTool({
-    name: "pitask_session_promote",
-    label: "PiTask Request Promotion",
-    description: "Only on explicit user request, ask the app to open the promotion confirmation dialog. Does not create a task.",
-    parameters: { type: "object", properties: {} },
-    async execute() {
-      await runPiTask(["session", "promote", ownerId]);
-      return textResult({ session_id: ownerId, status: "confirmation_requested" });
-    },
-  });
 }
 
 export default function piTaskBridge(pi: any) {
@@ -288,13 +383,15 @@ export default function piTaskBridge(pi: any) {
   let autoWakeRun = false;
   let autoWakeTurnCount = 0;
   let autoWakeLimitNotified = false;
+  let autoWakeBookkeepingGraceCount = 0;
   // Keep discovered paths for risk checks across runs, never for prompt reuse.
   const guardedPaths = new Set<string>();
   const trackPaths = (paths: string[]) => paths.forEach(path => guardedPaths.add(path));
   const ephemeralDir = PITASK_APP_SUPPORT_DIR ? join(PITASK_APP_SUPPORT_DIR, "ephemeral-configs") : "";
 
-  // Image-only RPC prompts can contain an empty text block rejected by some
-  // providers. Normalize only the request copy, including prior image turns.
+  // 1) Strip empty text blocks from image-only user turns (rejected by some providers).
+  // 2) Inject a transient remaining-turn clock notice on the last message copy when
+  //    approaching the auto-wake turn limit (preserves cached system/history prefix).
   pi.on("context_with_system", (event: any) => {
     let changed = false;
     const messages = event.messages.map((message: any) => {
@@ -305,11 +402,31 @@ export default function piTaskBridge(pi: any) {
       changed = true;
       return { ...message, content };
     });
+
+    if (autoWakeRun && messages.length > 0) {
+      const maxTurns = loadGuardConfig().auto_wake_max_turns;
+      const remaining = maxTurns - autoWakeTurnCount;
+      if (maxTurns > 0 && autoWakeTurnCount > 0 && remaining >= 0 && remaining <= 2) {
+        const lastIdx = messages.length - 1;
+        const last = messages[lastIdx];
+        const notice = remaining === 0
+          ? `[Auto-Wake Clock: 0 exploration turns remaining (${autoWakeTurnCount}/${maxTurns}). External tools are now closed; persist findings via pitask_checkpoint / pitask_inbox(action='ack') if needed and summarize.]`
+          : `[Auto-Wake Clock: ${remaining} turn(s) remaining (${autoWakeTurnCount}/${maxTurns}). Wrap up exploration and reserve the final turn for pitask_checkpoint / pitask_inbox(action='ack').]`;
+        if (typeof last?.content === "string") {
+          messages[lastIdx] = { ...last, content: `${last.content}\n\n${notice}` };
+          changed = true;
+        } else if (Array.isArray(last?.content)) {
+          messages[lastIdx] = { ...last, content: [...last.content, { type: "text", text: notice }] };
+          changed = true;
+        }
+      }
+    }
+
     if (changed) return { messages };
   });
 
   const wakePrompt = (text: unknown) => typeof text === "string" &&
-    (text.startsWith("[PiTask Inbox Auto-Wake]") || text.startsWith("[PiTask Auto-Wake]"));
+    (text.startsWith("[PiTask Inbox Auto-Wake") || text.startsWith("[PiTask Auto-Wake"));
   // A queued follow-up may join an existing run without before_agent_start.
   if (!temporary) pi.on("message_start", (event: any) => {
     if (event?.message?.role !== "user") return;
@@ -323,21 +440,43 @@ export default function piTaskBridge(pi: any) {
     autoWakeRun = !temporary && wakePrompt(event?.prompt);
     autoWakeTurnCount = 0;
     autoWakeLimitNotified = false;
+    autoWakeBookkeepingGraceCount = 0;
 
-    // Refresh the lightweight catalog and references independently. A discovery
-    // outage must not suppress identity, guardrails or the formal task brief.
-    const [info, index, refs] = await Promise.all([
+    // Fetch primary session/task brief and references first; avoid spawning
+    // `project index` and dumping 50 unrelated projects when a formal task
+    // already has a bound primary project and zero cross-project references.
+    const [info, refs] = await Promise.all([
       runPiTask(temporary ? ["session", "show", ownerId] : ["task", "brief", ownerId]).catch(() => null),
-      runPiTask(["project", "index"]).catch(() => null),
-      temporary ? null : runPiTask(["session", "references", ownerId]).catch(() => null),
+      temporary ? Promise.resolve(null) : runPiTask(["session", "references", ownerId]).catch(() => null),
     ]);
+
+    const primaryProjectId = !temporary ? String(info?.project?.id || PITASK_PROJECT_ID || "") : "";
+    const hasResolvedPrimaryProject = !temporary && Boolean(info?.project?.id);
+    const extraRefs = Array.isArray(refs)
+      ? refs.filter((id: string) => id && id !== primaryProjectId)
+      : null;
+
+    const needsProjectIndex =
+      temporary ||
+      !hasResolvedPrimaryProject ||
+      (Array.isArray(extraRefs) && extraRefs.length > 0);
+
+    const index = needsProjectIndex
+      ? await runPiTask(["project", "index"]).catch(() => null)
+      : null;
+
+    const projectsSection = (!temporary && hasResolvedPrimaryProject)
+      ? formatBoundTaskProjects(index, extraRefs)
+      : formatProjects(index, temporary ? info?.project_ids : refs);
+
     const sections: Record<string, string | null> = {
       pitask_rules: (temporary ? SESSION_RULES : PITASK_RULES_TEXT) + "\n" + DISCOVERY_RULES,
       pitask_identity: temporary
         ? `# PiTask Temporary Session ${ownerId} · ${promptData(info?.title || "")}\nSession Dir (cwd): ${process.cwd()}`
         : `# PiTask Task ${ownerId} (brief unavailable)`,
-      pitask_projects: formatProjects(index, temporary ? info?.project_ids : refs),
+      pitask_projects: projectsSection,
     };
+
     if (!temporary && info?.task) {
       trackPaths((info.project?.repositories || []).map((r: any) => r.path).filter(Boolean));
       sections.pitask_identity = formatIdentitySection(info);
@@ -346,6 +485,18 @@ export default function piTaskBridge(pi: any) {
       sections.pitask_inbox = formatInboxSection(info);
       sections.pitask_secrets = formatSecretsSection(info);
     }
+
+    if (autoWakeRun) {
+      const cfg = loadGuardConfig();
+      const budgetNote = cfg.auto_wake_max_turns > 0
+        ? `max ${cfg.auto_wake_max_turns} turns`
+        : "unlimited turns";
+      const modeNote = cfg.auto_wake_restricted_mode
+        ? "restricted mode (bound-repo writes and mutating shell commands require confirmation; read-only inspection and state bookkeeping are open)"
+        : "standard mode";
+      sections.pitask_wake_budget = `## Auto-Wake Resource Signal\n- Budget: ${budgetNote} | Mode: ${modeNote}\n- Reserve your final turn to record conclusions via pitask_checkpoint and acknowledge handled messages via pitask_inbox(action='ack').`;
+    }
+
     // Named sections preserve Pi's cached prefix; older runtimes need text.
     if (event.systemPromptOptions?.sections) {
       Object.assign(event.systemPromptOptions.sections, sections);
@@ -395,8 +546,9 @@ export default function piTaskBridge(pi: any) {
 
   pi.on("tool_call", async (event: any, ctx: any) => {
     const config = loadGuardConfig();
+    const toolName = String(event?.toolName || "");
 
-    // §2.4 Auto-wake max turn guard
+    // §2.4 Auto-wake max turn guard (with graceful bookkeeping grace window)
     if (autoWakeRun && config.auto_wake_max_turns > 0 && autoWakeTurnCount >= config.auto_wake_max_turns) {
       if (!autoWakeLimitNotified) {
         autoWakeLimitNotified = true;
@@ -415,19 +567,23 @@ export default function piTaskBridge(pi: any) {
             "--ref",
             `autowake:maxturns:${PITASK_TASK_ID}`,
             "--summary",
-            `自动唤醒轮已达最大步数上限 (${config.auto_wake_max_turns} 轮)，已中止后续工具调用，等待人工检视。`,
+            `自动唤醒轮已达最大步数上限 (${config.auto_wake_max_turns} 轮)，已关闭外部工具调用，等待人工检视。`,
           ]);
         } catch {
           // best-effort inbox alert
         }
       }
+      if (AUTO_WAKE_BOOKKEEPING_TOOLS.has(toolName) && autoWakeBookkeepingGraceCount < 3) {
+        autoWakeBookkeepingGraceCount += 1;
+        return;
+      }
       return {
         block: true,
-        reason: `Auto-wake turn limit reached (${config.auto_wake_max_turns} turns). Summarize current findings and stop.`,
+        reason: `Auto-wake turn limit reached (${config.auto_wake_max_turns} turns). Persist final findings via pitask_checkpoint / pitask_inbox(action='ack') if not yet saved, summarize, and stop.`,
       };
     }
 
-    const verdict = classifyToolRisk(String(event?.toolName || ""), event?.input, {
+    const verdict = classifyToolRisk(toolName, event?.input, {
       autoWakeRun,
       boundRepoPaths: [...guardedPaths],
       ephemeralDir,
@@ -480,7 +636,7 @@ export default function piTaskBridge(pi: any) {
   registerSecretRequest(pi);
   registerSecretExec(pi);
   if (temporary) return;
-  registerJobTools(pi);
+  registerJobTool(pi);
   registerStreamTools(pi);
 
   pi.registerTool({
@@ -496,7 +652,8 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_milestone",
     label: "PiTask Milestone",
-    description: "Add or update a milestone on the current task.",
+    description:
+      "Add or update a milestone on the current task. Supports optional inline `checkpoint_summary` and `ack_inbox_ids` so completing a milestone, recording a checkpoint, and acknowledging related inbox items can happen in one call.",
     parameters: {
       type: "object",
       properties: {
@@ -506,22 +663,58 @@ export default function piTaskBridge(pi: any) {
         status: { type: "string", enum: ["pending", "active", "blocked", "done"] },
         note: { type: "string" },
         depends_on: { type: "array", items: { type: "string" } },
+        checkpoint_summary: {
+          type: "string",
+          description: "Optional checkpoint summary to record atomically alongside this milestone change",
+        },
+        checkpoint_pct: {
+          type: "number",
+          description: "Optional progress percentage (0..100) when checkpoint_summary is provided",
+        },
+        ack_inbox_ids: {
+          type: "array",
+          items: { type: "number" },
+          description: "Optional unread inbox message IDs to acknowledge in the same call",
+        },
       },
       required: ["action"],
     },
     async execute(_id: string, params: any) {
+      let milestone: any;
       if (params.action === "add") {
         const args = ["milestone", "add", PITASK_TASK_ID, "--title", params.title];
         if (params.id) args.push("--id", params.id);
         if (params.note) args.push("--note", params.note);
         for (const dep of params.depends_on || []) args.push("--depends-on", dep);
-        return textResult(await runPiTask(args));
+        milestone = await runPiTask(args);
+      } else {
+        const args = ["milestone", "update", params.id, "--task", PITASK_TASK_ID];
+        if (params.title) args.push("--title", params.title);
+        if (params.status) args.push("--status", params.status);
+        if (params.note) args.push("--note", params.note);
+        milestone = await runPiTask(args);
       }
-      const args = ["milestone", "update", params.id, "--task", PITASK_TASK_ID];
-      if (params.title) args.push("--title", params.title);
-      if (params.status) args.push("--status", params.status);
-      if (params.note) args.push("--note", params.note);
-      return textResult(await runPiTask(args));
+
+      const cpSummary = typeof params.checkpoint_summary === "string" ? params.checkpoint_summary.trim() : "";
+      const ackIds: number[] = Array.isArray(params.ack_inbox_ids)
+        ? params.ack_inbox_ids.filter((v: any) => typeof v === "number" && Number.isFinite(v))
+        : [];
+      if (!cpSummary && ackIds.length === 0) {
+        return textResult(milestone);
+      }
+
+      const compound: Record<string, any> = { ...milestone };
+      if (cpSummary) {
+        const cpArgs = ["checkpoint", "add", PITASK_TASK_ID, "--summary", cpSummary];
+        if (typeof params.checkpoint_pct === "number" && Number.isFinite(params.checkpoint_pct)) {
+          cpArgs.push("--pct", String(Math.round(params.checkpoint_pct)));
+        }
+        compound.checkpoint = await runPiTask(cpArgs);
+      }
+      if (ackIds.length > 0) {
+        compound.inbox_ack = await runPiTask(["inbox", "ack", "--ids", ackIds.join(",")]);
+      }
+      return textResult(compound);
     },
   });
 
@@ -547,31 +740,88 @@ export default function piTaskBridge(pi: any) {
   });
 
   pi.registerTool({
-    name: "pitask_inbox_list",
-    label: "PiTask Inbox List",
-    description: "List inbox messages for the current task (defaults to unread only). Much lighter than pitask_brief when you only need to inspect inbox notifications.",
+    name: "pitask_inbox",
+    label: "PiTask Inbox",
+    description:
+      "Manage task Inbox notifications across 3 actions: 'list' (inspect unread/acked/all items; defaults to unread), 'send' (deliver a structured report/milestone/alert to another task; replies never auto-wake), or 'ack' (batch-acknowledge handled items via `ids: [...]`, `id`, or `all: true`).",
     parameters: {
       type: "object",
       properties: {
+        action: {
+          type: "string",
+          enum: ["list", "send", "ack"],
+          description: "Inbox operation to perform",
+        },
         state: {
           type: "string",
           enum: ["unread", "acked", "all"],
-          description: "Filter by inbox state (default: unread)",
+          description: "Filter for action='list' (default: unread)",
+        },
+        to_task_id: { type: "string", description: "Recipient task ID (required for action='send')" },
+        summary: { type: "string", description: "Message summary (required for action='send')" },
+        reply_to: { type: "integer", minimum: 1, description: "Reply to an inbox ID; replies never auto-wake" },
+        checkpoint_id: { type: "integer", minimum: 1, description: "Attach one checkpoint summary from this task" },
+        kind: { type: "string", enum: ["milestone", "checkpoint", "report", "alert"] },
+        level: { type: "string", enum: ["ok", "warn", "error"] },
+        ref: { type: "string", description: "Optional idempotent deduplication key for action='send'" },
+        id: { type: "number", description: "Single inbox message ID for action='ack'" },
+        ids: {
+          type: "array",
+          items: { type: "number" },
+          description: "Batch inbox message IDs for action='ack'",
+        },
+        all: {
+          type: "boolean",
+          description: "Acknowledge all unread inbox messages for the current task (action='ack')",
         },
       },
+      required: ["action"],
     },
     async execute(_id: string, params: any) {
-      const args = ["inbox", "list", "--task", PITASK_TASK_ID];
-      const state = params?.state || "unread";
-      if (state === "unread" || state === "acked") {
-        args.push("--state", state);
+      const action = String(params?.action || "").trim();
+      if (action === "list") {
+        const args = ["inbox", "list", "--task", PITASK_TASK_ID];
+        const state = params?.state || "unread";
+        if (state === "unread" || state === "acked") {
+          args.push("--state", state);
+        }
+        return textResult(await runPiTask(args));
       }
-      return textResult(await runPiTask(args));
+      if (action === "send") {
+        if (!params?.to_task_id || !params?.summary) {
+          throw new Error("pitask_inbox(action='send') requires `to_task_id` and `summary`.");
+        }
+        const args = ["inbox", "send", "--to", params.to_task_id, "--from", PITASK_TASK_ID, "--summary", params.summary];
+        if (params.reply_to != null) args.push("--reply-to", String(params.reply_to));
+        if (params.checkpoint_id != null) args.push("--checkpoint", String(params.checkpoint_id));
+        if (autoWakeRun) args.push("--no-wake");
+        if (params.kind) args.push("--kind", params.kind);
+        if (params.level) args.push("--level", params.level);
+        if (params.ref) args.push("--ref", params.ref);
+        return textResult(await runPiTask(args));
+      }
+      if (action === "ack") {
+        if (params?.all) {
+          return textResult(await runPiTask(["inbox", "ack", "--all", "--task", PITASK_TASK_ID]));
+        }
+        const ids: number[] = Array.isArray(params?.ids)
+          ? params.ids.filter((v: any) => typeof v === "number" && Number.isFinite(v))
+          : [];
+        if (ids.length > 0) {
+          return textResult(await runPiTask(["inbox", "ack", "--ids", ids.join(",")]));
+        }
+        if (typeof params?.id === "number" && Number.isFinite(params.id)) {
+          return textResult(await runPiTask(["inbox", "ack", String(params.id)]));
+        }
+        throw new Error("pitask_inbox(action='ack') requires `id`, `ids`, or `all: true`.");
+      }
+      throw new Error(`Unsupported pitask_inbox action: ${action}`);
     },
   });
 
   pi.registerTool({
-    name: "pitask_task_search", label: "PiTask Task Search",
+    name: "pitask_task_search",
+    label: "PiTask Task Search",
     description: "Find formal tasks by ID or title for context or inbox routing. Confirm ambiguous names. A mention is not permission to send.",
     parameters: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"] },
     async execute(_id: string, params: any) {
@@ -580,71 +830,6 @@ export default function piTaskBridge(pi: any) {
       const tasks = await runPiTask(["task", "list"]);
       return textResult(tasks.filter((t: any) => t.status !== "archived" && `${t.id} ${t.title}`.toLowerCase().includes(query))
         .slice(0, 30).map(({ id, title, status, project_id }: any) => ({ id, title, status, project_id })));
-    },
-  });
-
-  pi.registerTool({
-    name: "pitask_inbox_send",
-    label: "PiTask Inbox Send",
-    description: "Send a structured report, milestone notice, or alert to another task (e.g., parent task).",
-    parameters: {
-      type: "object",
-      properties: {
-        to_task_id: { type: "string" },
-        reply_to: { type: "integer", minimum: 1, description: "Reply to an inbox ID; replies never auto-wake" },
-        checkpoint_id: { type: "integer", minimum: 1, description: "Attach one checkpoint summary from this task" },
-        summary: { type: "string" },
-        kind: { type: "string", enum: ["milestone", "checkpoint", "report", "alert"] },
-        level: { type: "string", enum: ["ok", "warn", "error"] },
-        ref: { type: "string" },
-      },
-      required: ["to_task_id", "summary"],
-    },
-    async execute(_id: string, params: any) {
-      const args = ["inbox", "send", "--to", params.to_task_id, "--from", PITASK_TASK_ID, "--summary", params.summary];
-      if (params.reply_to != null) args.push("--reply-to", String(params.reply_to));
-      if (params.checkpoint_id != null) args.push("--checkpoint", String(params.checkpoint_id));
-      if (autoWakeRun) args.push("--no-wake");
-      if (params.kind) args.push("--kind", params.kind);
-      if (params.level) args.push("--level", params.level);
-      if (params.ref) args.push("--ref", params.ref);
-      return textResult(await runPiTask(args));
-    },
-  });
-
-  pi.registerTool({
-    name: "pitask_inbox_ack",
-    label: "PiTask Inbox Ack",
-    description: "Acknowledge one or more handled inbox messages in a single call. Prefer `ids: [141, 142, ...]` or `all: true` when acknowledging multiple unread items to save tool calls and tokens.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: { type: "number", description: "Single inbox message ID to acknowledge" },
-        ids: {
-          type: "array",
-          items: { type: "number" },
-          description: "Batch list of inbox message IDs to acknowledge in one call",
-        },
-        all: {
-          type: "boolean",
-          description: "Set true to acknowledge all unread inbox messages for the current task in one call",
-        },
-      },
-    },
-    async execute(_id: string, params: any) {
-      if (params?.all) {
-        return textResult(await runPiTask(["inbox", "ack", "--all", "--task", PITASK_TASK_ID]));
-      }
-      const ids: number[] = Array.isArray(params?.ids)
-        ? params.ids.filter((v: any) => typeof v === "number" && Number.isFinite(v))
-        : [];
-      if (ids.length > 0) {
-        return textResult(await runPiTask(["inbox", "ack", "--ids", ids.join(",")]));
-      }
-      if (typeof params?.id === "number" && Number.isFinite(params.id)) {
-        return textResult(await runPiTask(["inbox", "ack", String(params.id)]));
-      }
-      throw new Error("pitask_inbox_ack requires `id`, `ids`, or `all: true`.");
     },
   });
 
@@ -661,7 +846,8 @@ export default function piTaskBridge(pi: any) {
     return [...(provider ? ["--provider", provider, "--model", model] : []), ...(params.thinking_level ? ["--thinking", params.thinking_level] : [])];
   }
   pi.registerTool({
-    name: "pitask_task_create", label: "PiTask Create Task",
+    name: "pitask_task_create",
+    label: "PiTask Create Task",
     description: "Create an independent todo only when explicitly requested. Does not start execution.",
     parameters: { type: "object", properties: { title: { type: "string" }, project: { type: "string" }, goal: { type: "string" }, ...launchFields }, required: ["title"] },
     async execute(_id: string, params: any) {
@@ -755,7 +941,7 @@ export default function piTaskBridge(pi: any) {
     name: "pitask_list",
     label: "PiTask Structured List",
     description:
-      'Manage typed wide-table lists (create, show, items, upsert, stats, archive). For action="create", pass fields as a map of columnName -> { type: "text"|"number"|"select"|"date"|"link"|"bool", required?: boolean, options?: string[], description?: string }. Example fields: {"item": {"type": "text", "required": true}, "status": {"type": "select", "options": ["todo", "doing", "done"]}}.',
+      'Manage typed wide-table lists (create, show, items, upsert, stats, archive). For action="create", pass fields as a map of columnName -> { type: "text"|"number"|"select"|"date"|"link"|"bool", required?: boolean, options?: string[], description?: string }.',
     parameters: {
       type: "object",
       properties: {
@@ -861,101 +1047,88 @@ function registerSecretRequest(pi: any) {
   });
 }
 
-function registerJobTools(pi: any) {
+function registerJobTool(pi: any) {
   pi.registerTool({
-    name: "pitask_job_list",
-    label: "PiTask Job List",
-    description: "List scheduled 0-Token shell jobs (defaults to the current task; pass all_tasks=true to list all jobs).",
+    name: "pitask_job",
+    label: "PiTask Scheduled Job",
+    description:
+      "Manage 0-Token deterministic shell scheduled jobs across 6 actions: 'list' (defaults to current task unless all_tasks=true), 'create' (interval or once, delivers output to task Inbox), 'run_now', 'pause', 'resume', or 'runs' (inspect recent executions).",
     parameters: {
       type: "object",
       properties: {
-        status: { type: "string", enum: ["active", "paused", "done", "cancelled"] },
-        all_tasks: { type: "boolean" },
-      },
-    },
-    async execute(_id: string, params: any) {
-      const args = ["job", "list"];
-      if (!params?.all_tasks) args.push("--task", PITASK_TASK_ID);
-      if (params?.status) args.push("--status", params.status);
-      return textResult(await runPiTask(args));
-    },
-  });
-
-  pi.registerTool({
-    name: "pitask_job_create",
-    label: "PiTask Job Create",
-    description: "Create a 0-Token deterministic shell scheduled job (interval or one-shot) that delivers results to a task's Inbox.",
-    parameters: {
-      type: "object",
-      properties: {
-        title: { type: "string", description: "Human-readable job title" },
-        cmd: { type: "string", description: "Shell command executed by the scheduler" },
-        kind: { type: "string", enum: ["interval", "once"], description: "Schedule kind: interval (repeating) or once (one-shot)" },
+        action: {
+          type: "string",
+          enum: ["list", "create", "run_now", "pause", "resume", "runs"],
+          description: "Scheduled job operation to perform",
+        },
+        status: { type: "string", enum: ["active", "paused", "done", "cancelled"], description: "Filter for action='list'" },
+        all_tasks: { type: "boolean", description: "List jobs across all tasks when action='list'" },
+        title: { type: "string", description: "Job title (required for action='create')" },
+        cmd: { type: "string", description: "Shell command (required for action='create')" },
+        kind: { type: "string", enum: ["interval", "once"], description: "Schedule kind for action='create'" },
         interval_seconds: { type: "number", description: "Interval or delay in seconds (default: 300)" },
         inbox_trigger: {
           type: "string",
           enum: ["never", "on_failure", "on_non_empty_output", "always"],
-          description: "When to deliver execution summary into the target task's Inbox (default: on_failure)",
+          description: "When to deliver execution summary into Inbox (default: on_failure)",
         },
-        wake: {
-          type: "string",
-          enum: ["inherit", "manual", "always"],
-          description: "Inbox wake override policy (default: inherit)",
-        },
-        cwd: { type: "string", description: "Optional working directory (defaults to current task dir)" },
+        wake: { type: "string", enum: ["inherit", "manual", "always"], description: "Inbox wake override policy" },
+        cwd: { type: "string", description: "Optional working directory for action='create'" },
         max_runs: { type: "number", description: "Optional max run count (0 = unlimited)" },
-        task_id: { type: "string", description: "Target task ID (defaults to current task)" },
-        id: { type: "string", description: "Optional custom job ID" },
+        task_id: { type: "string", description: "Target task ID for action='create' (defaults to current task)" },
+        id: { type: "string", description: "Optional custom job ID for action='create'" },
+        job_id: { type: "string", description: "Existing job ID (required for run_now/pause/resume/runs)" },
+        limit: { type: "number", description: "Max runs to return when action='runs' (default: 20)" },
       },
-      required: ["title", "cmd"],
+      required: ["action"],
     },
     async execute(_id: string, params: any) {
-      const args = [
-        "job",
-        "add",
-        "--title",
-        params.title,
-        "--cmd",
-        params.cmd,
-        "--task",
-        params.task_id || PITASK_TASK_ID,
-      ];
-      if (PITASK_PROJECT_ID) args.push("--project", PITASK_PROJECT_ID);
-      if (params.id) args.push("--id", params.id);
-      if (params.kind) args.push("--kind", params.kind);
-      if (typeof params.interval_seconds === "number") {
-        args.push("--interval", String(Math.max(1, Math.round(params.interval_seconds))));
+      const action = String(params?.action || "").trim();
+      if (action === "list") {
+        const args = ["job", "list"];
+        if (!params?.all_tasks) args.push("--task", PITASK_TASK_ID);
+        if (params?.status) args.push("--status", params.status);
+        return textResult(await runPiTask(args));
       }
-      if (params.inbox_trigger) args.push("--inbox-trigger", params.inbox_trigger);
-      if (params.wake) args.push("--wake", params.wake);
-      if (params.cwd) args.push("--cwd", params.cwd);
-      if (typeof params.max_runs === "number") {
-        args.push("--max-runs", String(Math.max(0, Math.round(params.max_runs))));
+      if (action === "create") {
+        if (!params?.title || !params?.cmd) {
+          throw new Error("pitask_job(action='create') requires `title` and `cmd`.");
+        }
+        const args = [
+          "job",
+          "add",
+          "--title",
+          params.title,
+          "--cmd",
+          params.cmd,
+          "--task",
+          params.task_id || PITASK_TASK_ID,
+        ];
+        if (PITASK_PROJECT_ID) args.push("--project", PITASK_PROJECT_ID);
+        if (params.id) args.push("--id", params.id);
+        if (params.kind) args.push("--kind", params.kind);
+        if (typeof params.interval_seconds === "number") {
+          args.push("--interval", String(Math.max(1, Math.round(params.interval_seconds))));
+        }
+        if (params.inbox_trigger) args.push("--inbox-trigger", params.inbox_trigger);
+        if (params.wake) args.push("--wake", params.wake);
+        if (params.cwd) args.push("--cwd", params.cwd);
+        if (typeof params.max_runs === "number") {
+          args.push("--max-runs", String(Math.max(0, Math.round(params.max_runs))));
+        }
+        return textResult(await runPiTask(args));
       }
-      return textResult(await runPiTask(args));
-    },
-  });
-
-  pi.registerTool({
-    name: "pitask_job_manage",
-    label: "PiTask Job Manage",
-    description: "Run a scheduled job immediately, pause/resume it, or inspect its recent run history.",
-    parameters: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["run_now", "pause", "resume", "runs"] },
-        job_id: { type: "string" },
-        limit: { type: "number", description: "Max runs to return when action=runs (default: 20)" },
-      },
-      required: ["action", "job_id"],
-    },
-    async execute(_id: string, params: any) {
-      const cliSub = params.action === "run_now" ? "run-now" : params.action;
-      const args = ["job", cliSub, params.job_id];
-      if (params.action === "runs" && typeof params.limit === "number") {
-        args.push("--limit", String(Math.max(1, Math.round(params.limit))));
+      if (["run_now", "pause", "resume", "runs"].includes(action)) {
+        const jobId = String(params?.job_id || params?.id || "").trim();
+        if (!jobId) throw new Error(`pitask_job(action='${action}') requires \`job_id\`.`);
+        const cliSub = action === "run_now" ? "run-now" : action;
+        const args = ["job", cliSub, jobId];
+        if (action === "runs" && typeof params.limit === "number") {
+          args.push("--limit", String(Math.max(1, Math.round(params.limit))));
+        }
+        return textResult(await runPiTask(args));
       }
-      return textResult(await runPiTask(args));
+      throw new Error(`Unsupported pitask_job action: ${action}`);
     },
   });
 }
@@ -1194,82 +1367,114 @@ function registerStreamTools(pi: any) {
   });
 
   pi.registerTool({
-    name: "pitask_history_search",
-    label: "PiTask History Search",
+    name: "pitask_history",
+    label: "PiTask Conversation History",
     description:
-      "Search this task's earlier conversation segments (including content compacted or relayed away). Use when you need exact details from earlier work instead of guessing.",
+      "Search or read earlier conversation segments of this task (including content compacted or relayed away). Use action='search' (optionally pass `expand_top: 1..3` to inline full surrounding entries in a single call) or action='read' (`segment` + `entry_id`).",
     parameters: {
       type: "object",
-      required: ["query"],
+      required: ["action"],
       properties: {
+        action: {
+          type: "string",
+          enum: ["search", "read"],
+          description: "History operation: 'search' across segments or 'read' around a specific entry",
+        },
         query: {
           type: "string",
-          description: "Space-separated search terms matched with case-insensitive AND substring matching",
+          description: "Space-separated search terms (required for action='search')",
         },
         roles: {
           type: "array",
           items: { type: "string", enum: ["user", "assistant", "tool_call", "tool_result"] },
-          description: "Optional filter by entry role",
+          description: "Optional filter by entry role for action='search'",
         },
-        segment: { type: "number", description: "Optional segment index to restrict search" },
-        since: { type: "string", description: "Optional ISO-8601 timestamp lower bound" },
-        limit: { type: "number", description: "Max hits to return (default 10, max 30)" },
-        offset: { type: "number", description: "Pagination offset (default 0)" },
+        segment: { type: "number", description: "Segment index (optional filter for search; required for read)" },
+        since: { type: "string", description: "Optional ISO-8601 timestamp lower bound for action='search'" },
+        limit: { type: "number", description: "Max hits to return for action='search' (default 10, max 30)" },
+        offset: { type: "number", description: "Pagination offset for action='search' (default 0)" },
+        expand_top: {
+          type: "number",
+          description: "Optional (0..5): automatically expand surrounding entries for the top N search hits in one call",
+        },
+        entry_id: { type: "string", description: "Target entry ID (required for action='read')" },
+        before: { type: "number", description: "Preceding entries to include when expanding/reading (default 2, max 10)" },
+        after: { type: "number", description: "Following entries to include when expanding/reading (default 2, max 10)" },
       },
     },
     async execute(_id: string, params: any) {
-      const args = ["history", "search", PITASK_TASK_ID, "--query", String(params?.query || "")];
-      if (Array.isArray(params?.roles)) {
-        for (const role of params.roles) {
-          args.push("--role", String(role));
+      const action = String(params?.action || "").trim();
+      if (action === "search") {
+        const query = String(params?.query || "").trim();
+        if (!query) throw new Error("pitask_history(action='search') requires `query`.");
+        const args = ["history", "search", PITASK_TASK_ID, "--query", query];
+        if (Array.isArray(params?.roles)) {
+          for (const role of params.roles) args.push("--role", String(role));
         }
+        if (typeof params?.segment === "number" && Number.isFinite(params.segment)) {
+          args.push("--segment", String(Math.round(params.segment)));
+        }
+        if (params?.since) args.push("--since", String(params.since));
+        if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
+          args.push("--limit", String(Math.max(1, Math.min(30, Math.round(params.limit)))));
+        }
+        if (typeof params?.offset === "number" && Number.isFinite(params.offset)) {
+          args.push("--offset", String(Math.max(0, Math.round(params.offset))));
+        }
+        const result = await runPiTask(args);
+        const expandTop = typeof params?.expand_top === "number" && Number.isFinite(params.expand_top)
+          ? Math.max(0, Math.min(5, Math.round(params.expand_top)))
+          : 0;
+        if (expandTop > 0 && Array.isArray(result?.hits) && result.hits.length > 0) {
+          const before = typeof params?.before === "number" && Number.isFinite(params.before)
+            ? Math.max(0, Math.min(10, Math.round(params.before)))
+            : 1;
+          const after = typeof params?.after === "number" && Number.isFinite(params.after)
+            ? Math.max(0, Math.min(10, Math.round(params.after)))
+            : 1;
+          const topHits = result.hits.slice(0, expandTop);
+          result.expanded = await Promise.all(
+            topHits.map((hit: any) =>
+              runPiTask([
+                "history",
+                "read",
+                PITASK_TASK_ID,
+                "--segment",
+                String(hit.segment),
+                "--entry",
+                String(hit.entry_id),
+                "--before",
+                String(before),
+                "--after",
+                String(after),
+              ]).catch(() => null)
+            )
+          ).then(rows => rows.filter(Boolean));
+        }
+        return textResult(result);
       }
-      if (typeof params?.segment === "number" && Number.isFinite(params.segment)) {
-        args.push("--segment", String(Math.round(params.segment)));
+      if (action === "read") {
+        if (typeof params?.segment !== "number" || !Number.isFinite(params.segment) || !params?.entry_id) {
+          throw new Error("pitask_history(action='read') requires `segment` and `entry_id`.");
+        }
+        const args = [
+          "history",
+          "read",
+          PITASK_TASK_ID,
+          "--segment",
+          String(Math.round(params.segment)),
+          "--entry",
+          String(params.entry_id),
+        ];
+        if (typeof params?.before === "number" && Number.isFinite(params.before)) {
+          args.push("--before", String(Math.max(0, Math.min(10, Math.round(params.before)))));
+        }
+        if (typeof params?.after === "number" && Number.isFinite(params.after)) {
+          args.push("--after", String(Math.max(0, Math.min(10, Math.round(params.after)))));
+        }
+        return textResult(await runPiTask(args));
       }
-      if (params?.since) args.push("--since", String(params.since));
-      if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
-        args.push("--limit", String(Math.max(1, Math.min(30, Math.round(params.limit)))));
-      }
-      if (typeof params?.offset === "number" && Number.isFinite(params.offset)) {
-        args.push("--offset", String(Math.max(0, Math.round(params.offset))));
-      }
-      return textResult(await runPiTask(args));
-    },
-  });
-
-  pi.registerTool({
-    name: "pitask_history_read",
-    label: "PiTask History Read",
-    description:
-      "Expand a hit returned by pitask_history_search: read the entry and its surrounding entries in full (bounded).",
-    parameters: {
-      type: "object",
-      required: ["segment", "entry_id"],
-      properties: {
-        segment: { type: "number", description: "Segment index containing the entry" },
-        entry_id: { type: "string", description: "Entry ID from pitask_history_search" },
-        before: { type: "number", description: "Number of preceding entries to include (default 2, max 10)" },
-        after: { type: "number", description: "Number of following entries to include (default 2, max 10)" },
-      },
-    },
-    async execute(_id: string, params: any) {
-      const args = [
-        "history",
-        "read",
-        PITASK_TASK_ID,
-        "--segment",
-        String(Math.round(params.segment)),
-        "--entry",
-        String(params.entry_id),
-      ];
-      if (typeof params?.before === "number" && Number.isFinite(params.before)) {
-        args.push("--before", String(Math.max(0, Math.min(10, Math.round(params.before)))));
-      }
-      if (typeof params?.after === "number" && Number.isFinite(params.after)) {
-        args.push("--after", String(Math.max(0, Math.min(10, Math.round(params.after)))));
-      }
-      return textResult(await runPiTask(args));
+      throw new Error(`Unsupported pitask_history action: ${action}`);
     },
   });
 }

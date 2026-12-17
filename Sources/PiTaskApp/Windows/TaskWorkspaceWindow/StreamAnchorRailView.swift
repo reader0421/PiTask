@@ -138,6 +138,46 @@ struct StreamAnchorItem: Identifiable, Equatable {
                         timestamp: timestamp,
                         toolName: toolName
                     )
+                case "pitask_inbox":
+                    let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    // List queries return JSON arrays `[...]` and stay off the anchor rail
+                    guard trimmed.hasPrefix("{"),
+                          let data = trimmed.data(using: .utf8),
+                          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    else { return nil }
+                    if json["acked_count"] != nil || json["messages"] != nil {
+                        let parsed = parseInboxAckDetails(from: summary)
+                        let count = parsed.count
+                        let title = count > 1
+                            ? L10n.t("批量处理 \(count) 条未读", "Batch Acked \(count) Unread")
+                            : L10n.t("已读收件箱", "Ack Inbox")
+                        let subtitle = parsed.lines.first ?? compactToolSummary(toolName: toolName, raw: summary)
+                        return StreamAnchorItem(
+                            id: id,
+                            kind: .inboxOrSubtask,
+                            iconName: "tray.full.fill",
+                            title: title,
+                            subtitle: subtitle,
+                            tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color,
+                            timestamp: timestamp,
+                            toolName: "pitask_inbox_ack",
+                            mergedCount: max(1, count),
+                            detailLines: parsed.lines
+                        )
+                    }
+                    if json["message"] != nil || json["to_task_id"] != nil {
+                        return StreamAnchorItem(
+                            id: id,
+                            kind: .inboxOrSubtask,
+                            iconName: "paperplane.fill",
+                            title: L10n.t("投递收件箱", "Send Inbox"),
+                            subtitle: compactToolSummary(toolName: toolName, raw: summary),
+                            tint: isError ? PiTaskTheme.errorColor : StreamAnchorKind.inboxOrSubtask.color,
+                            timestamp: timestamp,
+                            toolName: "pitask_inbox_send"
+                        )
+                    }
+                    return nil
                 case "pitask_inbox_ack":
                     let parsed = parseInboxAckDetails(from: summary)
                     let count = parsed.count

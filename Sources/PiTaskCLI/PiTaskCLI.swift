@@ -139,7 +139,13 @@ struct PiTaskCLI {
 
     private static func handleDoctor(_ parsed: ParsedArgs) throws {
         let env = try makeEnvironment(parsed, initializeStorage: true)
-        let report = try PiTaskDoctor.run(env: env)
+        let extraAuditPaths = parsed.optionList("path")
+        let runAudit = parsed.hasFlag("harness-audit") || !extraAuditPaths.isEmpty
+        let report = try PiTaskDoctor.run(
+            env: env,
+            includeHarnessAudit: runAudit,
+            auditPaths: extraAuditPaths
+        )
         if parsed.jsonOutput {
             try CLIOutput.printJSON(report)
         } else {
@@ -151,6 +157,29 @@ struct PiTaskCLI {
             print("  Pi Binary:    \(report.piBinaryResolved ?? "not found (configured: \(report.piBinaryConfigured))")")
             if let version = report.piVersion {
                 print("  Pi Version:   \(version)")
+            }
+            if let audit = report.harnessAudit {
+                print("\nHarness Audit:")
+                print("  Rule/Skill Files Scanned: \(audit.scannedRuleFiles.count)")
+                for f in audit.scannedRuleFiles {
+                    let proj = f.projectSlug.map { " [\($0)]" } ?? ""
+                    print("    - \(f.path)\(proj): ~\(f.estimatedTokens) tok (\(f.charCount) chars, boosters=\(f.boosterCount), rituals=\(f.ritualMatches))")
+                }
+                if !audit.inspectSnapshots.isEmpty {
+                    print("  Live Prompt Snapshots:    \(audit.inspectSnapshots.count)")
+                    for s in audit.inspectSnapshots {
+                        print("    - task=\(s.taskId) model=\(s.model): sys=~\(s.estimatedSystemTokens) tok, tools=\(s.toolCount) (~\(s.estimatedToolSchemaTokens) tok)")
+                    }
+                }
+                if audit.findings.isEmpty {
+                    print("  Findings:                 0 (clean)")
+                } else {
+                    print("  Findings (\(audit.findings.count)):")
+                    for finding in audit.findings {
+                        print("    [\(finding.severity.uppercased())/\(finding.category)] \(finding.target)")
+                        print("      \(finding.summary)")
+                    }
+                }
             }
         }
     }

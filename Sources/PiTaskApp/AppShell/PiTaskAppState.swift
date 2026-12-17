@@ -985,8 +985,8 @@ public final class PiTaskAppState {
         guard let unread = activeBrief?.unreadInbox, !unread.isEmpty else { return }
         let lines = unread.map { "- #\($0.id) [\($0.level.rawValue)/\($0.kind.rawValue)] \($0.summary)" }.joined(separator: "\n")
         let ackHint = unread.count > 1
-            ? "Please process these \(unread.count) unread inbox items and acknowledge them in a single batch call via pitask_inbox_ack(ids: [...]) or pitask_inbox_ack(all: true) when handled:"
-            : "Please process this unread inbox item and call pitask_inbox_ack when handled:"
+            ? "Please process these \(unread.count) unread inbox items and acknowledge them in a single batch call via pitask_inbox(action: \"ack\", ids: [...]) or pitask_inbox(action: \"ack\", all: true) when handled:"
+            : "Please process this unread inbox item and call pitask_inbox(action: \"ack\", id: ...) when handled:"
         sendPrompt(taskId: taskId, message: "\(ackHint)\n\(lines)")
     }
 
@@ -1499,7 +1499,7 @@ public final class PiTaskAppState {
         if !rawPrompt.isEmpty {
             kickoffPrompt = rawPrompt
         } else {
-            kickoffPrompt = "请先调用 pitask_brief 读取本子任务目标与里程碑，开始执行任务并在完成后通过 pitask_inbox_send 向父任务汇报结果。"
+            kickoffPrompt = "请结合系统上下文中的 TaskBrief 开始推进本子任务里程碑，并在完成后通过 pitask_inbox(action: \"send\", ...) 向父任务汇报结果。"
         }
         sendPrompt(taskId: subtaskId, message: kickoffPrompt)
     }

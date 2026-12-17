@@ -327,7 +327,7 @@ public struct PiTaskToolCapsuleView: View {
         switch toolName {
         case "pitask_brief":
             briefSemanticCard(json)
-        case "pitask_inbox_send", "pitask_inbox_ack":
+        case "pitask_inbox", "pitask_inbox_send", "pitask_inbox_ack":
             inboxSemanticCard(json)
         case "pitask_checkpoint":
             checkpointSemanticCard(json)
@@ -723,14 +723,20 @@ public struct PiTaskToolCapsuleView: View {
         isError || keyIconName != nil
     }
 
+    private var isKeyInboxMutation: Bool {
+        if toolName == "pitask_inbox_send" || toolName == "pitask_inbox_ack" { return true }
+        guard toolName == "pitask_inbox", let json = parsedJSON else { return false }
+        return json["acked_count"] != nil || json["messages"] != nil || json["message"] != nil || json["to_task_id"] != nil
+    }
+
     /// Key timeline events share the same iconography as the left anchor rail;
     /// secondary queries stay quiet without visual icon clutter.
     private var keyIconName: String? {
         if isError { return "exclamationmark.triangle.fill" }
+        if isKeyInboxMutation { return "tray.full.fill" }
         switch toolName {
         case "pitask_milestone": return "flag.fill"
         case "pitask_checkpoint": return "waveform.path.ecg"
-        case "pitask_inbox_send", "pitask_inbox_ack": return "tray.full.fill"
         case "pitask_subtask_spawn": return "arrow.triangle.branch"
         case "pitask_handoff": return "bolt.horizontal.circle.fill"
         case "pitask_log": return "terminal.fill"
@@ -742,10 +748,11 @@ public struct PiTaskToolCapsuleView: View {
 
     private var accentColor: Color {
         if isError { return PiTaskTheme.errorColor }
+        if isKeyInboxMutation { return PiTaskTheme.warnColor }
         switch toolName {
         case "pitask_milestone": return PiTaskTheme.accent
         case "pitask_checkpoint": return PiTaskTheme.okColor
-        case "pitask_inbox_send", "pitask_inbox_ack", "pitask_subtask_spawn": return PiTaskTheme.warnColor
+        case "pitask_subtask_spawn": return PiTaskTheme.warnColor
         case "pitask_handoff": return PiTaskModuleAccent.task.color
         case "pitask_log", "pitask_subscribe", "pitask_secret_request", "pitask_secret_exec": return PiTaskTheme.accent
         default: return .secondary
@@ -754,8 +761,9 @@ public struct PiTaskToolCapsuleView: View {
 
     private var titleColor: Color {
         if isError { return PiTaskTheme.errorColor }
+        if isKeyInboxMutation { return accentColor }
         switch toolName {
-        case "pitask_milestone", "pitask_checkpoint", "pitask_inbox_send", "pitask_inbox_ack",
+        case "pitask_milestone", "pitask_checkpoint",
              "pitask_subtask_spawn", "pitask_handoff", "pitask_log", "pitask_subscribe", "pitask_secret_request", "pitask_secret_exec":
             return accentColor
         default:
@@ -765,9 +773,20 @@ public struct PiTaskToolCapsuleView: View {
 
     private var displayTitle: String {
         switch toolName {
+        case "pitask_project": return L10n.t("项目发现", "Project Discovery")
         case "pitask_brief": return L10n.t("任务简报", "Task Brief")
         case "pitask_milestone": return L10n.t("里程碑", "Milestone")
         case "pitask_checkpoint": return L10n.t("检查点", "Checkpoint")
+        case "pitask_inbox":
+            if let json = parsedJSON {
+                if json["acked_count"] != nil || json["messages"] != nil {
+                    return L10n.t("已读收件箱", "Ack Inbox")
+                }
+                if json["message"] != nil || json["to_task_id"] != nil {
+                    return L10n.t("投递收件箱", "Send Inbox")
+                }
+            }
+            return L10n.t("查看收件箱", "List Inbox")
         case "pitask_inbox_list": return L10n.t("查看收件箱", "List Inbox")
         case "pitask_inbox_send": return L10n.t("投递收件箱", "Send Inbox")
         case "pitask_inbox_ack": return L10n.t("已读收件箱", "Ack Inbox")
@@ -777,8 +796,14 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_handoff": return L10n.t("结构化交接", "Structured Handoff")
         case "pitask_log": return L10n.t("实时输出", "Live Output")
         case "pitask_subscribe": return L10n.t("订阅通道", "Subscription")
+        case "pitask_history":
+            if let json = parsedJSON, json["entries"] != nil, json["hits"] == nil {
+                return L10n.t("展开历史片段", "History Read")
+            }
+            return L10n.t("检索历史对话", "History Search")
         case "pitask_history_search": return L10n.t("检索历史对话", "History Search")
         case "pitask_history_read": return L10n.t("展开历史片段", "History Read")
+        case "pitask_job": return L10n.t("定时任务", "Scheduled Job")
         case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")
         case "pitask_job_create": return L10n.t("创建定时任务", "Create Job")
         case "pitask_job_manage": return L10n.t("管理定时任务", "Manage Job")
@@ -801,7 +826,7 @@ public struct PiTaskToolCapsuleView: View {
             if array.isEmpty {
                 return L10n.t("共 0 条记录", "0 items")
             }
-            if toolName == "pitask_inbox_list" {
+            if toolName == "pitask_inbox_list" || toolName == "pitask_inbox" {
                 let firstSummary = (array.first?["summary"] as? String) ?? ""
                 return firstSummary.isEmpty
                     ? L10n.t("共 \(array.count) 条收件箱消息", "\(array.count) inbox messages")
@@ -819,13 +844,13 @@ public struct PiTaskToolCapsuleView: View {
                     ? L10n.t("共 \(array.count) 条待办", "\(array.count) todos")
                     : L10n.t("共 \(array.count) 条待办 · \(firstTitle)", "\(array.count) todos · \(firstTitle)")
             }
-            if toolName == "pitask_job_list" {
+            if toolName == "pitask_job_list" || (toolName == "pitask_job" && array.first?["shell_command"] != nil) {
                 let firstTitle = (array.first?["title"] as? String) ?? (array.first?["id"] as? String) ?? ""
                 return firstTitle.isEmpty
                     ? L10n.t("共 \(array.count) 个定时任务", "\(array.count) jobs")
                     : L10n.t("共 \(array.count) 个定时任务 · \(firstTitle)", "\(array.count) jobs · \(firstTitle)")
             }
-            if toolName == "pitask_job_manage" {
+            if toolName == "pitask_job_manage" || toolName == "pitask_job" {
                 let firstStatus = (array.first?["status"] as? String) ?? ""
                 let firstSummary = (array.first?["summary"] as? String) ?? ""
                 let detail = [firstStatus, firstSummary].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -859,7 +884,7 @@ public struct PiTaskToolCapsuleView: View {
                     return parts.joined(separator: " · ")
                 }
             }
-            if toolName == "pitask_history_search" {
+            if toolName == "pitask_history_search" || (toolName == "pitask_history" && json["hits"] != nil) {
                 let total = (json["total_hits"] as? Int) ?? 0
                 let hits = (json["hits"] as? [[String: Any]]) ?? []
                 if let firstSnippet = hits.first?["snippet"] as? String, !firstSnippet.isEmpty {
@@ -867,7 +892,7 @@ public struct PiTaskToolCapsuleView: View {
                 }
                 return L10n.t("命中 \(total) 条", "\(total) hit(s)")
             }
-            if toolName == "pitask_history_read" {
+            if toolName == "pitask_history_read" || (toolName == "pitask_history" && json["entries"] != nil) {
                 let seg = (json["segment"] as? Int) ?? 1
                 let entries = (json["entries"] as? [Any]) ?? []
                 return L10n.t("分段 #\(seg) · \(entries.count) 条上下文", "Seg #\(seg) · \(entries.count) entries")
@@ -884,7 +909,7 @@ public struct PiTaskToolCapsuleView: View {
                 }
                 return [title, status].filter { !$0.isEmpty }.joined(separator: " · ")
             }
-            if toolName == "pitask_inbox_ack", let ackedCount = json["acked_count"] as? Int {
+            if (toolName == "pitask_inbox_ack" || toolName == "pitask_inbox"), let ackedCount = json["acked_count"] as? Int {
                 if ackedCount == 0 {
                     return L10n.t("无未读通知需确认", "No unread notifications to ack")
                 }

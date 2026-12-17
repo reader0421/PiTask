@@ -85,6 +85,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var autoWakeBudgetUsdPerTaskPerDay: Double
     public var autoWakeMaxTurns: Int
     public var autoWakeRestrictedMode: Bool
+    public var autoWakeAllowedBashPrefixes: [String]
     public var blockSecretDirectoryAccess: Bool
     public var systemNotificationsEnabled: Bool
     public var defaultOpenerId: String
@@ -102,6 +103,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case autoWakeBudgetUsdPerTaskPerDay = "auto_wake_budget_usd_per_task_per_day"
         case autoWakeMaxTurns = "auto_wake_max_turns"
         case autoWakeRestrictedMode = "auto_wake_restricted_mode"
+        case autoWakeAllowedBashPrefixes = "auto_wake_allowed_bash_prefixes"
         case blockSecretDirectoryAccess = "block_secret_directory_access"
         case systemNotificationsEnabled = "system_notifications_enabled"
         case defaultOpenerId = "default_opener_id"
@@ -120,6 +122,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         autoWakeBudgetUsdPerTaskPerDay: Double = 2.0,
         autoWakeMaxTurns: Int = 30,
         autoWakeRestrictedMode: Bool = true,
+        autoWakeAllowedBashPrefixes: [String] = [],
         blockSecretDirectoryAccess: Bool = true,
         systemNotificationsEnabled: Bool = true,
         defaultOpenerId: String? = nil,
@@ -137,6 +140,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.autoWakeBudgetUsdPerTaskPerDay = autoWakeBudgetUsdPerTaskPerDay
         self.autoWakeMaxTurns = autoWakeMaxTurns
         self.autoWakeRestrictedMode = autoWakeRestrictedMode
+        self.autoWakeAllowedBashPrefixes = autoWakeAllowedBashPrefixes
         self.blockSecretDirectoryAccess = blockSecretDirectoryAccess
         self.systemNotificationsEnabled = systemNotificationsEnabled
         self.openers = resolvedOpeners
@@ -156,6 +160,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         autoWakeBudgetUsdPerTaskPerDay = (try? c.decode(Double.self, forKey: .autoWakeBudgetUsdPerTaskPerDay)) ?? 2.0
         autoWakeMaxTurns = (try? c.decode(Int.self, forKey: .autoWakeMaxTurns)) ?? 30
         autoWakeRestrictedMode = (try? c.decode(Bool.self, forKey: .autoWakeRestrictedMode)) ?? true
+        autoWakeAllowedBashPrefixes = (try? c.decode([String].self, forKey: .autoWakeAllowedBashPrefixes)) ?? []
         blockSecretDirectoryAccess = (try? c.decode(Bool.self, forKey: .blockSecretDirectoryAccess)) ?? true
         systemNotificationsEnabled = (try? c.decode(Bool.self, forKey: .systemNotificationsEnabled)) ?? true
         let decodedOpeners = (try? c.decode([OpenerDefinition].self, forKey: .openers)) ?? Self.detectInstalledOpeners()
