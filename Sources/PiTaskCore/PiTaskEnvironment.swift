@@ -75,6 +75,9 @@ public struct DoctorReport: Codable, Sendable, Equatable {
     public var piBinaryConfigured: String
     public var piBinaryResolved: String?
     public var piVersion: String?
+    public var agyBinaryConfigured: String
+    public var agyBinaryResolved: String?
+    public var agyVersion: String?
     public var harnessAudit: HarnessAuditReport?
 
     enum CodingKeys: String, CodingKey {
@@ -89,6 +92,9 @@ public struct DoctorReport: Codable, Sendable, Equatable {
         case piBinaryConfigured = "pi_binary_configured"
         case piBinaryResolved = "pi_binary_resolved"
         case piVersion = "pi_version"
+        case agyBinaryConfigured = "agy_binary_configured"
+        case agyBinaryResolved = "agy_binary_resolved"
+        case agyVersion = "agy_version"
         case harnessAudit = "harness_audit"
     }
 }
@@ -107,6 +113,8 @@ public enum PiTaskDoctor {
 
         let piResolved = resolveExecutable(config.piBinaryPath)
         let piVersion = piResolved.flatMap { runQuickCommand(executable: $0, args: ["--version"]) }
+        let agyResolved = resolveExecutable(config.agyBinaryPath)
+        let agyVersion = agyResolved.flatMap { runQuickCommand(executable: $0, args: ["--version"]) }
         let audit = includeHarnessAudit ? HarnessAuditor.run(env: env, extraPaths: auditPaths) : nil
 
         return DoctorReport(
@@ -121,6 +129,9 @@ public enum PiTaskDoctor {
             piBinaryConfigured: config.piBinaryPath,
             piBinaryResolved: piResolved,
             piVersion: piVersion,
+            agyBinaryConfigured: config.agyBinaryPath,
+            agyBinaryResolved: agyResolved,
+            agyVersion: agyVersion,
             harnessAudit: audit
         )
     }
@@ -130,7 +141,16 @@ public enum PiTaskDoctor {
             let expanded = (configured as NSString).expandingTildeInPath
             return FileManager.default.isExecutableFile(atPath: expanded) ? expanded : nil
         }
-        return runQuickCommand(executable: "/usr/bin/which", args: [configured])
+        if let found = runQuickCommand(executable: "/usr/bin/which", args: [configured]) {
+            return found
+        }
+        let homeLocal = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/bin", isDirectory: true)
+            .appendingPathComponent(configured, isDirectory: false).path
+        if FileManager.default.isExecutableFile(atPath: homeLocal) {
+            return homeLocal
+        }
+        return ShellEnvironmentResolver.shared.resolveExecutable(configured)
     }
 
     private static func runQuickCommand(executable: String, args: [String]) -> String? {

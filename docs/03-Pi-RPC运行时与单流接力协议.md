@@ -195,3 +195,20 @@
 
 ### 8.4 与 0-Token 定时调度（`Scheduler`）无缝结合
 - `jobs` 定时巡检任务可选绑定一个 `project` 或 `global` 级的临时配置槽 ID（若槽位在有效期内则自动注入环境变量运行巡检脚本；若槽位已过期则跳过并向目标 Task 的 `Inbox` 投递一条 `warn` 续期提醒）。
+
+---
+
+## 9. 统一运行时驱动（`AgentStreamDriver`）与 Google Antigravity `agy acp` 深度接入
+
+为在不破坏 `One Task, One Stream`、任务工作目录隔离、原生状态胶囊与自动唤醒闭环的前提下支持多个官方第一方结构化 stdio 运行时（当前为 `pi --mode rpc` 与 `agy acp --stdio`，下一阶段可扩展 `codex app-server`），`PiTaskCore/PiRuntime` 抽象了统一的 `AgentStreamDriver` Actor 协议：
+
+### 9.1 统一驱动契约与能力门控
+- 所有驱动共同遵循 `AgentStreamDriver`，统一暴露 `startIfNeeded`、`prompt`、`followUp`、`steer`、`abort`、`respondToUIRequest`、`setModel`、`setThinkingLevel`、`performFlushThenRelay`、`stop`、`retire` 与统一 `PiRuntimeEvent` 事件流。
+- **能力门控（Capability Gating）**：驱动通过 `supportsMidTurnSteer`、`supportsCompactionControls`、`supportsSlashCommands` 如实声明能力；对不支持轮中插话的运行时（如 `agy acp`），`steer` 诚实报错，UI 与远程回复桥接优雅降级为 `followUp`（ACP 驱动内部维护 Actor FIFO 队列并在当前轮结束后自动顺序续跑）。
+
+### 9.2 `agy acp --stdio` 协议映射与四大深度集成闭环
+1. **启动与权限审批**：`cwd` 固定为 Task 工作目录，绑定仓库通过 `--add-dir` 传入；登录态零配置沿用 `~/.gemini/antigravity-cli`（`agy --login`）；`session/request_permission` 直接映射为阻塞式 `permission_actions` 原生内联确认卡片；`configOptions` 优先使用正交的 `model` 与 `thought_level`；并发 `startIfNeeded` 由 single-flight 任务合并，重启优先走 `session/resume`（若遇 `Session not found` 则诚实保留本地历史并提示结构化接力，绝不静默伪造恢复）。
+2. **闭环 A — 任务作用域 `pitask mcp` 旁路胶囊回传**：ACP 会话注入 `pitask mcp --task <task-id>`（或临时会话 `--session <session-id>`），服务端强校验 `task_id` 归属并暴露严格控制在 20k eager MCP 预算内的精简工具集；每次 `pitask_*` 工具执行完毕后，同时写入当前 ACP 分段本地事件记录（`mcp_tool_result`）并通过 `pitask.sock` 旁路通知 `ACPStreamSession` 原地丰富时间线胶囊与左侧 `StreamAnchorRailView` 进度锚点（与 ACP `tool_call_update` 去重对齐，零重复条目）。
+3. **闭环 B — 零明文原轮挂起 `pitask_secret_request(wait_for_fill: true)`**：任务/会话作用域下默认开启原轮挂起，创建 `0600` 槽并广播 `secret_requested` 后轮询等待用户通过内联掩码卡片保存（或删除取消，最长 10 分钟），再返回零明文的 `aiSafeSummary`（`status: "ready"`），使 `agy acp` 同轮无缝衔接带流式脱敏的 `pitask_secret_exec`。
+4. **闭环 C — Inbox 自动唤醒、订阅快通道与子任务派发**：`InboxWakeCoordinator`、`pitask_subscribe` 快通道与 `handleAutoStartSubtaskIfApproved` 对 `.pi` 与 `.agyACP` 完全一视同仁（空闲调 `prompt`，忙碌进 ACP FIFO `followUp` 队列；无 USD 明细时优雅记 `0` 费用并保留小时次数与步数熔断）。
+5. **闭环 D — 跨引擎分段接力与联合历史检索**：运行时为 SQLite v11 分段级属性（`runtime_kind`、`external_session_id`），支持在顶栏「⚡ 结构化接力」菜单一键切换 `Pi <-> Antigravity (agy)` 及限流/报错兜底直切（`skipFlushPrompt: true`，基于确定性 `TaskBrief` 重建锚点上下文），且 `pitask_history` 支持跨 Pi 原生 JSONL 与 ACP 本地 `pitask_acp_event` 分段联合检索与上下文展开。

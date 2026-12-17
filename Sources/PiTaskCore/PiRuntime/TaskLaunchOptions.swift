@@ -1,18 +1,96 @@
 import Foundation
 
-/// A creation-time choice, not a permanent override of Pi's session history.
+/// Supported first-party structured stdio execution runtimes for a PiTask task or temporary session.
+public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
+    case pi = "pi"
+    case agyACP = "agy_acp"
+
+    public var displayName: String {
+        switch self {
+        case .pi: return "Pi"
+        case .agyACP: return "Antigravity (ACP)"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .pi: return "Pi"
+        case .agyACP: return "Antigravity"
+        }
+    }
+
+    public var supportsMidTurnSteer: Bool {
+        switch self {
+        case .pi: return true
+        case .agyACP: return false
+        }
+    }
+
+    public var supportsCompactionControls: Bool {
+        switch self {
+        case .pi: return true
+        case .agyACP: return false
+        }
+    }
+
+    public var supportsSlashCommands: Bool {
+        switch self {
+        case .pi: return true
+        case .agyACP: return false
+        }
+    }
+}
+
+/// A creation-time choice, not a permanent override of session history.
 public struct TaskLaunchOptions: Codable, Sendable, Equatable {
+    public let runtime: AgentRuntimeKind?
     public let provider: String?
     public let model: String?
     public let thinking: String?
 
-    public init(provider: String? = nil, model: String? = nil, thinking: String? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case runtime = "runtime_kind"
+        case legacyRuntime = "runtime"
+        case provider
+        case model
+        case thinking
+    }
+
+    public init(
+        runtime: AgentRuntimeKind? = nil,
+        provider: String? = nil,
+        model: String? = nil,
+        thinking: String? = nil
+    ) {
+        self.runtime = runtime
         self.provider = provider
         self.model = model
         self.thinking = thinking
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        runtime = (try? c.decodeIfPresent(AgentRuntimeKind.self, forKey: .runtime))
+            ?? (try? c.decodeIfPresent(AgentRuntimeKind.self, forKey: .legacyRuntime))
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(runtime, forKey: .runtime)
+        try c.encodeIfPresent(provider, forKey: .provider)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(thinking, forKey: .thinking)
+    }
+
+    public var effectiveRuntime: AgentRuntimeKind {
+        runtime ?? .pi
+    }
+
     public func arguments() throws -> [String] {
+        guard effectiveRuntime == .pi else { return [] }
         var result: [String] = []
         if provider != nil || model != nil {
             guard let provider, let model, [provider, model].allSatisfy({
@@ -28,7 +106,10 @@ public struct TaskLaunchOptions: Codable, Sendable, Equatable {
     }
 
     func encoded() throws -> SQLiteValue {
-        try arguments().isEmpty ? .null : .text(CanonicalJSON.encodeCompact(self))
+        if effectiveRuntime == .pi {
+            return try arguments().isEmpty ? .null : .text(CanonicalJSON.encodeCompact(self))
+        }
+        return try .text(CanonicalJSON.encodeCompact(self))
     }
 
     static func decode(_ row: SQLiteRow) throws -> Self? {
@@ -39,6 +120,7 @@ public struct TaskLaunchOptions: Codable, Sendable, Equatable {
 
 extension StreamSegmentStore {
     func startupArguments(for segment: StreamSegmentRecord) throws -> [String] {
+        guard segment.runtimeKind == .pi else { return [] }
         let url = absoluteURL(for: segment)
         if FileManager.default.fileExists(atPath: url.path), try url.resourceValues(forKeys: [.fileSizeKey]).fileSize != 0 { return [] }
         if segment.segmentIndex > 1 {

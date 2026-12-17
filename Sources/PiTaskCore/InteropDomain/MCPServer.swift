@@ -1,11 +1,90 @@
 import Foundation
 
+/// Host-enforced scope for `pitask mcp` when injected into a task or temporary session
+/// (e.g., `pitask mcp --task <task-id>` or `pitask mcp --session <session-id>`).
+public struct MCPServerScope: Sendable, Equatable {
+    public let scopedTaskId: String?
+    public let scopedSessionId: String?
+    public let readOnlyTemporary: Bool
+
+    public init(
+        scopedTaskId: String? = nil,
+        scopedSessionId: String? = nil,
+        readOnlyTemporary: Bool = false
+    ) {
+        self.scopedTaskId = scopedTaskId?.isEmpty == true ? nil : scopedTaskId
+        self.scopedSessionId = scopedSessionId?.isEmpty == true ? nil : scopedSessionId
+        self.readOnlyTemporary = readOnlyTemporary
+    }
+
+    public static let unrestricted = MCPServerScope()
+
+    public var isTaskScoped: Bool { scopedTaskId != nil }
+    public var isTemporaryScoped: Bool { readOnlyTemporary || scopedSessionId != nil }
+    public var effectiveOwnerId: String? { scopedTaskId ?? scopedSessionId }
+}
+
 /// Standard Model Context Protocol (JSON-RPC 2.0 over stdio) server for `pitask mcp`.
 public final class MCPServer: Sendable {
     public let env: PiTaskEnvironment
+    public let scope: MCPServerScope
+    public let secretPollIntervalMs: Int
 
-    public init(env: PiTaskEnvironment) {
+    public init(
+        env: PiTaskEnvironment,
+        scope: MCPServerScope = .unrestricted,
+        secretPollIntervalMs: Int = 500
+    ) {
         self.env = env
+        self.scope = scope
+        self.secretPollIntervalMs = max(10, secretPollIntervalMs)
+    }
+
+    private var visibleToolDefinitions: [JSONValue] {
+        if scope.isTemporaryScoped {
+            return Self.temporarySessionToolDefinitions
+        }
+        if scope.isTaskScoped {
+            return Self.taskScopedToolDefinitions
+        }
+        return Self.toolDefinitions
+    }
+
+    private var actorName: String {
+        if let scoped = scope.scopedTaskId { return "acp:\(scoped)" }
+        if let sess = scope.scopedSessionId { return "acp:\(sess)" }
+        return "mcp"
+    }
+
+    private func requireScopedTaskId(_ requested: String?) throws -> String {
+        if let scoped = scope.scopedTaskId {
+            if let requested, !requested.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, requested != scoped {
+                throw PiTaskError.invalidInput("Access denied: this MCP session is scoped to task '\(scoped)' and cannot access '\(requested)'.")
+            }
+            return scoped
+        }
+        guard let requested, !requested.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw PiTaskError.invalidInput("Missing required string argument 'task_id'")
+        }
+        return requested
+    }
+
+    private func optionalScopedTaskId(_ requested: String?) throws -> String? {
+        if let scoped = scope.scopedTaskId {
+            if let requested, !requested.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, requested != scoped {
+                throw PiTaskError.invalidInput("Access denied: this MCP session is scoped to task '\(scoped)' and cannot access '\(requested)'.")
+            }
+            return scoped
+        }
+        return requested?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : requested
+    }
+
+    private func scopedTaskProjectId() -> String? {
+        guard let scoped = scope.scopedTaskId,
+              let task = try? env.tasks.getTask(scoped),
+              !task.projectId.isEmpty
+        else { return nil }
+        return task.projectId
     }
 
     /// Runs the blocking stdio JSON-RPC 2.0 loop using strict `0x0A` byte framing.
@@ -65,7 +144,7 @@ public final class MCPServer: Sendable {
 
         case "tools/list":
             return encodeResult(id: requestId, result: .object([
-                "tools": .array(Self.toolDefinitions),
+                "tools": .array(visibleToolDefinitions),
             ]))
 
         case "tools/call":
@@ -89,6 +168,12 @@ public final class MCPServer: Sendable {
 
     private func handleToolCall(id: JSONValue, name: String, args: [String: JSONValue]) -> Data? {
         do {
+            if scope.isTemporaryScoped && !Self.temporaryAllowedTools.contains(name) {
+                throw PiTaskError.invalidInput("Access denied: tool '\(name)' is unavailable in temporary session scope.")
+            }
+            if scope.isTaskScoped && !Self.taskScopedAllowedTools.contains(name) {
+                throw PiTaskError.invalidInput("Access denied: tool '\(name)' is not exposed in task-scoped MCP mode.")
+            }
             let jsonText: String
             switch name {
             // MARK: Project Discovery & Registry
@@ -135,17 +220,18 @@ public final class MCPServer: Sendable {
                 jsonText = try CanonicalJSON.encodeCompact(Array(matched))
 
             case "pitask_task_brief":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let brief = try env.briefBuilder.build(taskId: taskId)
                 jsonText = try CanonicalJSON.encodeCompact(brief)
 
             case "pitask_create_task":
                 let title = try requireStringArg(args, "title")
-                let parentId = stringArg(args, "parent_id")
-                let projectId = stringArg(args, "project_id") ?? ""
+                let parentId = scope.scopedTaskId ?? stringArg(args, "parent_id")
+                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId() ?? ""
                 let goal = stringArg(args, "goal") ?? ""
                 let status = try optionalEnumArg(args, "status", TaskStatus.self) ?? .active
                 let wakePolicy = try optionalEnumArg(args, "wake_policy", WakePolicy.self)
+                let runtime = try optionalEnumArg(args, "runtime", AgentRuntimeKind.self)
                 let task = try env.tasks.createTask(
                     title: title,
                     parentId: parentId,
@@ -153,13 +239,89 @@ public final class MCPServer: Sendable {
                     status: status,
                     wakePolicy: wakePolicy,
                     goal: goal,
-                    launch: .init(provider: stringArg(args, "provider"), model: stringArg(args, "model"), thinking: stringArg(args, "thinking_level"))
+                    launch: .init(runtime: runtime, provider: stringArg(args, "provider"), model: stringArg(args, "model"), thinking: stringArg(args, "thinking_level"))
                 )
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
                 jsonText = try CanonicalJSON.encodeCompact(task)
 
+            case "pitask_subtask_spawn":
+                let parentId = try requireScopedTaskId(stringArg(args, "parent_id"))
+                let title = try requireStringArg(args, "title")
+                let goal = stringArg(args, "goal") ?? ""
+                let milestones = try stringArrayArg(args, "milestones") ?? []
+                let autoStart = boolArg(args, "auto_start") ?? true
+                let initialPrompt = stringArg(args, "initial_prompt") ?? ""
+                let requestedRuntime = try optionalEnumArg(args, "runtime", AgentRuntimeKind.self)
+
+                let parent = try env.tasks.requireTask(parentId)
+                let projectSlug = parent.projectId.isEmpty ? nil : (try? env.projects.find(parent.projectId))?.slug
+                let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+                let effectiveRuntime = requestedRuntime ?? segStore.runtimeKind(for: parentId)
+                let config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
+                let autoStartApproved = autoStart && config.subtaskDispatchMode == .auto
+
+                let subtask = try env.tasks.createTask(
+                    title: title,
+                    parentId: parent.id,
+                    projectId: parent.projectId,
+                    projectSlug: projectSlug,
+                    status: autoStartApproved ? .active : .todo,
+                    goal: goal,
+                    launch: TaskLaunchOptions(
+                        runtime: effectiveRuntime,
+                        provider: stringArg(args, "provider"),
+                        model: stringArg(args, "model"),
+                        thinking: stringArg(args, "thinking_level")
+                    )
+                )
+                var createdMilestones: [MilestoneRecord] = []
+                for msTitle in milestones where !msTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let ms = try env.tasks.addMilestone(taskId: subtask.id, title: msTitle)
+                    createdMilestones.append(ms)
+                }
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: subtask.id)
+                struct SubtaskSpawnPayload: Codable {
+                    let task: TaskRecord
+                    let milestones: [MilestoneRecord]
+                    let autoStartApproved: Bool
+                    let initialPrompt: String
+                    let runtimeKind: String
+                    enum CodingKeys: String, CodingKey {
+                        case task, milestones
+                        case autoStartApproved = "auto_start_approved"
+                        case initialPrompt = "initial_prompt"
+                        case runtimeKind = "runtime_kind"
+                    }
+                }
+                jsonText = try CanonicalJSON.encodeCompact(SubtaskSpawnPayload(
+                    task: subtask,
+                    milestones: createdMilestones,
+                    autoStartApproved: autoStartApproved,
+                    initialPrompt: initialPrompt,
+                    runtimeKind: effectiveRuntime.rawValue
+                ))
+
+            case "pitask_handoff":
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
+                let currentState = try requireStringArg(args, "current_state")
+                let nextAction = try requireStringArg(args, "next_action")
+                let blockers = try stringArrayArg(args, "blockers") ?? []
+                let openQuestions = try stringArrayArg(args, "open_questions") ?? []
+                let keyRefs = try stringArrayArg(args, "key_refs") ?? []
+                let handoff = StructuredHandoff(
+                    currentState: currentState,
+                    nextAction: nextAction,
+                    blockers: blockers,
+                    openQuestions: openQuestions,
+                    keyRefs: keyRefs
+                )
+                let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+                let updatedSeg = try segStore.savePendingHandoff(taskId: taskId, handoff: handoff)
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                jsonText = try CanonicalJSON.encodeCompact(updatedSeg)
+
             case "pitask_update_task":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let status = try optionalEnumArg(args, "status", TaskStatus.self)
                 let wakePolicy = try optionalEnumArg(args, "wake_policy", WakePolicy.self)
                 let updated = try env.tasks.updateTask(
@@ -178,7 +340,7 @@ public final class MCPServer: Sendable {
 
             // MARK: Milestones (DAG)
             case "pitask_add_milestone":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let title = try requireStringArg(args, "title")
                 let status = try optionalEnumArg(args, "status", MilestoneStatus.self) ?? .pending
                 let deps = try stringArrayArg(args, "depends_on") ?? []
@@ -194,7 +356,7 @@ public final class MCPServer: Sendable {
                 jsonText = try CanonicalJSON.encodeCompact(created)
 
             case "pitask_update_milestone":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let msId = try requireStringArg(args, "milestone_id")
                 let status = try optionalEnumArg(args, "status", MilestoneStatus.self)
                 let updated = try env.tasks.updateMilestone(
@@ -209,23 +371,23 @@ public final class MCPServer: Sendable {
 
             // MARK: Checkpoints
             case "pitask_list_checkpoints":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let limit = max(1, min(try intArg(args, "limit") ?? 50, 200))
                 let items = try env.tasks.listCheckpoints(taskId: taskId, limit: limit)
                 jsonText = try CanonicalJSON.encodeCompact(items)
 
             case "pitask_add_checkpoint":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let summary = try requireStringArg(args, "summary")
                 let level = try optionalEnumArg(args, "level", CheckpointLevel.self) ?? .ok
                 let pct = try intArg(args, "pct")
-                let cp = try env.tasks.addCheckpoint(taskId: taskId, summary: summary, level: level, pct: pct, actor: "mcp")
+                let cp = try env.tasks.addCheckpoint(taskId: taskId, summary: summary, level: level, pct: pct, actor: actorName)
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
                 jsonText = try CanonicalJSON.encodeCompact(cp)
 
             // MARK: Inbox
             case "pitask_list_inbox":
-                let taskId = stringArg(args, "task_id")
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
                 let state = try optionalEnumArg(args, "state", InboxState.self)
                 let limit = max(1, min(try intArg(args, "limit") ?? 100, 500))
                 let items: [InboxMessage]
@@ -241,16 +403,17 @@ public final class MCPServer: Sendable {
                 let summary = try requireStringArg(args, "summary")
                 let kind = try optionalEnumArg(args, "kind", InboxKind.self) ?? .report
                 let level = try optionalEnumArg(args, "level", CheckpointLevel.self) ?? .ok
+                let senderId = scope.scopedTaskId ?? stringArg(args, "from_task_id") ?? "external:mcp"
                 let res = try env.tasks.sendInbox(
                     toTaskId: toTaskId,
-                    fromTaskId: stringArg(args, "from_task_id") ?? "external:mcp",
+                    fromTaskId: senderId,
                     kind: kind,
                     summary: summary,
                     replyTo: try intArg(args, "reply_to").map { Int64($0) },
                     checkpoint: try intArg(args, "checkpoint_id").map { Int64($0) },
                     ref: stringArg(args, "ref") ?? "",
                     level: level,
-                    actor: "mcp"
+                    actor: actorName
                 )
                 _ = UnixSocketIPCClient.sendFrame(socketURL: env.paths.socketFile, frame: IPCNotificationFrame(
                     event: res.deduplicated ? "inbox_updated" : "inbox_received", taskId: toTaskId, requestId: String(res.message.id)))
@@ -258,15 +421,27 @@ public final class MCPServer: Sendable {
 
             case "pitask_ack_inbox":
                 if boolArg(args, "ack_all") == true {
-                    let taskId = try requireStringArg(args, "task_id")
+                    let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                     let res = try env.tasks.ackAllUnreadInbox(taskId: taskId)
                     UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
                     jsonText = try CanonicalJSON.encodeCompact(res)
                 } else if let ids = try intArrayArg(args, "inbox_ids"), !ids.isEmpty {
+                    if let scoped = scope.scopedTaskId {
+                        let ownedIds = Set(try env.tasks.listInbox(taskId: scoped, state: nil).map(\.id))
+                        for rawId in ids where !ownedIds.contains(Int64(rawId)) {
+                            throw PiTaskError.invalidInput("Access denied: inbox item #\(rawId) does not belong to task '\(scoped)'.")
+                        }
+                    }
                     let res = try env.tasks.ackInboxBatch(ids: ids.map(Int64.init))
-                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: stringArg(args, "task_id"))
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: scope.scopedTaskId ?? stringArg(args, "task_id"))
                     jsonText = try CanonicalJSON.encodeCompact(res)
                 } else if let inboxId = try intArg(args, "inbox_id") {
+                    if let scoped = scope.scopedTaskId {
+                        let ownedIds = Set(try env.tasks.listInbox(taskId: scoped, state: nil).map(\.id))
+                        guard ownedIds.contains(Int64(inboxId)) else {
+                            throw PiTaskError.invalidInput("Access denied: inbox item #\(inboxId) does not belong to task '\(scoped)'.")
+                        }
+                    }
                     let acked = try env.tasks.ackInbox(id: Int64(inboxId))
                     UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: acked.toTaskId)
                     jsonText = try CanonicalJSON.encodeCompact(acked)
@@ -276,7 +451,7 @@ public final class MCPServer: Sendable {
 
             // MARK: Todos
             case "pitask_list_todos":
-                let taskId = stringArg(args, "task_id")
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
                 let projectId = stringArg(args, "project_id")
                 let status = try optionalEnumArg(args, "status", TodoStatus.self)
                 let items = try env.todos.list(taskId: taskId, projectId: projectId, status: status)
@@ -284,24 +459,30 @@ public final class MCPServer: Sendable {
 
             case "pitask_add_todo":
                 let title = try requireStringArg(args, "title")
-                let taskId = stringArg(args, "task_id")
-                let projectId = stringArg(args, "project_id") ?? ""
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
+                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId() ?? ""
                 let dueAt = stringArg(args, "due_at") ?? ""
                 let note = stringArg(args, "note") ?? ""
-                let created = try env.todos.add(title: title, taskId: taskId, projectId: projectId, dueAt: dueAt, note: note, actor: "mcp")
+                let created = try env.todos.add(title: title, taskId: taskId, projectId: projectId, dueAt: dueAt, note: note, actor: actorName)
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
                 jsonText = try CanonicalJSON.encodeCompact(created)
 
             case "pitask_update_todo":
                 let todoId = try requireStringArg(args, "todo_id")
                 let status = try requireEnumArg(args, "status", TodoStatus.self)
+                if let scoped = scope.scopedTaskId {
+                    let owned = try env.todos.list(taskId: scoped, projectId: nil, status: nil)
+                    guard owned.contains(where: { $0.id == todoId }) else {
+                        throw PiTaskError.invalidInput("Access denied: todo '\(todoId)' does not belong to task '\(scoped)'.")
+                    }
+                }
                 let updated = try env.todos.updateStatus(id: todoId, status: status, note: stringArg(args, "note"))
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: updated.taskId)
                 jsonText = try CanonicalJSON.encodeCompact(updated)
 
             // MARK: Structured Lists
             case "pitask_create_list":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let key = try requireStringArg(args, "key")
                 let title = try requireStringArg(args, "title")
                 let description = stringArg(args, "description") ?? ""
@@ -319,12 +500,12 @@ public final class MCPServer: Sendable {
                     let fieldDesc = stringArg(defObj, "description")
                     fields[fieldName] = ListFieldDefinition(type: fieldType, required: isRequired, options: options, description: fieldDesc)
                 }
-                let created = try env.lists.createList(taskId: taskId, key: key, title: title, description: description, fields: fields, actor: "mcp")
+                let created = try env.lists.createList(taskId: taskId, key: key, title: title, description: description, fields: fields, actor: actorName)
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
                 jsonText = try CanonicalJSON.encodeCompact(created)
 
             case "pitask_query_list":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let key = try requireStringArg(args, "key")
                 let includeArchived = boolArg(args, "include_archived") ?? false
                 let list = try env.lists.requireList(taskId: taskId, key: key)
@@ -332,19 +513,19 @@ public final class MCPServer: Sendable {
                 jsonText = try CanonicalJSON.encodeCompact(items)
 
             case "pitask_upsert_list_item":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let key = try requireStringArg(args, "key")
                 guard case let .object(rowData) = args["data"] else {
                     throw PiTaskError.invalidInput("Missing required object 'data'")
                 }
                 let list = try env.lists.requireList(taskId: taskId, key: key)
                 let recordId = try intArg(args, "record_id").map(Int64.init)
-                let item = try env.lists.upsertItem(listId: list.id, recordId: recordId, data: rowData, actor: "mcp")
+                let item = try env.lists.upsertItem(listId: list.id, recordId: recordId, data: rowData, actor: actorName)
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
                 jsonText = try CanonicalJSON.encodeCompact(item)
 
             case "pitask_list_stats":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let key = try requireStringArg(args, "key")
                 let list = try env.lists.requireList(taskId: taskId, key: key)
                 let stats = try env.lists.stats(listId: list.id, groupBy: stringArg(args, "group_by"))
@@ -352,7 +533,7 @@ public final class MCPServer: Sendable {
 
             // MARK: Conversation History Search & Read
             case "pitask_history_search":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 let query = try requireStringArg(args, "query")
                 let roles = try stringArrayArg(args, "roles").map { Set($0) }
                 let segment = try intArg(args, "segment")
@@ -364,7 +545,7 @@ public final class MCPServer: Sendable {
                 jsonText = try CanonicalJSON.encodeCompact(res)
 
             case "pitask_history_read":
-                let taskId = try requireStringArg(args, "task_id")
+                let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                 guard let segment = try intArg(args, "segment") else {
                     throw PiTaskError.invalidInput("Missing required integer 'segment'")
                 }
@@ -379,10 +560,13 @@ public final class MCPServer: Sendable {
             // MARK: Scheduled Jobs (0-Token Shell)
             case "pitask_list_jobs":
                 let status = try optionalEnumArg(args, "status", JobStatus.self)
-                let taskId = stringArg(args, "task_id")
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
                 let scheduler = SchedulerEngine(env: env)
                 if let jobId = stringArg(args, "job_id"), !jobId.isEmpty {
                     let job = try scheduler.requireJob(jobId)
+                    if let scoped = scope.scopedTaskId, job.taskId != scoped {
+                        throw PiTaskError.invalidInput("Access denied: job '\(jobId)' does not belong to task '\(scoped)'.")
+                    }
                     let runs = try scheduler.listRuns(jobId: jobId, limit: try intArg(args, "runs_limit") ?? 20)
                     struct JobDetailPayload: Codable {
                         let job: JobRecord
@@ -397,8 +581,8 @@ public final class MCPServer: Sendable {
             case "pitask_create_job":
                 let title = try requireStringArg(args, "title")
                 let shellCommand = try requireStringArg(args, "shell_command")
-                let taskId = stringArg(args, "task_id")
-                let projectId = stringArg(args, "project_id") ?? ""
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
+                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId() ?? ""
                 let scheduleKind = try optionalEnumArg(args, "schedule_kind", JobScheduleKind.self) ?? .interval
                 let intervalSeconds = try intArg(args, "interval_seconds") ?? 300
                 let workingDir = stringArg(args, "working_directory") ?? ""
@@ -417,7 +601,7 @@ public final class MCPServer: Sendable {
                     inboxTrigger: inboxTrigger,
                     wakeOverride: wakeOverride,
                     maxRuns: maxRuns,
-                    actor: "mcp"
+                    actor: actorName
                 )
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
                 jsonText = try CanonicalJSON.encodeCompact(created)
@@ -426,6 +610,12 @@ public final class MCPServer: Sendable {
                 let jobId = try requireStringArg(args, "job_id")
                 let action = try requireStringArg(args, "action").lowercased()
                 let scheduler = SchedulerEngine(env: env)
+                if let scoped = scope.scopedTaskId {
+                    let targetJob = try scheduler.requireJob(jobId)
+                    guard targetJob.taskId == scoped else {
+                        throw PiTaskError.invalidInput("Access denied: job '\(jobId)' does not belong to task '\(scoped)'.")
+                    }
+                }
                 switch action {
                 case "pause":
                     let job = try scheduler.updateJobStatus(jobId, status: .paused)
@@ -451,28 +641,33 @@ public final class MCPServer: Sendable {
                     throw PiTaskError.invalidInput("Invalid action '\(action)'. Expected one of: pause, resume, cancel, done, run_now.")
                 }
 
-            // MARK: Ephemeral Secrets (AI-Safe Zero-Leak Summaries & Redacted Exec)
+            // MARK: Ephemeral Secrets (AI-Safe Zero-Leak Summaries, Wait-For-Fill, & Redacted Exec)
             case "pitask_secret_list":
                 let now = Date()
-                let taskId = stringArg(args, "task_id")
-                let projectId = stringArg(args, "project_id")
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
+                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId()
                 let slots: [EphemeralConfigSlot]
                 if let taskId, !taskId.isEmpty {
                     slots = try env.secrets.listVisibleForTask(taskId: taskId, projectId: projectId, now: now)
                 } else {
-                    let scope = try optionalEnumArg(args, "scope", EphemeralConfigScope.self)
-                    slots = try env.secrets.list(scope: scope, taskId: taskId, projectId: projectId, now: now)
+                    let scopeVal = try optionalEnumArg(args, "scope", EphemeralConfigScope.self)
+                    slots = try env.secrets.list(scope: scopeVal, taskId: taskId, projectId: projectId, now: now)
                 }
                 jsonText = try CanonicalJSON.encodeCompact(slots.map { $0.aiSafeSummary(asOf: now) })
 
             case "pitask_secret_request":
                 let now = Date()
                 let kind = try optionalEnumArg(args, "kind", EphemeralConfigKind.self) ?? .env
-                let scope = try optionalEnumArg(args, "scope", EphemeralConfigScope.self) ?? .task
-                let taskId = stringArg(args, "task_id")
-                let projectId = stringArg(args, "project_id")
+                let slotScope = try optionalEnumArg(args, "scope", EphemeralConfigScope.self) ?? .task
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
+                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId()
+                if scope.isTaskScoped && slotScope == .global {
+                    throw PiTaskError.invalidInput("Access denied: task-scoped MCP sessions cannot create global secret slots.")
+                }
                 let ttlSeconds = try intArg(args, "ttl_seconds") ?? EphemeralConfigStore.defaultTTLSeconds
                 let purgeOnDone = boolArg(args, "purge_on_task_done") ?? true
+                let waitForFill = boolArg(args, "wait_for_fill") ?? (scope.isTaskScoped || scope.isTemporaryScoped)
+                let timeoutSeconds = max(1, min(try intArg(args, "timeout_seconds") ?? 600, 600))
                 var fields: [EphemeralConfigField] = []
                 if case let .array(rawFields) = args["fields"] {
                     for item in rawFields {
@@ -492,7 +687,7 @@ public final class MCPServer: Sendable {
                     title: stringArg(args, "title"),
                     notes: stringArg(args, "notes") ?? "",
                     kind: kind,
-                    scope: scope,
+                    scope: slotScope,
                     taskId: taskId,
                     projectId: projectId,
                     purgeOnTaskDone: purgeOnDone,
@@ -503,10 +698,52 @@ public final class MCPServer: Sendable {
                 )
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "secret_requested",
                                            taskId: slot.taskId, slotId: slot.id)
-                jsonText = try CanonicalJSON.encodeCompact(slot.aiSafeSummary(asOf: now))
+
+                if waitForFill && slot.status == .pending {
+                    let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+                    let pollInterval = TimeInterval(secretPollIntervalMs) / 1000.0
+                    var finalSummaryJSON: String?
+                    while Date() < deadline {
+                        Thread.sleep(forTimeInterval: pollInterval)
+                        let checkNow = Date()
+                        guard let latest = try env.secrets.get(id: slot.id, now: checkNow) else {
+                            let cancelledPayload: [String: JSONValue] = [
+                                "id": .string(slot.id),
+                                "title": .string(slot.title),
+                                "status": .string("cancelled"),
+                                "cancelled": .bool(true),
+                                "message": .string("Secret slot was cancelled or deleted by user."),
+                            ]
+                            finalSummaryJSON = try CanonicalJSON.encodeCompact(JSONValue.object(cancelledPayload))
+                            break
+                        }
+                        if latest.status == .ready {
+                            finalSummaryJSON = try CanonicalJSON.encodeCompact(latest.aiSafeSummary(asOf: checkNow))
+                            break
+                        }
+                    }
+                    if let resolved = finalSummaryJSON {
+                        jsonText = resolved
+                    } else {
+                        let latest = try env.secrets.get(id: slot.id, now: Date()) ?? slot
+                        jsonText = try CanonicalJSON.encodeCompact(latest.aiSafeSummary(asOf: Date()))
+                    }
+                } else {
+                    jsonText = try CanonicalJSON.encodeCompact(slot.aiSafeSummary(asOf: now))
+                }
 
             case "pitask_secret_exec":
                 let slotId = try requireStringArg(args, "slot_id")
+                if let scoped = scope.scopedTaskId {
+                    let visible = try env.secrets.listVisibleForTask(
+                        taskId: scoped,
+                        projectId: scopedTaskProjectId(),
+                        now: Date()
+                    )
+                    guard visible.contains(where: { $0.id == slotId }) else {
+                        throw PiTaskError.invalidInput("Access denied: secret slot '\(slotId)' is not accessible from task '\(scoped)'.")
+                    }
+                }
                 guard let command = try stringArrayArg(args, "command"), !command.isEmpty else {
                     throw PiTaskError.invalidInput("Missing required non-empty string array 'command'.")
                 }
@@ -527,7 +764,7 @@ public final class MCPServer: Sendable {
 
             // MARK: Active Subscription Channels
             case "pitask_list_subscriptions":
-                let taskId = stringArg(args, "task_id")
+                let taskId = try optionalScopedTaskId(stringArg(args, "task_id"))
                 let status = try optionalEnumArg(args, "status", SubscriptionStatus.self)
                 let limit = max(1, min(try intArg(args, "limit") ?? 100, 200))
                 let subs = try env.subscriptions.list(taskId: taskId, status: status, limit: limit)
@@ -537,7 +774,7 @@ public final class MCPServer: Sendable {
                 let action = try requireStringArg(args, "action").lowercased()
                 switch action {
                 case "create":
-                    let taskId = try requireStringArg(args, "task_id")
+                    let taskId = try requireScopedTaskId(stringArg(args, "task_id"))
                     let title = try requireStringArg(args, "title")
                     let mode = try optionalEnumArg(args, "mode", SubscriptionMode.self) ?? .oneshot
                     let ttlSeconds = try intArg(args, "ttl_seconds") ?? 7200
@@ -559,6 +796,11 @@ public final class MCPServer: Sendable {
                     jsonText = try CanonicalJSON.encodeCompact(sub)
                 case "cancel", "close":
                     let subId = try requireStringArg(args, "subscription_id")
+                    if let scoped = scope.scopedTaskId {
+                        guard let existing = try env.subscriptions.get(id: subId), existing.taskId == scoped else {
+                            throw PiTaskError.invalidInput("Access denied: subscription '\(subId)' does not belong to task '\(scoped)'.")
+                        }
+                    }
                     let cancelled = try env.subscriptions.cancel(id: subId)
                     UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: cancelled.taskId)
                     jsonText = try CanonicalJSON.encodeCompact(cancelled)
@@ -569,6 +811,8 @@ public final class MCPServer: Sendable {
             default:
                 return encodeError(id: id, code: -32601, message: "Unknown MCP tool '\(name)'")
             }
+
+            emitScopedToolSideband(rawToolName: name, isError: false, compactResultJSON: jsonText)
 
             return encodeResult(id: id, result: .object([
                 "content": .array([
@@ -581,16 +825,69 @@ public final class MCPServer: Sendable {
             ]))
         } catch {
             let code = (error as? ProjectDiscoveryError)?.code ?? (error as? PiTaskError)?.code ?? "internal_error"
+            let errText = "Error: [\(code)] \(error.localizedDescription)"
+            emitScopedToolSideband(rawToolName: name, isError: true, compactResultJSON: errText)
             return encodeResult(id: id, result: .object([
                 "content": .array([
                     .object([
                         "type": .string("text"),
-                        "text": .string("Error: [\(code)] \(error.localizedDescription)"),
+                        "text": .string(errText),
                     ]),
                 ]),
                 "isError": .bool(true),
             ]))
         }
+    }
+
+    /// Sideband capsule relay (Closed Loop A):
+    /// Persists rich `pitask_*` tool JSON into the active ACP segment JSONL and broadcasts
+    /// `mcp_tool_completed` over `pitask.sock` so `ACPStreamSession` and `PiTaskAppState`
+    /// render identical `PiTaskToolCapsuleView` cards and left rail anchors without duplicates.
+    private func emitScopedToolSideband(rawToolName: String, isError: Bool, compactResultJSON: String) {
+        guard let ownerId = scope.effectiveOwnerId else { return }
+        let canonicalName = ACPStreamSession.canonicalCapsuleToolName(for: rawToolName)
+        let sidebandId = "mcp-\(UUID().uuidString.prefix(8))"
+        let boundedSummary = Self.boundedUTF8String(compactResultJSON, maxBytes: 24_000)
+
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        if let activeSeg = try? segStore.activeSegment(taskId: ownerId), activeSeg.runtimeKind == .agyACP {
+            try? segStore.appendACPEvent(
+                to: activeSeg,
+                kind: "mcp_tool_result",
+                id: sidebandId,
+                payload: [
+                    "tool_name": .string(canonicalName),
+                    "raw_tool_name": .string(rawToolName),
+                    "summary": .string(boundedSummary),
+                    "is_pitask_tool": .bool(true),
+                    "is_error": .bool(isError),
+                ]
+            )
+        }
+
+        let frame = IPCNotificationFrame(
+            event: "mcp_tool_completed",
+            taskId: ownerId,
+            requestId: sidebandId,
+            value: rawToolName,
+            toolName: canonicalName,
+            isError: isError,
+            resultJson: boundedSummary
+        )
+        _ = UnixSocketIPCClient.sendFrame(socketURL: env.paths.socketFile, frame: frame)
+    }
+
+    private static func boundedUTF8String(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var end = text.startIndex
+        var bytes = 0
+        for ch in text {
+            let len = ch.utf8.count
+            if bytes + len > maxBytes { break }
+            bytes += len
+            end = text.index(after: end)
+        }
+        return String(text[..<end])
     }
 
     // MARK: - Helpers

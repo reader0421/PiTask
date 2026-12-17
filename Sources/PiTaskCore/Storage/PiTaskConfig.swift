@@ -76,6 +76,8 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
 
     public var schemaVersion: Int
     public var piBinaryPath: String
+    public var agyBinaryPath: String
+    public var agyAutoApprovePermissions: Bool
     public var subtaskDispatchMode: SubtaskDispatchMode
     public var defaultWakePolicy: WakePolicy
     public var wakeDebounceMs: Int
@@ -95,6 +97,8 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case piBinaryPath = "pi_binary_path"
+        case agyBinaryPath = "agy_binary_path"
+        case agyAutoApprovePermissions = "agy_auto_approve_permissions"
         case subtaskDispatchMode = "subtask_dispatch_mode"
         case defaultWakePolicy = "default_wake_policy"
         case wakeDebounceMs = "wake_debounce_ms"
@@ -115,6 +119,8 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public init(
         schemaVersion: Int = PiTaskConfig.currentSchemaVersion,
         piBinaryPath: String = "pi",
+        agyBinaryPath: String = "agy",
+        agyAutoApprovePermissions: Bool = false,
         subtaskDispatchMode: SubtaskDispatchMode = .confirm,
         defaultWakePolicy: WakePolicy = .onAttention,
         wakeDebounceMs: Int = 3000,
@@ -134,6 +140,8 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         let resolvedOpeners = openers ?? Self.detectInstalledOpeners()
         self.schemaVersion = schemaVersion
         self.piBinaryPath = piBinaryPath
+        self.agyBinaryPath = agyBinaryPath
+        self.agyAutoApprovePermissions = agyAutoApprovePermissions
         self.subtaskDispatchMode = subtaskDispatchMode
         self.defaultWakePolicy = defaultWakePolicy
         self.wakeDebounceMs = wakeDebounceMs
@@ -160,6 +168,8 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = (try? c.decode(Int.self, forKey: .schemaVersion)) ?? Self.currentSchemaVersion
         piBinaryPath = (try? c.decode(String.self, forKey: .piBinaryPath)) ?? "pi"
+        agyBinaryPath = (try? c.decode(String.self, forKey: .agyBinaryPath)) ?? "agy"
+        agyAutoApprovePermissions = (try? c.decode(Bool.self, forKey: .agyAutoApprovePermissions)) ?? false
         subtaskDispatchMode = (try? c.decode(SubtaskDispatchMode.self, forKey: .subtaskDispatchMode)) ?? .confirm
         defaultWakePolicy = (try? c.decode(WakePolicy.self, forKey: .defaultWakePolicy)) ?? .onAttention
         wakeDebounceMs = (try? c.decode(Int.self, forKey: .wakeDebounceMs)) ?? 3000

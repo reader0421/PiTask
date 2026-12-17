@@ -28,6 +28,14 @@ extension StreamSegmentStore {
                     total.compactionCount += 1
                     return
                 }
+                if type == "pitask_acp_event", case let .string(kind) = obj["kind"] {
+                    if kind == "user_message" {
+                        total.userMessages += 1
+                    } else if kind == "tool_activity" || kind == "mcp_tool_result" {
+                        total.toolCalls += 1
+                    }
+                    return
+                }
                 guard type == "message",
                       case let .object(msg) = obj["message"],
                       case let .string(role) = msg["role"]

@@ -807,6 +807,7 @@ public struct PiTaskToolCapsuleView: View {
         case "pitask_job_list": return L10n.t("定时任务列表", "Scheduled Jobs")
         case "pitask_job_create": return L10n.t("创建定时任务", "Create Job")
         case "pitask_job_manage": return L10n.t("管理定时任务", "Manage Job")
+        case "pitask_secret_list": return L10n.t("凭据槽列表", "Secret Slots")
         case "pitask_secret_request": return L10n.t("申请临时凭据", "Request Secret")
         case "pitask_secret_exec": return L10n.t("注入执行", "Secret Exec")
         default:
@@ -1045,6 +1046,7 @@ public struct StandardToolActivityRow: View {
 
 public struct RelayDividerView: View {
     public let segmentIndex: Int
+    public let relayReason: String
     public let handoffNote: String
     public let handoff: StructuredHandoff?
     public let handoffSource: String
@@ -1055,16 +1057,28 @@ public struct RelayDividerView: View {
 
     public init(
         segmentIndex: Int,
+        relayReason: String = "",
         handoffNote: String,
         handoff: StructuredHandoff? = nil,
         handoffSource: String = "",
         injectedContextPreview: String = ""
     ) {
         self.segmentIndex = segmentIndex
+        self.relayReason = relayReason
         self.handoffNote = handoffNote
         self.handoff = handoff
         self.handoffSource = handoffSource
         self.injectedContextPreview = injectedContextPreview
+    }
+
+    private var runtimeSwitchBadge: String? {
+        guard relayReason.hasPrefix("switch_runtime:") else { return nil }
+        let spec = String(relayReason.dropFirst("switch_runtime:".count))
+        let parts = spec.components(separatedBy: "->")
+        guard parts.count == 2 else { return nil }
+        let fromName = AgentRuntimeKind(rawValue: parts[0])?.shortName ?? parts[0]
+        let toName = AgentRuntimeKind(rawValue: parts[1])?.shortName ?? parts[1]
+        return "\(fromName) → \(toName)"
     }
 
     private var hasDetails: Bool {
@@ -1096,8 +1110,13 @@ public struct RelayDividerView: View {
                         .foregroundStyle(Color.accentColor)
                         .lineLimit(1)
 
+                        if let switchBadge = runtimeSwitchBadge {
+                            PiTaskStatusBadge(switchBadge, tone: .info)
+                        }
                         if handoffSource == "fallback" {
                             PiTaskStatusBadge(L10n.t("降级摘要", "Fallback"), tone: .warn)
+                        } else if handoffSource == "deterministic_brief" {
+                            PiTaskStatusBadge(L10n.t("简报兜底", "Brief Fallback"), tone: .warn)
                         }
                         if hasDetails {
                             Image(systemName: showDetails ? "chevron.up" : "chevron.down")
@@ -1297,11 +1316,27 @@ public struct InlineExtensionUICard: View {
             }
 
             if showMessage {
-                Text(trimmedMessage)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                if request.method == "permission_actions" {
+                    Text(verbatim: trimmedMessage)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.primary.opacity(0.88))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                        )
+                } else {
+                    Text(trimmedMessage)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             switch request.method {
@@ -1317,6 +1352,39 @@ public struct InlineExtensionUICard: View {
                         onRespond(ExtensionUIResponse(id: request.id, confirmed: true))
                     }
                     .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.accent))
+                }
+
+            case "permission_actions":
+                let options = request.options ?? []
+                let hasNegativeOption = options.contains(where: Self.isNegativeOption)
+                HStack(spacing: 8) {
+                    if !hasNegativeOption {
+                        Button(L10n.t("取消", "Cancel")) {
+                            onRespond(ExtensionUIResponse(id: request.id, cancelled: true))
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                    }
+                    Spacer()
+                    ForEach(options.filter(Self.isNegativeOption), id: \.self) { opt in
+                        Button(Self.localizedOptionTitle(opt)) {
+                            onRespond(ExtensionUIResponse(id: request.id, value: opt))
+                        }
+                        .buttonStyle(PiTaskGhostButtonStyle())
+                    }
+                    let positiveOptions = options.filter { !Self.isNegativeOption($0) }
+                    ForEach(Array(positiveOptions.enumerated()), id: \.element) { idx, opt in
+                        if idx == 0 {
+                            Button(Self.localizedOptionTitle(opt)) {
+                                onRespond(ExtensionUIResponse(id: request.id, value: opt))
+                            }
+                            .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.accent))
+                        } else {
+                            Button(Self.localizedOptionTitle(opt)) {
+                                onRespond(ExtensionUIResponse(id: request.id, value: opt))
+                            }
+                            .buttonStyle(PiTaskGhostButtonStyle())
+                        }
+                    }
                 }
 
             case "select":
@@ -1379,6 +1447,22 @@ public struct InlineExtensionUICard: View {
                 .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+    }
+
+    private static func isNegativeOption(_ opt: String) -> Bool {
+        let lower = opt.lowercased()
+        return lower.contains("deny") || lower.contains("reject") || lower.contains("cancel") || lower.contains("拒绝") || lower.contains("取消")
+    }
+
+    private static func localizedOptionTitle(_ opt: String) -> String {
+        switch opt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "allow": return L10n.t("允许", "Allow")
+        case "allow once": return L10n.t("允许一次", "Allow Once")
+        case "allow always": return L10n.t("始终允许", "Allow Always")
+        case "deny": return L10n.t("拒绝", "Deny")
+        case "reject", "reject once": return L10n.t("拒绝", "Reject")
+        default: return opt
+        }
     }
 }
 

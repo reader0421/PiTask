@@ -1,0 +1,1569 @@
+import Darwin
+import Foundation
+
+/// Manages a single Task or Temporary Session backed by an Agent Client Protocol (ACP)
+/// stdio JSON-RPC 2.0 server (Google Antigravity CLI `agy acp --stdio`).
+///
+/// Design invariants:
+/// - Strict `0x0A` byte framing via `ByteLineSplitter` (never `FileHandle.bytes.lines`).
+/// - 30fps streaming delta coalescing via `DeltaCoalescer`.
+/// - Physical isolation: subprocess `cwd` is always the task/session directory; bound repo paths
+///   are passed explicitly via `--add-dir`.
+/// - Host-scoped MCP injection: passes `pitask mcp --task <taskId>` (or `--session <sessionId>`)
+///   so the server enforces strict ownership and relays rich `pitask_*` capsules over `pitask.sock`.
+/// - Honest persistence: ACP events are persisted locally as `pitask_acp_event` JSONL lines inside
+///   `streams/<task-id>/segment-NNNN.jsonl` (never faking Pi raw JSONL).
+public actor ACPStreamSession: AgentStreamDriver {
+    public nonisolated let taskId: String
+    public nonisolated let projectId: String
+    public nonisolated let isTemporary: Bool
+    public nonisolated let runtimeKind: AgentRuntimeKind = .agyACP
+    public nonisolated let supportsMidTurnSteer: Bool = false
+
+    public nonisolated let taskWorkingDirectory: URL
+    public nonisolated let additionalDirectories: [String]
+    public nonisolated let paths: PiTaskPaths
+    public nonisolated let segmentStore: StreamSegmentStore
+
+    private let agyBinary: String
+    private let autoApprovePermissions: Bool
+    private let autoWakeMaxTurns: Int
+    private let pitaskBinPath: String?
+    private let initialSystemPromptAppend: String?
+    private let initialLaunchOptions: TaskLaunchOptions?
+    private let launchOverride: ACPLaunchOverride?
+    private let onEvent: @Sendable (PiRuntimeEvent) async -> Void
+
+    private var process: Process?
+    private var stdinHandle: FileHandle?
+    private var stdoutPipe: Pipe?
+    private var stderrPipe: Pipe?
+    private var stdoutSplitter = ByteLineSplitter()
+    private var stderrTail = ""
+    private var deltaCoalescer: DeltaCoalescer?
+
+    private var nextRequestId: Int = 1
+    private var pendingRPCRequests: [Int: CheckedContinuation<JSONValue, Error>] = [:]
+    private var pendingPermissions: [String: (rpcId: JSONValue, optionIdsByLabel: [String: String], fallbackCancel: Bool)] = [:]
+
+    public private(set) var status: TaskStreamStatus = .stopped
+    public private(set) var currentSegment: StreamSegmentRecord?
+    public private(set) var lastAssistantText: String = ""
+    public private(set) var pendingUIRequests: [String: ExtensionUIRequest] = [:]
+    public var lastProvider: String { currentModelId.isEmpty ? "" : "antigravity" }
+    public var lastModelId: String { currentModelId }
+    private var retired = false
+    private var stopping: Task<Void, Never>?
+    private var startupTask: Task<Void, Error>?
+
+    // Negotiated ACP state
+    private var acpSessionId: String?
+    private var supportsSystemPromptAppend = false
+    private var supportsResume = false
+    private var supportsLoad = false
+    private var needsInitialPromptContextFallback = false
+    private var isReplayingHistory = false
+
+    private var currentModelId: String = ""
+    private var usesConfigOptionModel = false
+    private var currentThinkingLevel: ThinkingLevel = .medium
+    private var availableModels: [PiModelInfo] = []
+    private var availableThinkingLevels: [ThinkingLevel] = []
+
+    // Active turn accumulation & sideband MCP correlation
+    private var turnTextBuffer = ""
+    private var turnThinkingBuffer = ""
+    private var activeToolNames: [String: String] = [:]
+    private var activeToolSummaries: [String: String] = [:]
+    private var pendingToolCallIds = Set<String>()
+    private var pendingToolCallOrder: [String] = []
+    private var sidebandHandledCallIds: [String: (isError: Bool, summary: String)] = [:]
+    private var recentlyCompletedPlaceholderCalls: [(callId: String, toolName: String, at: Date)] = []
+    private var unmatchedSidebandResults: [(callId: String, toolName: String, isError: Bool, resultJson: String, at: Date)] = []
+    private var queuedFollowUps: [(message: String, images: [PiImageContent])] = []
+    private var isAutoWakeTurn = false
+    private var toolCallsInCurrentTurn = 0
+    private var autoWakeLimitCancelled = false
+
+    public init(
+        taskId: String,
+        projectId: String = "",
+        isTemporary: Bool = false,
+        taskWorkingDirectory: URL,
+        additionalDirectories: [String] = [],
+        paths: PiTaskPaths,
+        segmentStore: StreamSegmentStore,
+        agyBinary: String = "agy",
+        autoApprovePermissions: Bool = false,
+        autoWakeMaxTurns: Int = 30,
+        pitaskBinPath: String? = nil,
+        initialSystemPromptAppend: String? = nil,
+        initialLaunchOptions: TaskLaunchOptions? = nil,
+        launchOverride: ACPLaunchOverride? = nil,
+        onEvent: @escaping @Sendable (PiRuntimeEvent) async -> Void
+    ) {
+        self.taskId = taskId
+        self.projectId = projectId
+        self.isTemporary = isTemporary
+        self.taskWorkingDirectory = taskWorkingDirectory
+        self.additionalDirectories = additionalDirectories
+        self.paths = paths
+        self.segmentStore = segmentStore
+        self.agyBinary = agyBinary
+        self.autoApprovePermissions = autoApprovePermissions
+        self.autoWakeMaxTurns = autoWakeMaxTurns
+        self.pitaskBinPath = pitaskBinPath
+        self.initialSystemPromptAppend = initialSystemPromptAppend
+        self.initialLaunchOptions = initialLaunchOptions
+        self.launchOverride = launchOverride
+        self.onEvent = onEvent
+    }
+
+    // MARK: - Lifecycle
+
+    public func retire() async {
+        retired = true
+        await stop()
+    }
+
+    public func retireTemporarySession() async throws {
+        guard isTemporary, !status.isBusy, pendingPermissions.isEmpty else {
+            throw PiTaskError.conflict("Session still has work in progress")
+        }
+        retired = true
+        await stop()
+    }
+
+    public func startIfNeeded() async throws {
+        try Task.checkCancellation()
+        guard stopping == nil else { throw PiTaskError.conflict("Session is stopping") }
+        guard !retired else { throw PiTaskError.conflict("Session has closed") }
+        if let process, process.isRunning, acpSessionId != nil {
+            return
+        }
+        if let existing = startupTask {
+            try await existing.value
+            return
+        }
+        let task = Task {
+            try await self.startProcessAndHandshake()
+        }
+        startupTask = task
+        do {
+            try await task.value
+            startupTask = nil
+        } catch {
+            startupTask = nil
+            throw error
+        }
+    }
+
+    private func startProcessAndHandshake() async throws {
+        let segment = try segmentStore.ensureActiveSegment(taskId: taskId, runtime: .agyACP)
+        self.currentSegment = segment
+        try FileManager.default.createDirectory(at: taskWorkingDirectory, withIntermediateDirectories: true)
+
+        let proc = Process()
+        proc.currentDirectoryURL = taskWorkingDirectory
+
+        let resolvedPitaskBin = pitaskBinPath
+            ?? ShellEnvironmentResolver.shared.resolveExecutable("pitask")
+            ?? "pitask"
+
+        var extraPathDirs: [String] = []
+        if resolvedPitaskBin.contains("/") {
+            extraPathDirs.append(URL(fileURLWithPath: resolvedPitaskBin).deletingLastPathComponent().path)
+        }
+
+        proc.environment = ShellEnvironmentResolver.shared.childEnvironment(
+            overrides: [
+                "PITASK_DATA_DIR": paths.dataDir.path,
+                "PITASK_APP_SUPPORT_DIR": paths.appSupportDir.path,
+            ],
+            additionalPathDirs: extraPathDirs
+        )
+
+        if let launchOverride {
+            proc.executableURL = URL(fileURLWithPath: launchOverride.executablePath)
+            proc.arguments = launchOverride.argumentsBuilder(taskWorkingDirectory.path, additionalDirectories)
+        } else {
+            guard let resolvedAgy = ShellEnvironmentResolver.shared.resolveExecutable(agyBinary, additionalPathDirs: extraPathDirs) else {
+                throw PiTaskError.notFound("Could not locate `\(agyBinary)` executable in login shell PATH.")
+            }
+            var args = ["acp", "--stdio"]
+            for dir in additionalDirectories where !dir.isEmpty {
+                args.append(contentsOf: ["--add-dir", dir])
+            }
+            if autoApprovePermissions {
+                args.append("--dangerously-skip-permissions")
+            }
+            proc.executableURL = URL(fileURLWithPath: resolvedAgy)
+            proc.arguments = args
+        }
+
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardInput = inPipe
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        self.stdinHandle = inPipe.fileHandleForWriting
+        self.stdoutPipe = outPipe
+        self.stderrPipe = errPipe
+        self.stdoutSplitter = ByteLineSplitter()
+        self.stderrTail = ""
+        self.acpSessionId = nil
+
+        let tid = taskId
+        let eventCallback = onEvent
+        self.deltaCoalescer = DeltaCoalescer(intervalMilliseconds: 33) { batch in
+            await eventCallback(.deltaBatch(taskId: tid, batch: batch))
+        }
+
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard let self else { return }
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            Task { await self.handleStdoutChunk(data) }
+        }
+
+        errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard let self else { return }
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            Task { await self.handleStderrChunk(data) }
+        }
+
+        proc.terminationHandler = { [weak self] terminated in
+            guard let self else { return }
+            Task { await self.handleProcessExit(status: terminated.terminationStatus) }
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            throw PiTaskError.processError("Failed to launch ACP runtime: \(error.localizedDescription)")
+        }
+
+        self.process = proc
+
+        // 1. ACP initialize handshake
+        do {
+            let initResult = try await sendRPCRequest(method: "initialize", params: .object([
+                "protocolVersion": .number(1),
+                "clientCapabilities": .object([
+                    "fs": .object(["readTextFile": .bool(false), "writeTextFile": .bool(false)]),
+                    "terminal": .bool(false),
+                ]),
+                "clientInfo": .object([
+                    "name": .string("PiTask"),
+                    "version": .string("0.5.0"),
+                ]),
+            ]))
+            parseInitializeCapabilities(initResult)
+
+            // 2. Resume existing external session or create a new ACP session
+            let mcpServers = buildScopedMCPServers(pitaskBin: resolvedPitaskBin)
+            if !segment.externalSessionId.isEmpty {
+                try await resumeOrFail(
+                    externalSessionId: segment.externalSessionId,
+                    mcpServers: mcpServers
+                )
+            } else {
+                try await createNewSession(segment: segment, mcpServers: mcpServers)
+            }
+
+            await setStatus(.idle)
+        } catch {
+            await stop()
+            throw error
+        }
+    }
+
+    private func parseInitializeCapabilities(_ result: JSONValue) {
+        guard case let .object(obj) = result,
+              case let .object(caps) = obj["agentCapabilities"]
+        else { return }
+
+        if case let .bool(load) = caps["loadSession"] {
+            supportsLoad = load
+        }
+        if case let .object(sc) = caps["sessionCapabilities"] {
+            supportsResume = sc["resume"] != nil
+            if sc["load"] != nil { supportsLoad = true }
+        }
+        if case let .object(meta) = caps["_meta"],
+           case let .object(agy) = meta["antigravity"],
+           case let .object(sp) = agy["systemPrompt"],
+           case let .bool(canAppend) = sp["append"]
+        {
+            supportsSystemPromptAppend = canAppend
+        }
+    }
+
+    private func buildScopedMCPServers(pitaskBin: String) -> [JSONValue] {
+        var args = ["mcp"]
+        var envList: [JSONValue] = [
+            .object(["name": .string("PITASK_DATA_DIR"), "value": .string(paths.dataDir.path)]),
+            .object(["name": .string("PITASK_APP_SUPPORT_DIR"), "value": .string(paths.appSupportDir.path)]),
+        ]
+        if isTemporary {
+            args.append(contentsOf: ["--session", taskId])
+            envList.append(.object(["name": .string("PITASK_SESSION_ID"), "value": .string(taskId)]))
+        } else {
+            args.append(contentsOf: ["--task", taskId])
+            envList.append(.object(["name": .string("PITASK_TASK_ID"), "value": .string(taskId)]))
+        }
+        return [
+            .object([
+                "name": .string("pitask"),
+                "command": .string(pitaskBin),
+                "args": .array(args.map { .string($0) }),
+                "env": .array(envList),
+            ]),
+        ]
+    }
+
+    private func createNewSession(segment: StreamSegmentRecord, mcpServers: [JSONValue]) async throws {
+        var params: [String: JSONValue] = [
+            "cwd": .string(taskWorkingDirectory.path),
+            "mcpServers": .array(mcpServers),
+        ]
+        if let appendPrompt = initialSystemPromptAppend, !appendPrompt.isEmpty {
+            if supportsSystemPromptAppend {
+                params["_meta"] = .object([
+                    "antigravity": .object([
+                        "systemPrompt": .object(["append": .string(appendPrompt)]),
+                    ]),
+                ])
+                needsInitialPromptContextFallback = false
+            } else {
+                needsInitialPromptContextFallback = true
+            }
+            // Persist injected context snapshot so RelayDividerView can inspect it on segments > 1
+            if segment.segmentIndex > 1 {
+                try? segmentStore.appendACPEvent(
+                    to: segment,
+                    kind: "injected_context",
+                    id: "ctx-\(segment.segmentIndex)",
+                    payload: ["text": .string(String(appendPrompt.prefix(4000)))]
+                )
+            }
+        }
+
+        let result = try await sendRPCRequest(method: "session/new", params: .object(params))
+        parseSessionStateResult(result)
+        guard let sessionId = acpSessionId, !sessionId.isEmpty else {
+            throw PiTaskError.processError("ACP session/new did not return a sessionId.")
+        }
+        try? segmentStore.updateExternalSessionId(segmentId: segment.id, taskId: taskId, externalSessionId: sessionId)
+        if !currentModelId.isEmpty {
+            try? segmentStore.updateSegmentModel(segmentId: segment.id, taskId: taskId, provider: "antigravity", modelId: currentModelId)
+        }
+        self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
+
+        // Apply creation-time model / thinking preferences if requested
+        if let launch = initialLaunchOptions {
+            if let model = launch.model, !model.isEmpty, model != currentModelId {
+                _ = try? await setModel(provider: launch.provider ?? "antigravity", modelId: model)
+            }
+            if let thinkingRaw = launch.thinking, let level = ThinkingLevel(rawValue: thinkingRaw) {
+                _ = try? await setThinkingLevel(level)
+            }
+        }
+    }
+
+    private func resumeOrFail(externalSessionId: String, mcpServers: [JSONValue]) async throws {
+        let method: String
+        if supportsResume {
+            method = "session/resume"
+        } else if supportsLoad {
+            method = "session/load"
+        } else {
+            throw PiTaskError.processError(
+                "ACP server does not support resuming session \(externalSessionId). Start a Structured Relay to continue on a new segment."
+            )
+        }
+
+        isReplayingHistory = (method == "session/load")
+        defer { isReplayingHistory = false }
+
+        do {
+            let result = try await sendRPCRequest(method: method, params: .object([
+                "sessionId": .string(externalSessionId),
+                "cwd": .string(taskWorkingDirectory.path),
+                "mcpServers": .array(mcpServers),
+            ]))
+            self.acpSessionId = externalSessionId
+            parseSessionStateResult(result)
+        } catch {
+            // Never silently open a brand new session and pretend resume succeeded.
+            let msg = "无法恢复原 ACP 会话（\(externalSessionId)）：\(error.localizedDescription)。已保留本地历史记录，请点击「结构化接力 -> 直接兜底接力」基于最新任务简报开启新分段。"
+            await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: msg))
+            throw PiTaskError.processError(msg)
+        }
+    }
+
+    private func parseSessionStateResult(_ result: JSONValue) {
+        guard case let .object(obj) = result else { return }
+        if case let .string(sid) = obj["sessionId"], !sid.isEmpty {
+            acpSessionId = sid
+        }
+
+        var configOptionModels: [PiModelInfo] = []
+        var configOptionCurrentModel: String?
+
+        // Prefer orthogonal `configOptions` (`model` + `thought_level`) over flattened `models.availableModels`
+        // so the model picker shows clean base models while the thinking picker controls `thought_level`.
+        if case let .array(options) = obj["configOptions"] {
+            for opt in options {
+                guard case let .object(optObj) = opt,
+                      case let .string(id) = optObj["id"]
+                else { continue }
+                if id == "thought_level" {
+                    if case let .string(curVal) = optObj["currentValue"],
+                       let level = ThinkingLevel(rawValue: curVal)
+                    {
+                        currentThinkingLevel = level
+                    }
+                    if case let .array(choices) = optObj["options"] {
+                        var levels: [ThinkingLevel] = []
+                        for ch in choices {
+                            if case let .object(co) = ch,
+                               case let .string(val) = co["value"],
+                               let level = ThinkingLevel(rawValue: val)
+                            {
+                                levels.append(level)
+                            }
+                        }
+                        if !levels.isEmpty {
+                            availableThinkingLevels = levels
+                        }
+                    }
+                } else if id == "model" {
+                    if case let .string(curVal) = optObj["currentValue"], !curVal.isEmpty {
+                        configOptionCurrentModel = curVal
+                    }
+                    if case let .array(choices) = optObj["options"] {
+                        for ch in choices {
+                            guard case let .object(co) = ch,
+                                  case let .string(val) = co["value"]
+                            else { continue }
+                            let name: String = {
+                                if case let .string(n) = co["name"], !n.isEmpty { return n }
+                                return val
+                            }()
+                            configOptionModels.append(PiModelInfo(
+                                provider: "antigravity",
+                                modelId: val,
+                                name: name,
+                                reasoning: true,
+                                contextWindow: 0
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+
+        if !configOptionModels.isEmpty {
+            usesConfigOptionModel = true
+            availableModels = configOptionModels
+            if let cur = configOptionCurrentModel {
+                currentModelId = cur
+            }
+            return
+        }
+
+        var parsedModels: [PiModelInfo] = []
+        if case let .object(modelsObj) = obj["models"] {
+            if case let .string(cur) = modelsObj["currentModelId"], !cur.isEmpty {
+                currentModelId = cur
+            }
+            if case let .array(avail) = modelsObj["availableModels"] {
+                for item in avail {
+                    guard case let .object(m) = item,
+                          case let .string(id) = m["modelId"]
+                    else { continue }
+                    let name: String = {
+                        if case let .string(n) = m["name"], !n.isEmpty { return n }
+                        return id
+                    }()
+                    parsedModels.append(PiModelInfo(
+                        provider: "antigravity",
+                        modelId: id,
+                        name: name,
+                        reasoning: true,
+                        contextWindow: 0
+                    ))
+                }
+            }
+        }
+
+        if !parsedModels.isEmpty {
+            usesConfigOptionModel = false
+            availableModels = parsedModels
+        }
+    }
+
+    public func stop() async {
+        if let stopping { return await stopping.value }
+        let shutdown = Task { await self.stopProcess() }
+        stopping = shutdown
+        await shutdown.value
+        stopping = nil
+    }
+
+    private func stopProcess() async {
+        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+        stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        if let coalescer = deltaCoalescer {
+            await coalescer.flushNow()
+            await coalescer.cancel()
+        }
+        deltaCoalescer = nil
+
+        if let stdinHandle {
+            try? stdinHandle.close()
+            self.stdinHandle = nil
+        }
+
+        let child = process
+        process = nil
+        stdoutPipe = nil
+        stderrPipe = nil
+        acpSessionId = nil
+        failAllPendingRequests(PiTaskError.processError("ACP process stopped."))
+        pendingPermissions.removeAll()
+        pendingUIRequests.removeAll()
+        queuedFollowUps.removeAll()
+
+        if let child, child.isRunning {
+            child.terminate()
+            let deadline = ContinuousClock.now + .milliseconds(1500)
+            while child.isRunning && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            if child.isRunning && kill(child.processIdentifier, SIGKILL) == 0 {
+                let reapUntil = ContinuousClock.now + .milliseconds(500)
+                while child.isRunning && ContinuousClock.now < reapUntil {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+            }
+        }
+
+        await setStatus(.stopped)
+    }
+
+    // MARK: - AgentStreamDriver Commands
+
+    public func prompt(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
+        try await startIfNeeded()
+        guard let sessionId = acpSessionId else {
+            throw PiTaskError.processError("ACP session is not initialized.")
+        }
+
+        let segment = try currentSegment ?? segmentStore.ensureActiveSegment(taskId: taskId, runtime: .agyACP)
+        self.currentSegment = segment
+
+        let contentBlocks = try await prepareTurnInput(message: message, images: images, segment: segment)
+        await setStatus(.running)
+
+        let tid = taskId
+        Task { [weak self] in
+            guard let self else { return }
+            await self.runPromptTurnLoop(
+                sessionId: sessionId,
+                initialContentBlocks: contentBlocks,
+                segment: segment
+            )
+        }
+        return PiRPCResponse(id: "acp-\(tid)", command: "prompt", success: true)
+    }
+
+    private func prepareTurnInput(
+        message: String,
+        images: [PiImageContent],
+        segment: StreamSegmentRecord
+    ) async throws -> [JSONValue] {
+        let userEventId = "usr-\(UUID().uuidString.prefix(8))"
+        let nowStr = ISO8601Clock.nowString()
+        try? segmentStore.appendACPEvent(
+            to: segment,
+            kind: "user_message",
+            id: userEventId,
+            payload: ["text": .string(message)],
+            timestamp: nowStr
+        )
+        // Emit user message completion so background wakes / subtask kickoffs appear in timeline;
+        // interactive composer submissions are deduplicated via StreamTimelineCache.consumeEcho.
+        await onEvent(.messageCompleted(
+            taskId: taskId,
+            role: "user",
+            text: message,
+            thinking: "",
+            usage: nil
+        ))
+
+        var contentBlocks: [JSONValue] = []
+        let effectiveText: String
+        if needsInitialPromptContextFallback, let ctx = initialSystemPromptAppend, !ctx.isEmpty {
+            effectiveText = "\(ctx)\n\n---\n\n\(message)"
+            needsInitialPromptContextFallback = false
+        } else {
+            effectiveText = message
+        }
+        contentBlocks.append(.object([
+            "type": .string("text"),
+            "text": .string(effectiveText),
+        ]))
+        for img in images {
+            contentBlocks.append(.object([
+                "type": .string("image"),
+                "data": .string(img.data),
+                "mimeType": .string(img.mimeType),
+            ]))
+        }
+
+        turnTextBuffer = ""
+        turnThinkingBuffer = ""
+        activeToolNames.removeAll()
+        activeToolSummaries.removeAll()
+        pendingToolCallIds.removeAll()
+        pendingToolCallOrder.removeAll()
+        sidebandHandledCallIds.removeAll()
+        isAutoWakeTurn = message.hasPrefix("[PiTask Inbox Auto-Wake]")
+        toolCallsInCurrentTurn = 0
+        autoWakeLimitCancelled = false
+
+        return contentBlocks
+    }
+
+    private func runPromptTurnLoop(
+        sessionId: String,
+        initialContentBlocks: [JSONValue],
+        segment: StreamSegmentRecord
+    ) async {
+        var nextBlocks: [JSONValue]? = initialContentBlocks
+        var lastFinalText = ""
+
+        while let contentBlocks = nextBlocks {
+            nextBlocks = nil
+            do {
+                let result = try await sendRPCRequest(method: "session/prompt", params: .object([
+                    "sessionId": .string(sessionId),
+                    "prompt": .array(contentBlocks),
+                ]))
+                if let coalescer = deltaCoalescer {
+                    await coalescer.flushNow()
+                }
+                let stopReason: String = {
+                    if case let .object(obj) = result, case let .string(r) = obj["stopReason"] { return r }
+                    return "end_turn"
+                }()
+
+                await finalizePendingTools(segment: segment, isError: false)
+                let finalText = await flushTurnBuffersAsAssistantMessage(segment: segment)
+                if !finalText.isEmpty {
+                    lastAssistantText = finalText
+                    lastFinalText = finalText
+                }
+
+                await onEvent(.turnEnded(taskId: taskId, projectId: projectId))
+
+                if stopReason == "cancelled" && !autoWakeLimitCancelled {
+                    queuedFollowUps.removeAll()
+                    await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: nil))
+                    await setStatus(.idle)
+                    return
+                }
+
+                if !queuedFollowUps.isEmpty {
+                    let queued = queuedFollowUps.removeFirst()
+                    if let prepared = try? await prepareTurnInput(
+                        message: queued.message,
+                        images: queued.images,
+                        segment: segment
+                    ) {
+                        nextBlocks = prepared
+                        continue
+                    }
+                }
+
+                await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: lastFinalText, failure: nil))
+                await setStatus(.idle)
+                return
+            } catch {
+                if let coalescer = deltaCoalescer {
+                    await coalescer.flushNow()
+                }
+                await finalizePendingTools(segment: segment, isError: true)
+                _ = await flushTurnBuffersAsAssistantMessage(segment: segment)
+                let msg = error.localizedDescription
+                let entryId = "err-\(UUID().uuidString.prefix(8))"
+                let ts = ISO8601Clock.nowString()
+                try? segmentStore.appendACPEvent(
+                    to: segment,
+                    kind: "error",
+                    id: entryId,
+                    payload: ["text": .string(msg)],
+                    timestamp: ts
+                )
+                await onEvent(.messageCompleted(
+                    taskId: taskId,
+                    role: "error",
+                    text: msg,
+                    thinking: "",
+                    usage: nil
+                ))
+                await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: msg))
+                await setStatus(process?.isRunning == true ? .idle : .stopped)
+                return
+            }
+        }
+    }
+
+    public func steer(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
+        // Never pretend queued follow-up is live steering when ACP does not support mid-turn steer.
+        throw PiTaskError.invalidInput("Antigravity (ACP) does not support mid-turn live steering; abort or queue a follow-up instead.")
+    }
+
+    public func followUp(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
+        if status.isBusy {
+            queuedFollowUps.append((message, images))
+            return PiRPCResponse(id: nil, command: "follow_up", success: true)
+        }
+        return try await prompt(message, images: images)
+    }
+
+    public func abort() async throws -> PiRPCResponse {
+        guard let sessionId = acpSessionId else {
+            return PiRPCResponse(id: nil, command: "abort", success: true)
+        }
+        queuedFollowUps.removeAll()
+        try sendJSONLine(.object([
+            "jsonrpc": .string("2.0"),
+            "method": .string("session/cancel"),
+            "params": .object(["sessionId": .string(sessionId)]),
+        ]))
+        return PiRPCResponse(id: nil, command: "abort", success: true)
+    }
+
+    public func getState() async throws -> PiRPCResponse {
+        try await startIfNeeded()
+        return PiRPCResponse(id: nil, command: "get_state", success: true)
+    }
+
+    public func setModel(provider: String, modelId: String) async throws -> PiRPCResponse {
+        try await startIfNeeded()
+        guard let sessionId = acpSessionId else {
+            throw PiTaskError.processError("ACP session is not initialized.")
+        }
+        if usesConfigOptionModel {
+            let result = try await sendRPCRequest(method: "session/set_config_option", params: .object([
+                "sessionId": .string(sessionId),
+                "configId": .string("model"),
+                "value": .string(modelId),
+            ]))
+            parseSessionStateResult(result)
+            currentModelId = modelId
+        } else {
+            do {
+                let result = try await sendRPCRequest(method: "session/set_model", params: .object([
+                    "sessionId": .string(sessionId),
+                    "modelId": .string(modelId),
+                ]))
+                parseSessionStateResult(result)
+                currentModelId = modelId
+            } catch {
+                let result = try await sendRPCRequest(method: "session/set_config_option", params: .object([
+                    "sessionId": .string(sessionId),
+                    "configId": .string("model"),
+                    "value": .string(modelId),
+                ]))
+                parseSessionStateResult(result)
+                currentModelId = modelId
+            }
+        }
+        if let segment = currentSegment {
+            try? segmentStore.updateSegmentModel(segmentId: segment.id, taskId: taskId, provider: "antigravity", modelId: currentModelId)
+        }
+        return PiRPCResponse(id: nil, command: "set_model", success: true)
+    }
+
+    public func setThinkingLevel(_ level: ThinkingLevel) async throws -> PiRPCResponse {
+        try await startIfNeeded()
+        guard let sessionId = acpSessionId else {
+            throw PiTaskError.processError("ACP session is not initialized.")
+        }
+        let result = try await sendRPCRequest(method: "session/set_config_option", params: .object([
+            "sessionId": .string(sessionId),
+            "configId": .string("thought_level"),
+            "value": .string(level.rawValue),
+        ]))
+        parseSessionStateResult(result)
+        currentThinkingLevel = level
+        return PiRPCResponse(id: nil, command: "set_thinking_level", success: true)
+    }
+
+    public func getStateSnapshot() async throws -> PiSessionStateSnapshot {
+        try await startIfNeeded()
+        let matched = availableModels.first(where: { $0.modelId == currentModelId })
+        return PiSessionStateSnapshot(
+            provider: "antigravity",
+            modelId: currentModelId,
+            modelName: matched?.name ?? currentModelId,
+            thinkingLevel: currentThinkingLevel,
+            contextWindow: matched?.contextWindow ?? 0,
+            autoCompactionEnabled: false,
+            isCompacting: false
+        )
+    }
+
+    public func getAvailableModels() async throws -> [PiModelInfo] {
+        try await startIfNeeded()
+        return availableModels
+    }
+
+    public func getCommands() async throws -> [PiCommandInfo] {
+        []
+    }
+
+    public func compact(customInstructions: String? = nil) async throws -> PiRPCResponse {
+        throw PiTaskError.invalidInput("Antigravity (ACP) manages context compaction internally; use Structured Relay to start a fresh segment.")
+    }
+
+    public func setAutoCompaction(_ enabled: Bool) async throws -> PiRPCResponse {
+        PiRPCResponse(id: nil, command: "set_auto_compaction", success: true)
+    }
+
+    public func getSessionStats() async throws -> PiSessionStats {
+        PiSessionStats()
+    }
+
+    public func respondToUIRequest(_ response: ExtensionUIResponse) async throws {
+        pendingUIRequests.removeValue(forKey: response.id)
+        guard let pending = pendingPermissions.removeValue(forKey: response.id) else { return }
+        let outcomeObj: [String: JSONValue]
+        if response.cancelled == true || response.confirmed == false {
+            outcomeObj = ["outcome": .string("cancelled")]
+        } else if let selectedLabel = response.value, let optionId = pending.optionIdsByLabel[selectedLabel] {
+            outcomeObj = ["outcome": .string("selected"), "optionId": .string(optionId)]
+        } else if response.confirmed == true, let firstId = pending.optionIdsByLabel.values.first {
+            outcomeObj = ["outcome": .string("selected"), "optionId": .string(firstId)]
+        } else {
+            outcomeObj = ["outcome": .string("cancelled")]
+        }
+
+        try sendJSONLine(.object([
+            "jsonrpc": .string("2.0"),
+            "id": pending.rpcId,
+            "result": .object(["outcome": .object(outcomeObj)]),
+        ]))
+        await onEvent(.uiRequestResolved(taskId: taskId, requestId: response.id))
+        if pendingPermissions.isEmpty && status == .waitingInput {
+            await setStatus(.running)
+        }
+    }
+
+    // MARK: - Sideband MCP Capsule Ingestion (Closed Loop A)
+
+    public func ingestSidebandMCPToolResult(
+        callId: String,
+        toolName: String,
+        isError: Bool,
+        resultJson: String
+    ) async {
+        let normalized = Self.normalizeToolName(toolName)
+        let displayName = normalized.displayName
+        let compact = String(resultJson.prefix(24_000))
+        let now = Date()
+
+        // Prune stale recent placeholder records (> 10s)
+        recentlyCompletedPlaceholderCalls.removeAll { now.timeIntervalSince($0.at) > 10 }
+        unmatchedSidebandResults.removeAll { now.timeIntervalSince($0.at) > 10 }
+
+        // 1. FIFO match an active in-flight ACP tool call of the same canonical tool name
+        if let idx = pendingToolCallOrder.firstIndex(where: { tcId in
+            pendingToolCallIds.contains(tcId)
+                && sidebandHandledCallIds[tcId] == nil
+                && activeToolNames[tcId] == displayName
+        }) {
+            let matchedCallId = pendingToolCallOrder[idx]
+            sidebandHandledCallIds[matchedCallId] = (isError: isError, summary: compact)
+            activeToolSummaries[matchedCallId] = compact
+            await onEvent(.toolCompleted(
+                taskId: taskId,
+                toolCallId: matchedCallId,
+                toolName: displayName,
+                isPiTaskTool: true,
+                isError: isError,
+                resultText: compact,
+                images: []
+            ))
+            return
+        }
+
+        // 2. Out-of-order race: ACP already completed the tool call with a generic placeholder ("Done")
+        if let recentIdx = recentlyCompletedPlaceholderCalls.firstIndex(where: { $0.toolName == displayName }) {
+            let matched = recentlyCompletedPlaceholderCalls.remove(at: recentIdx)
+            await onEvent(.toolCompleted(
+                taskId: taskId,
+                toolCallId: matched.callId,
+                toolName: displayName,
+                isPiTaskTool: true,
+                isError: isError,
+                resultText: compact,
+                images: []
+            ))
+            return
+        }
+
+        // 3. Sideband arrived before ACP emitted tool_call (or ACP omitted tool_call):
+        //    remember for correlation AND update timeline immediately so no capsule is ever lost.
+        unmatchedSidebandResults.append((callId: callId, toolName: displayName, isError: isError, resultJson: compact, at: now))
+        await onEvent(.toolCompleted(
+            taskId: taskId,
+            toolCallId: callId,
+            toolName: displayName,
+            isPiTaskTool: true,
+            isError: isError,
+            resultText: compact,
+            images: []
+        ))
+    }
+
+    // MARK: - Flush & Relay (Same-Engine and Cross-Engine)
+
+    public func flushForCrossEngineRelay() async throws -> RelayFlushCapture {
+        guard !isTemporary else { throw PiTaskError.conflict("Promote the session before structured relay") }
+        guard !status.isBusy else {
+            throw PiTaskError.conflict("Task \(taskId) must be idle before Structured Relay.")
+        }
+
+        var handoffNote = ""
+        var handoffJson = ""
+        var handoffSource = ""
+
+        if let sessionId = acpSessionId, process?.isRunning == true, let segment = currentSegment {
+            let flushInstruction = """
+            [PiTask Structured Relay — Step 1/3: Flush]
+            Before rotating to a fresh context segment:
+            1. Persist any unrecorded milestones, checkpoints, or structured list updates via pitask_add_checkpoint / pitask_update_milestone / pitask_upsert_list_item.
+            2. Update the current task's `README.md` (in Task Dir cwd) to concisely reflect the current goal, confirmed decisions, key artifact paths, and next steps.
+            3. Call `pitask_handoff` ONCE with `current_state`, `next_action`, and any `blockers`, `open_questions`, or `key_refs`.
+            """
+            turnTextBuffer = ""
+            turnThinkingBuffer = ""
+            activeToolNames.removeAll()
+            activeToolSummaries.removeAll()
+            pendingToolCallIds.removeAll()
+            pendingToolCallOrder.removeAll()
+            sidebandHandledCallIds.removeAll()
+
+            _ = try await sendRPCRequest(method: "session/prompt", params: .object([
+                "sessionId": .string(sessionId),
+                "prompt": .array([.object(["type": .string("text"), "text": .string(flushInstruction)])]),
+            ]))
+            if let coalescer = deltaCoalescer {
+                await coalescer.flushNow()
+            }
+            await finalizePendingTools(segment: segment, isError: false)
+            let captured = await flushTurnBuffersAsAssistantMessage(segment: segment)
+
+            if let refreshedSeg = try? segmentStore.activeSegment(taskId: taskId), !refreshedSeg.handoffJson.isEmpty {
+                handoffJson = refreshedSeg.handoffJson
+                handoffNote = refreshedSeg.handoffNote
+                handoffSource = "structured"
+            } else if !captured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                handoffNote = PiTaskStreamSession.truncateAtSentenceBoundary(captured, maxLength: 320)
+                handoffSource = "fallback"
+            }
+        }
+
+        return RelayFlushCapture(
+            handoffNote: handoffNote,
+            handoffJson: handoffJson,
+            handoffSource: handoffSource,
+            tokensBeforeRelay: 0,
+            provider: lastProvider,
+            modelId: currentModelId
+        )
+    }
+
+    public func performFlushThenRelay(
+        reason: String = "manual_relay",
+        skipFlushPrompt: Bool = false
+    ) async throws -> StreamSegmentRecord {
+        guard !isTemporary else { throw PiTaskError.conflict("Promote the session before structured relay") }
+        guard !status.isBusy else {
+            throw PiTaskError.conflict("Task \(taskId) must be idle before Structured Relay.")
+        }
+        await setStatus(.relaying)
+
+        var capture = RelayFlushCapture(provider: lastProvider, modelId: currentModelId)
+        if !skipFlushPrompt, process?.isRunning == true, acpSessionId != nil {
+            if let flushed = try? await flushForCrossEngineRelay() {
+                capture = flushed
+            }
+        }
+
+        await stop()
+
+        let nextSegment = try segmentStore.sealAndRotate(
+            taskId: taskId,
+            relayReason: reason,
+            handoffNote: capture.handoffNote,
+            handoffJson: capture.handoffJson,
+            handoffSource: capture.handoffSource,
+            tokensBeforeRelay: capture.tokensBeforeRelay,
+            provider: capture.provider,
+            modelId: capture.modelId,
+            targetRuntime: .agyACP
+        )
+        self.currentSegment = nextSegment
+        await onEvent(.relayCompleted(taskId: taskId, newSegment: nextSegment))
+        await setStatus(.stopped)
+        return nextSegment
+    }
+
+    // MARK: - Wire I/O & Dispatch
+
+    private func sendRPCRequest(method: String, params: JSONValue) async throws -> JSONValue {
+        let reqId = nextRequestId
+        nextRequestId += 1
+        let frame: JSONValue = .object([
+            "jsonrpc": .string("2.0"),
+            "id": .number(Double(reqId)),
+            "method": .string(method),
+            "params": params,
+        ])
+        return try await withCheckedThrowingContinuation { cont in
+            pendingRPCRequests[reqId] = cont
+            do {
+                try sendJSONLine(frame)
+            } catch {
+                pendingRPCRequests.removeValue(forKey: reqId)
+                cont.resume(throwing: error)
+            }
+        }
+    }
+
+    private func sendJSONLine(_ value: JSONValue) throws {
+        guard let stdinHandle else {
+            throw PiTaskError.processError("ACP stdin is closed.")
+        }
+        let encoded = try CanonicalJSON.encodeCompact(value) + "\n"
+        guard let data = encoded.data(using: .utf8) else {
+            throw PiTaskError.processError("Failed to UTF-8 encode ACP JSON-RPC frame.")
+        }
+        try stdinHandle.write(contentsOf: data)
+    }
+
+    private func handleStdoutChunk(_ data: Data) async {
+        let frames = stdoutSplitter.append(data)
+        for frame in frames {
+            await processFrame(frame)
+        }
+    }
+
+    private func handleStderrChunk(_ data: Data) {
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+        stderrTail.append(text)
+        if stderrTail.count > 2000 {
+            stderrTail = String(stderrTail.suffix(2000))
+        }
+    }
+
+    private func processFrame(_ frame: Data) async {
+        guard let obj = try? JSONDecoder().decode([String: JSONValue].self, from: frame) else { return }
+
+        // 1. Response to our outgoing JSON-RPC request
+        if obj["method"] == nil, let rawId = obj["id"] {
+            let intId: Int? = {
+                if case let .number(n) = rawId { return Int(n) }
+                if case let .string(s) = rawId { return Int(s) }
+                return nil
+            }()
+            if let intId, let cont = pendingRPCRequests.removeValue(forKey: intId) {
+                if case let .object(err) = obj["error"] {
+                    let msg: String = {
+                        if case let .string(m) = err["message"] { return m }
+                        return "ACP RPC error"
+                    }()
+                    cont.resume(throwing: PiTaskError.processError(msg))
+                } else {
+                    cont.resume(returning: obj["result"] ?? .object([:]))
+                }
+            }
+            return
+        }
+
+        // 2. Incoming server request or notification
+        guard case let .string(method) = obj["method"] else { return }
+        let params: [String: JSONValue] = {
+            if case let .object(p) = obj["params"] { return p }
+            return [:]
+        }()
+
+        switch method {
+        case "session/update":
+            guard !isReplayingHistory else { return }
+            await handleSessionUpdate(params)
+
+        case "session/request_permission":
+            guard let rpcId = obj["id"] else { return }
+            await handlePermissionRequest(rpcId: rpcId, params: params)
+
+        default:
+            // If server sends an unknown request with an id, respond with method-not-found so it doesn't hang
+            if let rpcId = obj["id"] {
+                try? sendJSONLine(.object([
+                    "jsonrpc": .string("2.0"),
+                    "id": rpcId,
+                    "error": .object([
+                        "code": .number(-32601),
+                        "message": .string("Unsupported client method: \(method)"),
+                    ]),
+                ]))
+            }
+        }
+    }
+
+    private func handleSessionUpdate(_ params: [String: JSONValue]) async {
+        let updateObj: [String: JSONValue]
+        if case let .object(nested) = params["update"] {
+            updateObj = nested
+        } else {
+            updateObj = params
+        }
+
+        guard case let .string(kind) = updateObj["sessionUpdate"] else { return }
+
+        switch kind {
+        case "agent_message_chunk":
+            if let text = extractContentText(updateObj["content"]), !text.isEmpty {
+                turnTextBuffer.append(text)
+                await deltaCoalescer?.appendText(text)
+            }
+
+        case "agent_thought_chunk":
+            if let text = extractContentText(updateObj["content"]), !text.isEmpty {
+                turnThinkingBuffer.append(text)
+                await deltaCoalescer?.appendThinking(text)
+            }
+
+        case "tool_call":
+            await deltaCoalescer?.flushNow()
+            if let segment = currentSegment {
+                _ = await flushTurnBuffersAsAssistantMessage(segment: segment)
+            }
+            let callId = stringField(updateObj, "toolCallId") ?? UUID().uuidString
+            let rawTitle = stringField(updateObj, "title") ?? stringField(updateObj, "kind") ?? "tool"
+            let normalized = Self.normalizeToolName(rawTitle)
+
+            // Enforce step circuit breaker on auto-wake turns
+            toolCallsInCurrentTurn += 1
+            if isAutoWakeTurn, autoWakeMaxTurns > 0, toolCallsInCurrentTurn > autoWakeMaxTurns, !autoWakeLimitCancelled {
+                autoWakeLimitCancelled = true
+                _ = try? await abort()
+                return
+            }
+
+            activeToolNames[callId] = normalized.displayName
+            activeToolSummaries[callId] = ""
+
+            // If sideband already arrived moments earlier for this pitask tool, bind without creating a duplicate row
+            if normalized.isPiTaskTool,
+               let sbIdx = unmatchedSidebandResults.firstIndex(where: { $0.toolName == normalized.displayName })
+            {
+                let sb = unmatchedSidebandResults.remove(at: sbIdx)
+                sidebandHandledCallIds[callId] = (isError: sb.isError, summary: sb.resultJson)
+                return
+            }
+
+            pendingToolCallIds.insert(callId)
+            pendingToolCallOrder.append(callId)
+            await onEvent(.toolStarted(taskId: taskId, toolCallId: callId, toolName: normalized.displayName, isPiTaskTool: normalized.isPiTaskTool))
+
+            // Some ACP servers emit a terminal status directly on `tool_call`
+            if let statusStr = stringField(updateObj, "status")?.lowercased(),
+               Self.isTerminalToolStatus(statusStr)
+            {
+                let isErr = Self.isErrorToolStatus(statusStr)
+                let summary = extractToolOutputSummary(updateObj) ?? (isErr ? "Failed" : "Done")
+                await completeToolCall(
+                    callId: callId,
+                    displayName: normalized.displayName,
+                    isPiTaskTool: normalized.isPiTaskTool,
+                    isError: isErr,
+                    summary: summary
+                )
+            }
+
+        case "tool_call_update":
+            let callId = stringField(updateObj, "toolCallId") ?? ""
+            let rawTitle = stringField(updateObj, "title")
+            let normalized = rawTitle.map(Self.normalizeToolName)
+                ?? activeToolNames[callId].map { Self.normalizeToolName($0) }
+                ?? (displayName: "tool", isPiTaskTool: false)
+            let statusStr = (stringField(updateObj, "status") ?? "").lowercased()
+            let extracted = extractToolOutputSummary(updateObj)
+            if !callId.isEmpty {
+                activeToolNames[callId] = normalized.displayName
+                if let extracted, !extracted.isEmpty {
+                    activeToolSummaries[callId] = extracted
+                }
+            }
+            if Self.isTerminalToolStatus(statusStr) {
+                let isErr = Self.isErrorToolStatus(statusStr)
+                let cached = callId.isEmpty ? nil : activeToolSummaries[callId]
+                let summary = extracted ?? ((cached?.isEmpty == false) ? cached! : (isErr ? "Failed" : "Done"))
+                await deltaCoalescer?.flushNow()
+                await completeToolCall(
+                    callId: callId,
+                    displayName: normalized.displayName,
+                    isPiTaskTool: normalized.isPiTaskTool,
+                    isError: isErr,
+                    summary: summary
+                )
+            } else if let extracted, !extracted.isEmpty {
+                await deltaCoalescer?.appendToolUpdate(toolCallId: callId, partial: extracted)
+            }
+
+        case "config_option_update":
+            if case let .array(options) = updateObj["configOptions"] {
+                parseSessionStateResult(.object(["configOptions": .array(options)]))
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func handlePermissionRequest(rpcId: JSONValue, params: [String: JSONValue]) async {
+        await deltaCoalescer?.flushNow()
+
+        let formattedInput: String? = {
+            if case let .object(tc) = params["toolCall"] {
+                return Self.formatPermissionInput(tc["rawInput"])
+            }
+            return nil
+        }()
+        let rawTitle: String? = {
+            if case let .object(tc) = params["toolCall"] {
+                return stringField(tc, "title")
+            }
+            return nil
+        }()
+        let rawKind: String = {
+            if case let .object(tc) = params["toolCall"] {
+                return (stringField(tc, "kind") ?? "").lowercased()
+            }
+            return ""
+        }()
+
+        let title: String
+        let message: String
+        if let formattedInput, !formattedInput.isEmpty {
+            if let rawTitle, !rawTitle.isEmpty, rawTitle.trimmingCharacters(in: .whitespacesAndNewlines) != formattedInput.trimmingCharacters(in: .whitespacesAndNewlines) {
+                title = rawTitle
+            } else {
+                switch rawKind {
+                case "execute", "command", "bash", "shell":
+                    title = "执行命令权限确认"
+                case "edit", "write", "delete":
+                    title = "文件变更权限确认"
+                default:
+                    title = "操作权限确认"
+                }
+            }
+            message = formattedInput
+        } else {
+            title = (rawTitle?.isEmpty == false) ? rawTitle! : "操作权限确认"
+            message = rawKind.isEmpty ? "请确认是否允许执行该操作" : "操作类型：\(rawKind)"
+        }
+
+        var labels: [String] = []
+        var optionMap: [String: String] = [:]
+        if case let .array(opts) = params["options"] {
+            for opt in opts {
+                guard case let .object(o) = opt,
+                      let optId = stringField(o, "optionId")
+                else { continue }
+                let label = stringField(o, "name") ?? optId
+                labels.append(label)
+                optionMap[label] = optId
+            }
+        }
+
+        let reqId = "acp-perm-\(UUID().uuidString.prefix(8))"
+        let uiReq = ExtensionUIRequest(
+            id: reqId,
+            method: labels.isEmpty ? "confirm" : "permission_actions",
+            title: title,
+            message: message,
+            options: labels.isEmpty ? nil : labels
+        )
+        pendingPermissions[reqId] = (rpcId: rpcId, optionIdsByLabel: optionMap, fallbackCancel: true)
+        pendingUIRequests[reqId] = uiReq
+        await setStatus(.waitingInput)
+        await onEvent(.uiRequest(taskId: taskId, request: uiReq))
+    }
+
+    private func handleProcessExit(status code: Int32) async {
+        if let coalescer = deltaCoalescer {
+            await coalescer.flushNow()
+        }
+        let reason = stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
+        failAllPendingRequests(PiTaskError.processError(
+            reason.isEmpty ? "ACP process exited with code \(code)." : "ACP process exited (\(code)): \(reason)"
+        ))
+        pendingPermissions.removeAll()
+        pendingUIRequests.removeAll()
+        acpSessionId = nil
+        process = nil
+        stdinHandle = nil
+        if self.status != .stopped && self.status != .relaying {
+            await setStatus(.stopped)
+        }
+    }
+
+    private func failAllPendingRequests(_ error: Error) {
+        let pending = pendingRPCRequests
+        pendingRPCRequests.removeAll()
+        for (_, cont) in pending {
+            cont.resume(throwing: error)
+        }
+    }
+
+    private func setStatus(_ next: TaskStreamStatus) async {
+        guard status != next else { return }
+        status = next
+        await onEvent(.statusChanged(taskId: taskId, status: next))
+    }
+
+    private func stringField(_ obj: [String: JSONValue], _ key: String) -> String? {
+        if case let .string(s) = obj[key] { return s }
+        return nil
+    }
+
+    private func extractContentText(_ value: JSONValue?) -> String? {
+        guard let value else { return nil }
+        if case let .string(s) = value { return s }
+        if case let .object(o) = value, case let .string(s) = o["text"] { return s }
+        if case let .array(arr) = value {
+            let parts = arr.compactMap { extractContentText($0) }
+            return parts.isEmpty ? nil : parts.joined()
+        }
+        return nil
+    }
+
+    private func extractToolOutputSummary(_ obj: [String: JSONValue]) -> String? {
+        if let text = extractContentText(obj["content"]), !text.isEmpty {
+            return String(text.prefix(240))
+        }
+        if let rawOut = obj["rawOutput"], let s = try? CanonicalJSON.encodeCompact(rawOut), s != "null" && s != "{}" && s != "\"\"" {
+            return String(s.prefix(240))
+        }
+        return nil
+    }
+
+    private func flushTurnBuffersAsAssistantMessage(segment: StreamSegmentRecord) async -> String {
+        let finalText = turnTextBuffer
+        let finalThinking = turnThinkingBuffer
+        turnTextBuffer = ""
+        turnThinkingBuffer = ""
+        guard !finalText.isEmpty || !finalThinking.isEmpty else { return "" }
+        let entryId = "asst-\(UUID().uuidString.prefix(8))"
+        let ts = ISO8601Clock.nowString()
+        try? segmentStore.appendACPEvent(
+            to: segment,
+            kind: "assistant_message",
+            id: entryId,
+            payload: [
+                "text": .string(finalText),
+                "thinking": .string(finalThinking),
+            ],
+            timestamp: ts
+        )
+        await onEvent(.messageCompleted(
+            taskId: taskId,
+            role: "assistant",
+            text: finalText,
+            thinking: finalThinking,
+            usage: nil
+        ))
+        return finalText
+    }
+
+    private func completeToolCall(
+        callId: String,
+        displayName: String,
+        isPiTaskTool: Bool,
+        isError: Bool,
+        summary: String
+    ) async {
+        pendingToolCallIds.remove(callId)
+        pendingToolCallOrder.removeAll { $0 == callId }
+
+        // If MCP sideband already delivered the rich JSON capsule and persisted `mcp_tool_result`,
+        // do NOT overwrite it with ACP's generic "Done" or append a duplicate JSONL line.
+        if sidebandHandledCallIds.removeValue(forKey: callId) != nil {
+            return
+        }
+
+        // If an unmatched sideband result for this exact pitask tool arrived just before completion, consume it
+        if isPiTaskTool,
+           let sbIdx = unmatchedSidebandResults.firstIndex(where: { $0.toolName == displayName })
+        {
+            let sb = unmatchedSidebandResults.remove(at: sbIdx)
+            await onEvent(.toolCompleted(
+                taskId: taskId,
+                toolCallId: callId,
+                toolName: displayName,
+                isPiTaskTool: true,
+                isError: sb.isError,
+                resultText: sb.resultJson,
+                images: []
+            ))
+            return
+        }
+
+        if isPiTaskTool && (summary == "Done" || summary == "Failed" || summary.isEmpty) {
+            recentlyCompletedPlaceholderCalls.append((callId: callId, toolName: displayName, at: Date()))
+        }
+
+        if let segment = currentSegment {
+            try? segmentStore.appendACPEvent(
+                to: segment,
+                kind: "tool_activity",
+                id: "tool-\(callId.isEmpty ? UUID().uuidString.prefix(8).description : callId)",
+                payload: [
+                    "tool_name": .string(displayName),
+                    "summary": .string(summary),
+                    "is_pitask_tool": .bool(isPiTaskTool),
+                    "is_error": .bool(isError),
+                ]
+            )
+        }
+        await onEvent(.toolCompleted(
+            taskId: taskId,
+            toolCallId: callId,
+            toolName: displayName,
+            isPiTaskTool: isPiTaskTool,
+            isError: isError,
+            resultText: summary,
+            images: []
+        ))
+    }
+
+    private func finalizePendingTools(segment: StreamSegmentRecord, isError: Bool) async {
+        let remaining = pendingToolCallOrder.filter { pendingToolCallIds.contains($0) }
+        pendingToolCallIds.removeAll()
+        pendingToolCallOrder.removeAll()
+        for callId in remaining {
+            let name = activeToolNames[callId] ?? "tool"
+            let normalized = Self.normalizeToolName(name)
+            let cached = activeToolSummaries[callId]
+            let summary = (cached?.isEmpty == false) ? cached! : (isError ? "Failed" : "Done")
+            await completeToolCall(
+                callId: callId,
+                displayName: normalized.displayName,
+                isPiTaskTool: normalized.isPiTaskTool,
+                isError: isError,
+                summary: summary
+            )
+        }
+    }
+
+    /// Normalizes ACP MCP tool titles (e.g. `Run mcp_pitask_pitask_add_checkpoint`) into
+    /// canonical PiTask capsule tool names (`pitask_checkpoint`) so `PiTaskToolCapsuleView`
+    /// and `StreamAnchorRailView` render identically across Pi and Antigravity segments.
+    public static func normalizeToolName(_ raw: String) -> (displayName: String, isPiTaskTool: Bool) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extracted: String
+        if let range = trimmed.range(of: "mcp_pitask_pitask_") {
+            let suffix = trimmed[range.upperBound...].prefix { !$0.isWhitespace && $0 != "(" && $0 != ":" }
+            extracted = suffix.isEmpty ? trimmed : "pitask_\(suffix)"
+        } else if let range = trimmed.range(of: "mcp_pitask_") {
+            let suffix = trimmed[range.upperBound...].prefix { !$0.isWhitespace && $0 != "(" && $0 != ":" }
+            if !suffix.isEmpty {
+                extracted = suffix.hasPrefix("pitask_") ? String(suffix) : "pitask_\(suffix)"
+            } else {
+                extracted = trimmed
+            }
+        } else {
+            extracted = trimmed
+        }
+
+        if extracted.hasPrefix("pitask_") {
+            return (canonicalCapsuleToolName(for: extracted), true)
+        }
+        return (extracted.isEmpty ? "tool" : extracted, false)
+    }
+
+    /// Maps `pitask mcp` tool names to the canonical capsule tool identifiers used by
+    /// `PiTaskToolCapsuleView` and `StreamAnchorRailView`.
+    public static func canonicalCapsuleToolName(for rawName: String) -> String {
+        switch rawName {
+        case "pitask_task_brief": return "pitask_brief"
+        case "pitask_add_milestone", "pitask_update_milestone": return "pitask_milestone"
+        case "pitask_add_checkpoint", "pitask_list_checkpoints": return "pitask_checkpoint"
+        case "pitask_send_inbox": return "pitask_inbox_send"
+        case "pitask_ack_inbox": return "pitask_inbox_ack"
+        case "pitask_list_inbox": return "pitask_inbox_list"
+        case "pitask_create_list", "pitask_query_list", "pitask_upsert_list_item", "pitask_list_stats":
+            return "pitask_list"
+        case "pitask_list_todos", "pitask_add_todo", "pitask_update_todo":
+            return "pitask_todo"
+        case "pitask_list_subscriptions", "pitask_manage_subscription":
+            return "pitask_subscribe"
+        case "pitask_project_list", "pitask_project_search", "pitask_project_context", "pitask_project_path",
+             "pitask_list_projects", "pitask_get_project":
+            return "pitask_project"
+        case "pitask_list_jobs": return "pitask_job_list"
+        case "pitask_create_job": return "pitask_job_create"
+        case "pitask_manage_job": return "pitask_job_manage"
+        default:
+            return rawName
+        }
+    }
+
+    private static func isTerminalToolStatus(_ status: String) -> Bool {
+        ["completed", "done", "succeeded", "success", "failed", "error", "cancelled", "rejected"].contains(status)
+    }
+
+    private static func isErrorToolStatus(_ status: String) -> Bool {
+        ["failed", "error", "cancelled", "rejected"].contains(status)
+    }
+
+    private static func formatPermissionInput(_ rawInput: JSONValue?) -> String? {
+        guard let rawInput else { return nil }
+        if case let .object(obj) = rawInput {
+            for key in ["CommandLine", "command", "cmd"] {
+                if case let .string(cmd) = obj[key], !cmd.isEmpty {
+                    return cmd
+                }
+            }
+            for key in ["TargetFile", "Path", "path", "file_path"] {
+                if case let .string(path) = obj[key], !path.isEmpty {
+                    return path
+                }
+            }
+            if let encoded = try? CanonicalJSON.encodeCompact(rawInput), encoded != "{}" {
+                return String(encoded.prefix(300))
+            }
+        }
+        return nil
+    }
+}

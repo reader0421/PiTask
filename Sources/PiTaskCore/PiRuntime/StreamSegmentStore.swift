@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Manages `task_stream_segments` and `streams/<task-id>/segment-NNNN.jsonl` files
@@ -36,9 +37,26 @@ public final class StreamSegmentStore: Sendable {
         return try rows.first.map(decodeSegment)
     }
 
+    /// Resolves the runtime kind for a task or temporary session (defaults to `.pi`).
+    public func runtimeKind(for taskId: String) -> AgentRuntimeKind {
+        if let active = try? activeSegment(taskId: taskId) {
+            return active.runtimeKind
+        }
+        if let row = try? db.query("SELECT launch_json FROM tasks WHERE id = ?", bindings: [.text(taskId)]).first,
+           let launch = try? TaskLaunchOptions.decode(row)
+        {
+            return launch.effectiveRuntime
+        }
+        return .pi
+    }
+
     /// Returns the active segment for `taskId`, creating `segment-0001.jsonl` if none exists yet.
     @discardableResult
-    public func ensureActiveSegment(taskId: String, now: Date = Date()) throws -> StreamSegmentRecord {
+    public func ensureActiveSegment(
+        taskId: String,
+        runtime: AgentRuntimeKind? = nil,
+        now: Date = Date()
+    ) throws -> StreamSegmentRecord {
         if let existing = try activeSegment(taskId: taskId) {
             try ensureSegmentParentDir(for: existing)
             return existing
@@ -52,13 +70,21 @@ public final class StreamSegmentStore: Sendable {
                                    bindings: [.text(taskId)]).first
             let nextIndex = Int(try row?.optionalInt64("last") ?? 0) + 1
             let relPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
+            let lastSegRuntime: AgentRuntimeKind? = {
+                guard let lastRow = try? db.query(
+                    "SELECT runtime_kind FROM \(tableName) WHERE task_id = ? ORDER BY segment_index DESC LIMIT 1",
+                    bindings: [.text(taskId)]
+                ).first else { return nil }
+                return (try? lastRow.string("runtime_kind")).flatMap(AgentRuntimeKind.init(rawValue:))
+            }()
+            let resolvedRuntime = runtime ?? lastSegRuntime ?? runtimeKind(for: taskId)
             try db.execute(
                 """
                 INSERT INTO \(tableName)
-                    (task_id, segment_index, jsonl_path, relay_reason, handoff_note, tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
-                VALUES (?, ?, ?, 'initial', '', 0, '', '', 1, ?, NULL);
+                    (task_id, segment_index, jsonl_path, relay_reason, handoff_note, tokens_before_relay, provider, model_id, runtime_kind, external_session_id, is_active, created_at, sealed_at)
+                VALUES (?, ?, ?, 'initial', '', 0, '', '', ?, '', 1, ?, NULL);
                 """,
-                bindings: [.text(taskId), .integer(Int64(nextIndex)), .text(relPath), .text(ISO8601Clock.nowString(date: now))]
+                bindings: [.text(taskId), .integer(Int64(nextIndex)), .text(relPath), .text(resolvedRuntime.rawValue), .text(ISO8601Clock.nowString(date: now))]
             )
             guard let inserted = try activeSegment(taskId: taskId) else {
                 throw PiTaskError.sqliteError(code: -1, message: "Failed to create initial stream segment for \(taskId).")
@@ -67,6 +93,67 @@ public final class StreamSegmentStore: Sendable {
         }
         try ensureSegmentParentDir(for: created)
         return created
+    }
+
+    public func updateExternalSessionId(
+        segmentId: Int64,
+        taskId: String,
+        externalSessionId: String
+    ) throws {
+        try db.execute(
+            "UPDATE \(try table(taskId)) SET external_session_id = ? WHERE id = ? AND task_id = ?;",
+            bindings: [.text(externalSessionId), .integer(segmentId), .text(taskId)]
+        )
+    }
+
+    public func updateSegmentModel(
+        segmentId: Int64,
+        taskId: String,
+        provider: String,
+        modelId: String
+    ) throws {
+        try db.execute(
+            "UPDATE \(try table(taskId)) SET provider = ?, model_id = ? WHERE id = ? AND task_id = ?;",
+            bindings: [.text(provider), .text(modelId), .integer(segmentId), .text(taskId)]
+        )
+    }
+
+    /// Appends a single `pitask_acp_event` JSONL frame atomically using `O_APPEND`
+    /// so `ACPStreamSession` and sideband `pitask mcp` subprocesses never clobber writes.
+    public func appendACPEvent(
+        to segment: StreamSegmentRecord,
+        kind: String,
+        id: String,
+        payload: [String: JSONValue],
+        timestamp: String = ISO8601Clock.nowString()
+    ) throws {
+        try ensureSegmentParentDir(for: segment)
+        var obj = payload
+        obj["type"] = .string("pitask_acp_event")
+        obj["version"] = .number(1)
+        obj["kind"] = .string(kind)
+        obj["id"] = .string(id)
+        obj["timestamp"] = .string(timestamp)
+        let line = try CanonicalJSON.encodeCompact(JSONValue.object(obj)) + "\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let url = absoluteURL(for: segment)
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+        guard fd >= 0 else {
+            throw PiTaskError.ioError("Failed to open ACP segment file for append: errno=\(errno)")
+        }
+        defer { close(fd) }
+        try data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var written = 0
+            while written < rawBuf.count {
+                let n = Darwin.write(fd, base.advanced(by: written), rawBuf.count - written)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else {
+                    throw PiTaskError.ioError("Failed to write ACP segment event: errno=\(errno)")
+                }
+                written += n
+            }
+        }
     }
 
     /// Persists a structured handoff payload onto the currently active segment before rotation.
@@ -96,6 +183,7 @@ public final class StreamSegmentStore: Sendable {
     }
 
     /// Seals the current active segment with `handoffNote` and rotates to `segment-000(N+1).jsonl`.
+    /// When `targetRuntime` differs from the current segment's runtime, provider/model are cleared on the new segment.
     @discardableResult
     public func sealAndRotate(
         taskId: String,
@@ -106,6 +194,7 @@ public final class StreamSegmentStore: Sendable {
         tokensBeforeRelay: Int = 0,
         provider: String = "",
         modelId: String = "",
+        targetRuntime: AgentRuntimeKind? = nil,
         now: Date = Date()
     ) throws -> StreamSegmentRecord {
         let expected = try ensureActiveSegment(taskId: taskId, now: now)
@@ -116,6 +205,10 @@ public final class StreamSegmentStore: Sendable {
             let nextIndex = current.segmentIndex + 1
             let nextRelPath = Self.relativePath(taskId: taskId, segmentIndex: nextIndex)
             let nowStr = ISO8601Clock.nowString(date: now)
+            let nextRuntime = targetRuntime ?? current.runtimeKind
+            let switchedRuntime = nextRuntime != current.runtimeKind
+            let nextProvider = switchedRuntime ? "" : provider
+            let nextModelId = switchedRuntime ? "" : modelId
 
             let resolvedJson = !handoffJson.isEmpty ? handoffJson : current.handoffJson
             let resolvedSource: String = {
@@ -149,16 +242,17 @@ public final class StreamSegmentStore: Sendable {
             try db.execute(
                 """
                 INSERT INTO \(table(taskId))
-                    (task_id, segment_index, jsonl_path, relay_reason, handoff_note, handoff_json, handoff_source, tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
-                VALUES (?, ?, ?, ?, '', '', '', 0, ?, ?, 1, ?, NULL);
+                    (task_id, segment_index, jsonl_path, relay_reason, handoff_note, handoff_json, handoff_source, tokens_before_relay, provider, model_id, runtime_kind, external_session_id, is_active, created_at, sealed_at)
+                VALUES (?, ?, ?, ?, '', '', '', 0, ?, ?, ?, '', 1, ?, NULL);
                 """,
                 bindings: [
                     .text(taskId),
                     .integer(Int64(nextIndex)),
                     .text(nextRelPath),
                     .text(relayReason),
-                    .text(provider),
-                    .text(modelId),
+                    .text(nextProvider),
+                    .text(nextModelId),
+                    .text(nextRuntime.rawValue),
                     .text(nowStr),
                 ]
             )
@@ -206,14 +300,45 @@ public final class StreamSegmentStore: Sendable {
             let start = entries.count
             var injectedPreview = ""
             if part.byteCount > 0 {
+                var segmentEntries: [StreamTimelineEntry] = []
+                var richSidebandTools = Set<String>()
                 try forEachSessionLine(in: seg, byteLimit: part.byteCount) { lineNo, obj in
                     if idx > 0, lineNo < 12, injectedPreview.isEmpty {
                         injectedPreview = extractInitialInjectedContext(from: obj)
                     }
                     if let entry = parseSessionLine(obj, segmentIndex: seg.segmentIndex, lineNo: lineNo) {
-                        entries.append(entry)
+                        if case .string("pitask_acp_event") = obj["type"],
+                           case let .string(kind) = obj["kind"]
+                        {
+                            if kind == "mcp_tool_result",
+                               case let .toolActivity(_, _, toolName, _, true, _, _, _) = entry
+                            {
+                                // Replace an immediately preceding placeholder tool_activity for the same pitask tool
+                                if let lastIdx = segmentEntries.lastIndex(where: { existing in
+                                    if case let .toolActivity(_, _, prevName, prevSummary, true, _, _, _) = existing {
+                                        return prevName == toolName && Self.isPlaceholderToolSummary(prevSummary)
+                                    }
+                                    return false
+                                }), segmentEntries.count - lastIdx <= 3 {
+                                    segmentEntries[lastIdx] = entry
+                                    richSidebandTools.insert(toolName)
+                                    return
+                                }
+                                richSidebandTools.insert(toolName)
+                            } else if kind == "tool_activity",
+                                      case let .toolActivity(_, _, toolName, summary, true, _, _, _) = entry,
+                                      Self.isPlaceholderToolSummary(summary),
+                                      richSidebandTools.contains(toolName)
+                            {
+                                // Skip generic ACP placeholder when rich sideband MCP capsule was already recorded
+                                richSidebandTools.remove(toolName)
+                                return
+                            }
+                        }
+                        segmentEntries.append(entry)
                     }
                 }
+                entries.append(contentsOf: segmentEntries)
             }
             if idx > 0 {
                 let prev = snapshot.parts[idx - 1].segment
@@ -243,7 +368,18 @@ public final class StreamSegmentStore: Sendable {
         }
     }
 
+    private static func isPlaceholderToolSummary(_ summary: String) -> Bool {
+        let t = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty || t == "Done" || t == "Failed" || t == "Running…"
+    }
+
     private func extractInitialInjectedContext(from obj: [String: JSONValue]) -> String {
+        if case .string("pitask_acp_event") = obj["type"],
+           case .string("injected_context") = obj["kind"],
+           case let .string(text) = obj["text"]
+        {
+            return String(text.prefix(4000))
+        }
         guard case .string("message") = obj["type"],
               case let .object(message) = obj["message"],
               case .string("system") = message["role"] else { return "" }
@@ -299,6 +435,49 @@ public final class StreamSegmentStore: Sendable {
                 summary: String(summary.prefix(8000)),
                 timestamp: ts
             )
+        }
+
+        if type == "pitask_acp_event" {
+            guard case let .string(kind) = obj["kind"] else { return nil }
+            let ts: String = {
+                if case let .string(t) = obj["timestamp"] { return t }
+                return ""
+            }()
+            let entryId: String = {
+                if case let .string(id) = obj["id"], !id.isEmpty { return "seg\(segmentIndex)-\(id)" }
+                return "seg\(segmentIndex)-acp-\(lineNo)"
+            }()
+            switch kind {
+            case "user_message":
+                guard case let .string(text) = obj["text"] else { return nil }
+                return .message(id: entryId, segmentIndex: segmentIndex, role: "user", text: text, thinking: "", images: [], timestamp: ts)
+            case "assistant_message":
+                let text: String = { if case let .string(s) = obj["text"] { return s }; return "" }()
+                let thinking: String = { if case let .string(s) = obj["thinking"] { return s }; return "" }()
+                guard !text.isEmpty || !thinking.isEmpty else { return nil }
+                return .message(id: entryId, segmentIndex: segmentIndex, role: "assistant", text: text, thinking: thinking, images: [], timestamp: ts)
+            case "error":
+                let text: String = { if case let .string(s) = obj["text"] { return s }; return "" }()
+                guard !text.isEmpty else { return nil }
+                return .message(id: entryId, segmentIndex: segmentIndex, role: "error", text: text, thinking: "", images: [], timestamp: ts)
+            case "notice":
+                let text: String = { if case let .string(s) = obj["text"] { return s }; return "" }()
+                let level: String = { if case let .string(s) = obj["level"] { return s }; return "info" }()
+                guard !text.isEmpty else { return nil }
+                return .message(id: entryId, segmentIndex: segmentIndex, role: "notice", text: text, thinking: level, images: [], timestamp: ts)
+            case "tool_activity", "mcp_tool_result":
+                let toolName: String = { if case let .string(s) = obj["tool_name"], !s.isEmpty { return s }; return "tool" }()
+                let summary: String = { if case let .string(s) = obj["summary"] { return s }; return "" }()
+                let isPiTask: Bool = {
+                    if kind == "mcp_tool_result" { return true }
+                    if case let .bool(b) = obj["is_pitask_tool"] { return b }
+                    return toolName.hasPrefix("pitask_")
+                }()
+                let isError: Bool = { if case let .bool(b) = obj["is_error"] { return b }; return false }()
+                return .toolActivity(id: entryId, segmentIndex: segmentIndex, toolName: toolName, summary: String(summary.prefix(24_000)), isPiTaskTool: isPiTask, isError: isError, images: [], timestamp: ts)
+            default:
+                return nil
+            }
         }
 
         guard type == "message" else {
@@ -469,6 +648,8 @@ public final class StreamSegmentStore: Sendable {
             tokensBeforeRelay: try row.int("tokens_before_relay"),
             provider: try row.string("provider"),
             modelId: try row.string("model_id"),
+            runtimeKind: (try? row.string("runtime_kind")).flatMap(AgentRuntimeKind.init(rawValue:)) ?? .pi,
+            externalSessionId: (try? row.string("external_session_id")) ?? "",
             isActive: try row.bool("is_active"),
             createdAt: try row.string("created_at"),
             sealedAt: try row.optionalString("sealed_at")
@@ -601,6 +782,71 @@ public final class StreamSegmentStore: Sendable {
         try? forEachSessionLine(in: seg) { lineNo, obj in
             if case let .string(type) = obj["type"], type == "compaction" || type == "auto_compaction" {
                 visibleStart = results.count
+                return
+            }
+            if case .string("pitask_acp_event") = obj["type"],
+               case let .string(kind) = obj["kind"]
+            {
+                let ts: String = { if case let .string(t) = obj["timestamp"] { return t }; return "" }()
+                let baseId: String = {
+                    if case let .string(id) = obj["id"], !id.isEmpty { return id }
+                    return "acp-\(lineNo)"
+                }()
+                switch kind {
+                case "user_message":
+                    guard case let .string(rawText) = obj["text"] else { return }
+                    let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return }
+                    if text.hasPrefix("[PiTask Structured Relay")
+                        || text.hasPrefix("[PiTask Inbox Auto-Wake]")
+                        || text.hasPrefix("[PiTask Auto-Wake]")
+                    {
+                        return
+                    }
+                    results.append(IndexedHistoryEntry(
+                        segment: seg.segmentIndex,
+                        entryId: baseId,
+                        timestamp: ts,
+                        role: "user",
+                        tool: nil,
+                        visibleToModel: false,
+                        content: text
+                    ))
+                case "assistant_message":
+                    guard case let .string(rawText) = obj["text"] else { return }
+                    let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return }
+                    results.append(IndexedHistoryEntry(
+                        segment: seg.segmentIndex,
+                        entryId: baseId,
+                        timestamp: ts,
+                        role: "assistant",
+                        tool: nil,
+                        visibleToModel: false,
+                        content: text
+                    ))
+                case "mcp_tool_result", "tool_activity":
+                    let toolName: String = { if case let .string(n) = obj["tool_name"], !n.isEmpty { return n }; return "tool" }()
+                    let summary: String = { if case let .string(s) = obj["summary"] { return s.trimmingCharacters(in: .whitespacesAndNewlines) }; return "" }()
+                    guard !summary.isEmpty else { return }
+                    if kind == "tool_activity",
+                       (obj["is_pitask_tool"] == .bool(true) || toolName.hasPrefix("pitask_")),
+                       Self.isPlaceholderToolSummary(summary)
+                    {
+                        return
+                    }
+                    results.append(IndexedHistoryEntry(
+                        segment: seg.segmentIndex,
+                        entryId: baseId,
+                        timestamp: ts,
+                        role: "tool_result",
+                        tool: toolName,
+                        visibleToModel: false,
+                        content: summary
+                    ))
+                default:
+                    return
+                }
                 return
             }
             guard case let .string(type) = obj["type"], type == "message",

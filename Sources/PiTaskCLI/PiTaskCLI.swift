@@ -77,7 +77,21 @@ struct PiTaskCLI {
             try await JobCommands.handle(parsed, env: env)
         case "mcp":
             let env = try makeEnvironment(parsed)
-            MCPServer(env: env).runStdioLoop()
+            let procEnv = ProcessInfo.processInfo.environment
+            let scopedTask = parsed.option("task")
+                ?? parsed.option("scoped-task")
+                ?? procEnv["PITASK_TASK_ID"]
+                ?? procEnv["PITASK_MCP_SCOPED_TASK_ID"]
+            let scopedSession = parsed.option("session")
+                ?? procEnv["PITASK_SESSION_ID"]
+            let tempReadOnly = parsed.hasFlag("temporary-readonly")
+                || procEnv["PITASK_MCP_TEMPORARY_READONLY"] == "1"
+            let scope = MCPServerScope(
+                scopedTaskId: scopedTask?.isEmpty == true ? nil : scopedTask,
+                scopedSessionId: scopedSession?.isEmpty == true ? nil : scopedSession,
+                readOnlyTemporary: tempReadOnly
+            )
+            MCPServer(env: env, scope: scope).runStdioLoop()
         case "open":
             try OpenCommands.handle(parsed)
         default:
@@ -157,6 +171,10 @@ struct PiTaskCLI {
             print("  Pi Binary:    \(report.piBinaryResolved ?? "not found (configured: \(report.piBinaryConfigured))")")
             if let version = report.piVersion {
                 print("  Pi Version:   \(version)")
+            }
+            print("  Agy Binary:   \(report.agyBinaryResolved ?? "not found (configured: \(report.agyBinaryConfigured))")")
+            if let agyVer = report.agyVersion {
+                print("  Agy Version:  \(agyVer)")
             }
             if let audit = report.harnessAudit {
                 print("\nHarness Audit:")

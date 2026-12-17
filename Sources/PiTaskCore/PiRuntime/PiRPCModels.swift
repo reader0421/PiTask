@@ -111,6 +111,8 @@ public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
     public var tokensBeforeRelay: Int
     public var provider: String
     public var modelId: String
+    public var runtimeKind: AgentRuntimeKind
+    public var externalSessionId: String
     public var isActive: Bool
     public var createdAt: String
     public var sealedAt: String?
@@ -127,6 +129,8 @@ public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
         tokensBeforeRelay: Int,
         provider: String,
         modelId: String,
+        runtimeKind: AgentRuntimeKind = .pi,
+        externalSessionId: String = "",
         isActive: Bool,
         createdAt: String,
         sealedAt: String?
@@ -142,6 +146,8 @@ public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
         self.tokensBeforeRelay = tokensBeforeRelay
         self.provider = provider
         self.modelId = modelId
+        self.runtimeKind = runtimeKind
+        self.externalSessionId = externalSessionId
         self.isActive = isActive
         self.createdAt = createdAt
         self.sealedAt = sealedAt
@@ -166,6 +172,8 @@ public struct StreamSegmentRecord: Codable, Sendable, Equatable, Identifiable {
         case tokensBeforeRelay = "tokens_before_relay"
         case provider
         case modelId = "model_id"
+        case runtimeKind = "runtime_kind"
+        case externalSessionId = "external_session_id"
         case isActive = "is_active"
         case createdAt = "created_at"
         case sealedAt = "sealed_at"
@@ -312,7 +320,7 @@ public struct ExtensionUIRequest: Codable, Sendable, Equatable, Identifiable {
 
     public var isBlocking: Bool {
         switch method {
-        case "confirm", "select", "input", "editor":
+        case "confirm", "select", "input", "editor", "permission_actions":
             return true
         default:
             return false

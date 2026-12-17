@@ -125,12 +125,27 @@ struct TaskTreeSidebarView: View {
                     .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
                 }
                 Spacer(minLength: 0)
-                Button { appState.createTemporarySession() } label: {
+                Menu {
+                    Button {
+                        appState.createTemporarySession(runtime: .pi)
+                    } label: {
+                        Label(L10n.t("新建 Pi 临时会话 (⇧⌘N)", "New Pi Temporary Session (⇧⌘N)"), systemImage: "bubble.left")
+                    }
+                    Button {
+                        appState.createTemporarySession(runtime: .agyACP)
+                    } label: {
+                        Label(L10n.t("新建 Antigravity (ACP) 临时会话", "New Antigravity (ACP) Temporary Session"), systemImage: "sparkles")
+                    }
+                } label: {
                     Image(systemName: "plus.bubble").frame(width: 16, height: 16)
+                } primaryAction: {
+                    appState.createTemporarySession(runtime: .pi)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .buttonStyle(PiTaskGhostButtonStyle())
                 .accessibilityLabel(L10n.catalog("New Temporary Session"))
-                .help(L10n.catalog("New Temporary Session") + " (⇧⌘N)")
+                .help(L10n.t("单击新建 Pi 临时会话 (⇧⌘N)，长按可选 Antigravity (ACP)", "Click for Pi Temporary Session (⇧⌘N), hold for Antigravity (ACP)"))
                 Button {
                     newTaskParentId = nil
                     showNewTaskSheet = true
@@ -867,6 +882,7 @@ private struct CreateTaskSheetView: View {
     @State private var parentId = ""
     @State private var selectedProjectId = ""
     @State private var status: TaskStatus = .active
+    @State private var selectedRuntime: AgentRuntimeKind = .pi
     @State private var modelChoice = ""
     @State private var provider = ""
     @State private var model = ""
@@ -875,39 +891,62 @@ private struct CreateTaskSheetView: View {
     @State private var parentError: String?
 
     private var launch: TaskLaunchOptions {
-        let level = thinking.isEmpty ? nil : thinking
-        if modelChoice.isEmpty { return .init(thinking: level) }
-        if modelChoice == "inherit" {
-            return .init(provider: parentModel?.provider ?? "", model: parentModel?.modelId ?? "", thinking: level)
+        if selectedRuntime == .agyACP {
+            return .init(runtime: .agyACP)
         }
-        if modelChoice == "custom" { return .init(provider: provider, model: model, thinking: level) }
+        let level = thinking.isEmpty ? nil : thinking
+        if modelChoice.isEmpty { return .init(runtime: .pi, thinking: level) }
+        if modelChoice == "inherit" {
+            return .init(runtime: .pi, provider: parentModel?.provider ?? "", model: parentModel?.modelId ?? "", thinking: level)
+        }
+        if modelChoice == "custom" { return .init(runtime: .pi, provider: provider, model: model, thinking: level) }
         let selected = appState.availableModels.first { $0.id == modelChoice }
-        return .init(provider: selected?.provider ?? "", model: selected?.modelId ?? "", thinking: level)
+        return .init(runtime: .pi, provider: selected?.provider ?? "", model: selected?.modelId ?? "", thinking: level)
     }
 
     private var modelControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Picker(L10n.t("执行模型", "Model"), selection: $modelChoice) {
-                    Text(L10n.t("全局默认", "Pi default")).tag("")
-                    if !parentId.isEmpty { Text(L10n.t("继承父任务模型", "Use parent model")).tag("inherit") }
-                    ForEach(appState.availableModels) { item in Text(item.id).tag(item.id) }
-                    Text(L10n.t("手动指定…", "Enter manually…")).tag("custom")
-                }
-                Picker(L10n.t("推理等级", "Thinking"), selection: $thinking) {
-                    Text(L10n.t("默认", "Default")).tag("")
-                    ForEach(ThinkingLevel.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
-                }.frame(width: 150)
+        VStack(alignment: .leading, spacing: 8) {
+            PiTaskFormField(L10n.t("运行时引擎", "Runtime")) {
+                PiTaskSegmentedBar(
+                    selection: $selectedRuntime,
+                    items: [
+                        PiTaskSegmentedItem(AgentRuntimeKind.pi, title: "Pi"),
+                        PiTaskSegmentedItem(AgentRuntimeKind.agyACP, title: "Antigravity (ACP)"),
+                    ],
+                    compact: true
+                )
             }
-            if modelChoice == "custom" {
+
+            if selectedRuntime == .agyACP {
+                Text(L10n.t(
+                    "使用本机 agy acp --stdio 启动会话，模型与思考档位将在会话建立后按实时协商列表切换；后续也可通过结构化接力随时与 Pi 互切。",
+                    "Starts via local `agy acp --stdio`. Model and thinking level switch from negotiated options once started; can relay to/from Pi anytime."
+                ))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            } else {
                 HStack {
-                    PiTaskTextField("Provider", text: $provider)
-                    PiTaskTextField("Model ID", text: $model)
+                    Picker(L10n.t("执行模型", "Model"), selection: $modelChoice) {
+                        Text(L10n.t("全局默认", "Pi default")).tag("")
+                        if !parentId.isEmpty { Text(L10n.t("继承父任务模型", "Use parent model")).tag("inherit") }
+                        ForEach(appState.availableModels) { item in Text(item.id).tag(item.id) }
+                        Text(L10n.t("手动指定…", "Enter manually…")).tag("custom")
+                    }
+                    Picker(L10n.t("推理等级", "Thinking"), selection: $thinking) {
+                        Text(L10n.t("默认", "Default")).tag("")
+                        ForEach(ThinkingLevel.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                    }.frame(width: 150)
                 }
-            } else if modelChoice == "inherit" {
-                if let parentError { Text(parentError).foregroundStyle(.red) }
-                else if let parentModel { Text(parentModel.provider + "/" + parentModel.modelId).font(.caption) }
-                else { ProgressView().controlSize(.small) }
+                if modelChoice == "custom" {
+                    HStack {
+                        PiTaskTextField("Provider", text: $provider)
+                        PiTaskTextField("Model ID", text: $model)
+                    }
+                } else if modelChoice == "inherit" {
+                    if let parentError { Text(parentError).foregroundStyle(.red) }
+                    else if let parentModel { Text(parentModel.provider + "/" + parentModel.modelId).font(.caption) }
+                    else { ProgressView().controlSize(.small) }
+                }
             }
         }
         .onChange(of: parentId) { _, _ in

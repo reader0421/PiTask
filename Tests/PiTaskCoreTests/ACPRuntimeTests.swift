@@ -1,0 +1,968 @@
+import Foundation
+import Testing
+@testable import PiTaskCore
+
+@Suite("ACP Runtime, Unified Driver & Deep Integration Tests")
+struct ACPRuntimeTests {
+    private func makeTempEnv() throws -> (PiTaskEnvironment, URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-acp-tests-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let paths = PiTaskPaths(
+            dataDir: root.appendingPathComponent("data", isDirectory: true),
+            appSupportDir: root.appendingPathComponent("support", isDirectory: true),
+            cacheDir: root.appendingPathComponent("cache", isDirectory: true)
+        )
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        return (env, root)
+    }
+
+    private func writeMockACPScript(in dir: URL, name: String = "mock-acp.py") throws -> URL {
+        let scriptURL = dir.appendingPathComponent(name)
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, time
+        \(recordPythonPID)
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+            sys.stdout.flush()
+
+        session_id = "acp-mock-session-1"
+        current_model = "gemini-4-neon"
+        current_thinking = "high"
+        prompt_count = 0
+
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            method = msg.get("method")
+            req_id = msg.get("id")
+            params = msg.get("params") or {}
+
+            if method == "initialize":
+                send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {
+                            "loadSession": True,
+                            "sessionCapabilities": {"resume": {}, "load": {}},
+                            "_meta": {"antigravity": {"systemPrompt": {"append": True}}}
+                        }
+                    }
+                })
+            elif method == "session/new":
+                mcp_servers = params.get("mcpServers") or []
+                with open(os.path.join(os.getcwd(), "acp_new_params.json"), "w", encoding="utf-8") as f:
+                    json.dump({
+                        "cwd": os.getcwd(),
+                        "argv": sys.argv[1:],
+                        "mcpServers": mcp_servers,
+                        "meta": params.get("_meta"),
+                    }, f)
+                send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "sessionId": session_id,
+                        "models": {
+                            "currentModelId": "gemini-4-neon-high",
+                            "availableModels": [
+                                {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+                                {"modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"}
+                            ]
+                        },
+                        "configOptions": [
+                            {
+                                "id": "model",
+                                "name": "Model",
+                                "category": "model",
+                                "type": "select",
+                                "currentValue": current_model,
+                                "options": [
+                                    {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                                    {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"}
+                                ]
+                            },
+                            {
+                                "id": "thought_level",
+                                "name": "Thinking Level",
+                                "category": "thought_level",
+                                "type": "select",
+                                "currentValue": current_thinking,
+                                "options": [
+                                    {"value": "low", "name": "Low"},
+                                    {"value": "medium", "name": "Medium"},
+                                    {"value": "high", "name": "High"}
+                                ]
+                            }
+                        ]
+                    }
+                })
+            elif method == "session/resume":
+                if params.get("sessionId") == "acp-mock-session-1":
+                    send({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "sessionId": "acp-mock-session-1",
+                            "configOptions": [
+                                {
+                                    "id": "model",
+                                    "name": "Model",
+                                    "category": "model",
+                                    "type": "select",
+                                    "currentValue": current_model,
+                                    "options": [
+                                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                                        {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"}
+                                    ]
+                                },
+                                {
+                                    "id": "thought_level",
+                                    "name": "Thinking Level",
+                                    "category": "thought_level",
+                                    "type": "select",
+                                    "currentValue": current_thinking,
+                                    "options": [
+                                        {"value": "low", "name": "Low"},
+                                        {"value": "medium", "name": "Medium"},
+                                        {"value": "high", "name": "High"}
+                                    ]
+                                }
+                            ]
+                        }
+                    })
+                else:
+                    send({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32001, "message": "Session not found"}
+                    })
+            elif method == "session/set_model":
+                current_model = params.get("modelId", current_model)
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"models": {"currentModelId": current_model}}})
+            elif method == "session/set_config_option":
+                if params.get("configId") == "model":
+                    current_model = params.get("value", current_model)
+                elif params.get("configId") == "thought_level":
+                    current_thinking = params.get("value", current_thinking)
+                send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+            elif method == "session/prompt":
+                prompt_count += 1
+                blocks = params.get("prompt") or []
+                prompt_text = ""
+                for b in blocks:
+                    if isinstance(b, dict) and b.get("type") == "text":
+                        prompt_text += b.get("text", "")
+
+                if "DELAY_TURN" in prompt_text:
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": f"turn-{prompt_count}-start "}
+                            }
+                        }
+                    })
+                    time.sleep(0.35)
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "done"}
+                            }
+                        }
+                    })
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                    continue
+
+                if "ASK_PERMISSION" in prompt_text:
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_thought_chunk",
+                                "content": {"type": "text", "text": "Checking task context..."}
+                            }
+                        }
+                    })
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-1",
+                                "title": "Run mcp_pitask_pitask_task_brief",
+                                "kind": "read"
+                            }
+                        }
+                    })
+                    send({
+                        "jsonrpc": "2.0",
+                        "id": "perm-1",
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": session_id,
+                            "toolCall": {
+                                "toolCallId": "tc-1",
+                                "title": "Run check",
+                                "kind": "execute",
+                                "rawInput": {"CommandLine": "swift test --filter ACPRuntimeTests"}
+                            },
+                            "options": [
+                                {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                                {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
+                            ]
+                        }
+                    })
+                    perm_raw = sys.stdin.readline()
+                    perm_resp = json.loads(perm_raw)
+                    outcome = ((perm_resp.get("result") or {}).get("outcome") or {}).get("optionId", "cancelled")
+
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": "tc-1",
+                                "title": "Run mcp_pitask_pitask_task_brief",
+                                "status": "completed"
+                            }
+                        }
+                    })
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": f"ACP reply ({current_model}/{current_thinking}/{outcome})"}
+                            }
+                        }
+                    })
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                    continue
+
+                # Default quick echo turn (supports Unicode U+2028/U+2029 framing check too)
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": f"ACP-TURN-{prompt_count}: {prompt_text}"}
+                        }
+                    }
+                })
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    private func writeMockPiScript(in dir: URL, name: String = "mock-pi.py") throws -> URL {
+        let scriptURL = dir.appendingPathComponent(name)
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys
+        \(recordPythonPID)
+
+        session_path = None
+        for i, arg in enumerate(sys.argv):
+            if arg == "--session" and i + 1 < len(sys.argv):
+                session_path = sys.argv[i + 1]
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+            sys.stdout.flush()
+
+        def append_jsonl(obj):
+            if not session_path:
+                return
+            os.makedirs(os.path.dirname(session_path), exist_ok=True)
+            with open(session_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            cmd = json.loads(line)
+            ctype = cmd.get("type")
+            cid = cmd.get("id")
+            if ctype == "get_state":
+                send({
+                    "id": cid, "type": "response", "command": "get_state", "success": True,
+                    "data": {
+                        "model": {"provider": "anthropic", "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "contextWindow": 200000},
+                        "thinkingLevel": "medium", "autoCompactionEnabled": True, "isCompacting": False
+                    }
+                })
+            elif ctype == "prompt":
+                msg = cmd.get("message", "")
+                send({"id": cid, "type": "response", "command": "prompt", "success": True})
+                send({"type": "agent_start"})
+                send({"type": "turn_start"})
+                reply = f"PI-REPLY: {msg[:80]}"
+                append_jsonl({"type": "message", "id": "pi-u-1", "timestamp": "2026-12-17T10:00:00Z", "message": {"role": "user", "content": msg}})
+                append_jsonl({"type": "message", "id": "pi-a-1", "timestamp": "2026-12-17T10:00:01Z", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}})
+                send({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}})
+                send({"type": "turn_end"})
+                send({"type": "agent_end"})
+                send({"type": "agent_settled"})
+            elif ctype == "switch_session":
+                session_path = cmd.get("sessionPath", session_path)
+                send({"id": cid, "type": "response", "command": "switch_session", "success": True, "data": {"cancelled": False}})
+            else:
+                send({"id": cid, "type": "response", "command": ctype or "", "success": True, "data": {}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    // MARK: - 1. Handshake, --add-dir, Scoped MCP, Orthogonal ConfigOptions, Permission Card & Single-Flight Resume
+
+    @Test("Mock ACP: single-flight handshake, --add-dir, scoped MCP, model/thinking switch, permission card, and resume")
+    func mockACPHandshakePermissionAndResume() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let repoDir = root.appendingPathComponent("bound-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let project = try env.projects.create(slug: "demo-proj", name: "Demo Project")
+        _ = try env.projects.addRepository(to: project.id, slug: "backend", path: repoDir.path)
+
+        let task = try env.tasks.createTask(
+            title: "ACP Lifecycle Test",
+            projectId: project.id,
+            projectSlug: project.slug,
+            launch: TaskLaunchOptions(runtime: .agyACP)
+        )
+        let mockScript = try writeMockACPScript(in: root)
+
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, extraDirs in
+                var args = [mockScript.path]
+                for dir in extraDirs {
+                    args.append(contentsOf: ["--add-dir", dir])
+                }
+                return args
+            }
+        )
+
+        #expect(manager.segmentStore.runtimeKind(for: task.id) == .agyACP)
+
+        let stream = await manager.subscribe()
+        let eventCollector = Task { () -> (sawPermission: Bool, sawWaitingStatus: Bool, endedText: String) in
+            var sawPermission = false
+            var sawWaitingStatus = false
+            var endedText = ""
+            for await event in stream {
+                switch event {
+                case let .statusChanged(tid, st) where tid == task.id && st == .waitingInput:
+                    sawWaitingStatus = true
+                case let .uiRequest(tid, req) where tid == task.id:
+                    #expect(req.isBlocking)
+                    #expect(req.method == "permission_actions")
+                    #expect(req.message?.contains("swift test") == true)
+                    sawPermission = true
+                    if let sess = await manager.existingSession(for: task.id) {
+                        try? await sess.respondToUIRequest(ExtensionUIResponse(id: req.id, value: "Allow once"))
+                    }
+                case let .agentEnded(tid, _, finalText, _) where tid == task.id:
+                    endedText = finalText
+                    return (sawPermission, sawWaitingStatus, endedText)
+                default:
+                    break
+                }
+            }
+            return (sawPermission, sawWaitingStatus, endedText)
+        }
+
+        let session = try await manager.session(for: task.id)
+        #expect(session.runtimeKind == .agyACP)
+        #expect(session.supportsMidTurnSteer == false)
+
+        // Single-flight concurrent startIfNeeded calls coalesce onto one handshake
+        async let modelsReq = session.getAvailableModels()
+        async let snapReq = session.getStateSnapshot()
+        let (models, initialSnap) = try await (modelsReq, snapReq)
+        #expect(models.map(\.modelId) == ["gemini-4-neon", "gemini-4-carbon"])
+        #expect(initialSnap.modelId == "gemini-4-neon")
+        #expect(initialSnap.thinkingLevel == .high)
+
+        // Orthogonal model & thinking switch via configOptions
+        _ = try await session.setModel(provider: "antigravity", modelId: "gemini-4-carbon")
+        _ = try await session.setThinkingLevel(.low)
+        let snap = try await session.getStateSnapshot()
+        #expect(snap.modelId == "gemini-4-carbon")
+        #expect(snap.thinkingLevel == .low)
+
+        // Steer honestly rejects rather than faking
+        do {
+            _ = try await session.steer("mid-turn")
+            Issue.record("ACP steer should reject instead of faking")
+        } catch {
+            #expect(error.localizedDescription.contains("ACP"))
+        }
+
+        // Send prompt triggering permission_actions and completion
+        _ = try await session.prompt("ASK_PERMISSION verify flow")
+        let collected = await eventCollector.value
+        #expect(collected.sawPermission)
+        #expect(collected.sawWaitingStatus)
+        #expect(collected.endedText == "ACP reply (gemini-4-carbon/low/allow_once)")
+
+        // Verify --add-dir, --task <id>, PITASK_TASK_ID, and TaskBrief context injection
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let paramsData = try Data(contentsOf: taskDir.appendingPathComponent("acp_new_params.json"))
+        let paramsText = String(data: paramsData, encoding: .utf8) ?? ""
+        #expect(paramsText.contains("--add-dir"))
+        #expect(paramsText.contains(repoDir.path))
+        #expect(paramsText.contains("--task"))
+        #expect(paramsText.contains(task.id))
+        #expect(paramsText.contains("PITASK_TASK_ID"))
+        #expect(paramsText.contains("PiTask Structured Task Context"))
+        #expect(paramsText.contains("backend"))
+
+        // Verify external_session_id & timeline normalization (mcp_pitask_pitask_task_brief -> pitask_brief)
+        let activeSeg = try manager.segmentStore.activeSegment(taskId: task.id)
+        #expect(activeSeg?.runtimeKind == .agyACP)
+        #expect(activeSeg?.externalSessionId == "acp-mock-session-1")
+
+        let timeline = try manager.segmentStore.loadSplicedTimeline(taskId: task.id)
+        #expect(timeline.contains { if case let .toolActivity(_, _, name, _, isPiTask, _, _, _) = $0 { return name == "pitask_brief" && isPiTask }; return false })
+
+        // Stop + restart uses session/resume cleanly under concurrent startup calls
+        await manager.stopSession(taskId: task.id)
+        let resumedSession = try await manager.session(for: task.id)
+        async let concurrentSnap = resumedSession.getStateSnapshot()
+        async let concurrentModels = resumedSession.getAvailableModels()
+        let (_, resumedModels) = try await (concurrentSnap, concurrentModels)
+        #expect(resumedModels.map(\.modelId) == ["gemini-4-neon", "gemini-4-carbon"])
+
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 2. Closed Loop A: Scoped MCP Ownership, Compact Budget & Sideband Capsule Relay (Zero Duplicates)
+
+    @Test("Closed Loop A: task-scoped MCP ownership, <20k token budget, and sideband capsule relay without duplicates")
+    func scopedMCPOwnershipAndSidebandCapsuleRelay() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let taskA = try env.tasks.createTask(title: "Scoped Task A", launch: TaskLaunchOptions(runtime: .agyACP))
+        let taskB = try env.tasks.createTask(title: "Scoped Task B", launch: TaskLaunchOptions(runtime: .agyACP))
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        _ = try segStore.ensureActiveSegment(taskId: taskA.id, runtime: .agyACP)
+
+        // Bind a secret slot to taskB to verify taskA cannot execute it
+        let slotB = try env.secrets.requestSlot(id: "slot-b", title: "B Secret", scope: .task, taskId: taskB.id, fields: [.init(key: "TOKEN", label: "TOKEN")])
+        _ = try env.secrets.saveHumanInput(id: slotB.id, values: ["TOKEN": "secret-val-b"])
+
+        // Create an inbox item on taskB to verify taskA cannot ack it
+        let inboxB = try env.tasks.sendInbox(toTaskId: taskB.id, fromTaskId: "external", kind: .report, summary: "B msg", level: .ok)
+
+        let scopedServer = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: taskA.id))
+
+        // 1. tools/list in task-scoped mode stays compact (< 20k eager MCP budget)
+        let listReq = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.utf8)
+        let listResp = try #require(scopedServer.handleRequestData(listReq))
+        let listText = String(data: listResp, encoding: .utf8) ?? ""
+        // ~4 chars/token -> 20k tokens is ~80k chars; our curated schema should be well under 16k chars (~4k tokens)
+        #expect(listText.count < 16_000)
+        #expect(listText.contains("pitask_handoff"))
+        #expect(listText.contains("pitask_subtask_spawn"))
+        #expect(listText.contains("pitask_secret_request"))
+
+        // 2. Ownership enforcement: reject cross-task reads, writes, inbox acks, and secret_exec
+        for (reqId, tool, args) in [
+            (2, "pitask_task_brief", #"{"task_id":"\#(taskB.id)"}"#),
+            (3, "pitask_add_checkpoint", #"{"task_id":"\#(taskB.id)","summary":"forged"}"#),
+            (4, "pitask_ack_inbox", #"{"inbox_id":\#(inboxB.message.id)}"#),
+            (5, "pitask_secret_exec", #"{"slot_id":"slot-b","command":["echo","hi"]}"#),
+        ] {
+            let payload = #"{"jsonrpc":"2.0","id":\#(reqId),"method":"tools/call","params":{"name":"\#(tool)","arguments":\#(args)}}"#
+            let resp = try #require(scopedServer.handleRequestData(Data(payload.utf8)))
+            let text = String(data: resp, encoding: .utf8) ?? ""
+            #expect(text.contains("Access denied"), "Expected Access denied for \(tool)")
+        }
+
+        // 3. Temporary session read-only scope only exposes project discovery tools
+        let tempServer = MCPServer(env: env, scope: MCPServerScope(scopedSessionId: "S-temp-1"))
+        let tempListResp = try #require(tempServer.handleRequestData(listReq))
+        let tempListText = String(data: tempListResp, encoding: .utf8) ?? ""
+        #expect(tempListText.contains("pitask_project_search"))
+        #expect(!tempListText.contains("pitask_add_checkpoint"))
+
+        // 4. Sideband socket + ACP segment persistence without duplicate entries
+        let receivedFrames = LockedBox<[IPCNotificationFrame]>([])
+        let ipcServer = UnixSocketIPCServer(socketURL: env.paths.socketFile) { frame in
+            receivedFrames.withLock { $0.append(frame) }
+        }
+        try ipcServer.start()
+        defer { ipcServer.stop() }
+
+        let cpReq = #"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"pitask_add_checkpoint","arguments":{"summary":"Sideband checkpoint reached","level":"ok","pct":65}}}"#
+        let cpResp = try #require(scopedServer.handleRequestData(Data(cpReq.utf8)))
+        let cpRespText = String(data: cpResp, encoding: .utf8) ?? ""
+        #expect(cpRespText.contains("Sideband checkpoint reached"))
+        #expect(!cpRespText.contains("\"isError\":true"))
+
+        // Wait briefly for UnixSocketIPCServer to deliver the frame
+        for _ in 0..<40 {
+            let hasSideband = receivedFrames.withLock { $0.contains(where: { $0.event == "mcp_tool_completed" }) }
+            if hasSideband { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let sidebandFrame = try #require(receivedFrames.withLock { $0.first(where: { $0.event == "mcp_tool_completed" }) })
+        #expect(sidebandFrame.taskId == taskA.id)
+        #expect(sidebandFrame.toolName == "pitask_checkpoint")
+        #expect(sidebandFrame.isError == false)
+        #expect(sidebandFrame.resultJson?.contains("Sideband checkpoint reached") == true)
+        #expect(sidebandFrame.resultJson?.contains("\"pct\":65") == true)
+
+        // Simulate ACP writing a generic placeholder tool_activity right after the sideband mcp_tool_result
+        // and verify loadSplicedTimeline deduplicates it into ONE rich pitask_checkpoint capsule!
+        let activeSeg = try #require(try segStore.activeSegment(taskId: taskA.id))
+        try segStore.appendACPEvent(
+            to: activeSeg,
+            kind: "tool_activity",
+            id: "tool-tc-placeholder",
+            payload: [
+                "tool_name": .string("pitask_checkpoint"),
+                "summary": .string("Done"),
+                "is_pitask_tool": .bool(true),
+                "is_error": .bool(false),
+            ]
+        )
+
+        let timeline = try segStore.loadSplicedTimeline(taskId: taskA.id)
+        let successCheckpoints = timeline.filter { entry in
+            if case let .toolActivity(_, _, name, _, isPiTask, isError, _, _) = entry {
+                return name == "pitask_checkpoint" && isPiTask && !isError
+            }
+            return false
+        }
+        let errorCheckpoints = timeline.filter { entry in
+            if case let .toolActivity(_, _, name, _, isPiTask, isError, _, _) = entry {
+                return name == "pitask_checkpoint" && isPiTask && isError
+            }
+            return false
+        }
+        // Step 2 produced 1 Access-denied error capsule; Step 4 produced 1 rich success capsule,
+        // and the generic ACP "Done" placeholder was deduplicated (0 placeholder entries).
+        #expect(errorCheckpoints.count == 1)
+        #expect(successCheckpoints.count == 1)
+        if case let .toolActivity(_, _, _, summary, _, _, _, _) = successCheckpoints.first {
+            #expect(summary.contains("Sideband checkpoint reached"))
+            #expect(summary.contains("\"pct\":65"))
+        } else {
+            Issue.record("Expected rich pitask_checkpoint capsule")
+        }
+    }
+
+    // MARK: - 3. Closed Loop B: Zero-Plaintext In-Turn Suspend pitask_secret_request(wait_for_fill: true)
+
+    @Test("Closed Loop B: pitask_secret_request(wait_for_fill: true) suspends until filled, returns zero plaintext, and supports cancel")
+    func secretRequestWaitForFillAndRedactedExec() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Secret Wait Test", launch: TaskLaunchOptions(runtime: .agyACP))
+        let scopedServer = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: task.id), secretPollIntervalMs: 30)
+
+        let secretEvents = LockedBox<[IPCNotificationFrame]>([])
+        let ipcServer = UnixSocketIPCServer(socketURL: env.paths.socketFile) { frame in
+            secretEvents.withLock { $0.append(frame) }
+        }
+        try ipcServer.start()
+        defer { ipcServer.stop() }
+
+        let secretValue = "sk-live-super-secret-99887766"
+        let requestPayload = Data("""
+        {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "pitask_secret_request",
+            "arguments": {
+              "slot_id": "stripe-live",
+              "title": "Stripe API Key",
+              "fields": [{"key": "API_KEY", "label": "API Key", "sensitive": true, "required": true}],
+              "wait_for_fill": true,
+              "timeout_seconds": 10
+            }
+          }
+        }
+        """.utf8)
+
+        // Start blocking MCP call on background thread (mirroring stdio loop)
+        let callTask = Task.detached { () -> Data? in
+            scopedServer.handleRequestData(requestPayload)
+        }
+
+        // Wait until secret_requested arrives on pitask.sock and slot is pending
+        var sawNotification = false
+        for _ in 0..<60 {
+            if secretEvents.withLock({ $0.contains(where: { $0.event == "secret_requested" && $0.slotId == "stripe-live" }) }) {
+                sawNotification = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(sawNotification)
+        #expect(try env.secrets.get(id: "stripe-live")?.status == .pending)
+
+        // Human fills the 0600 slot in PiTask.app
+        _ = try env.secrets.saveHumanInput(id: "stripe-live", values: ["API_KEY": secretValue])
+
+        // Blocking MCP call unblocks and returns zero-plaintext ready summary!
+        let responseData = try #require(await callTask.value)
+        let responseText = String(data: responseData, encoding: .utf8) ?? ""
+        #expect(responseText.contains("\\\"status\\\":\\\"ready\\\"") || responseText.contains("\"status\":\"ready\""))
+        #expect(responseText.contains("API_KEY"))
+        #expect(!responseText.contains(secretValue))
+
+        // Next call in the same turn executes with secret injected & stdout redacted
+        let execPayload = Data("""
+        {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": {
+            "name": "pitask_secret_exec",
+            "arguments": {
+              "slot_id": "stripe-live",
+              "command": ["/bin/sh", "-c", "printf 'leaked=%s' \\"$API_KEY\\""]
+            }
+          }
+        }
+        """.utf8)
+        let execResp = try #require(scopedServer.handleRequestData(execPayload))
+        let execText = String(data: execResp, encoding: .utf8) ?? ""
+        #expect(execText.contains("[REDACTED:API_KEY]"))
+        #expect(!execText.contains(secretValue))
+
+        // Verify cancelling/deleting a pending slot also unblocks wait_for_fill cleanly
+        let cancelReq = Data("""
+        {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "tools/call",
+          "params": {
+            "name": "pitask_secret_request",
+            "arguments": {
+              "slot_id": "cancel-me",
+              "title": "Cancel Slot",
+              "fields": ["TOKEN"],
+              "wait_for_fill": true,
+              "timeout_seconds": 10
+            }
+          }
+        }
+        """.utf8)
+        let cancelTask = Task.detached { () -> Data? in
+            scopedServer.handleRequestData(cancelReq)
+        }
+        for _ in 0..<60 {
+            if (try? env.secrets.get(id: "cancel-me")) != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        _ = try env.secrets.delete(id: "cancel-me")
+        let cancelResp = try #require(await cancelTask.value)
+        let cancelText = String(data: cancelResp, encoding: .utf8) ?? ""
+        #expect(cancelText.contains("cancelled"))
+    }
+
+    // MARK: - 4. Closed Loop C: ACP Busy Follow-Up Queue, Inbox Auto-Wake & Subscription Fast-Path
+
+    @Test("Closed Loop C: ACP FIFO followUp queue, Inbox auto-wake, and subscription fast-path")
+    func acpFollowUpInboxAndSubscriptionAutoWake() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(
+            title: "ACP Wake Target",
+            wakePolicy: .always,
+            launch: TaskLaunchOptions(runtime: .agyACP)
+        )
+        let mockScript = try writeMockACPScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockScript.path] }
+        )
+        let coordinator = InboxWakeCoordinator(env: env, runtime: manager, debounceOverrideMs: 50, maxAutoWakesOverride: 5)
+
+        let stream = await manager.subscribe()
+        let collectedEvents = Task { () -> (modes: [String], replies: [String]) in
+            var modes: [String] = []
+            var replies: [String] = []
+            var agentEndCount = 0
+            for await event in stream {
+                switch event {
+                case let .wakeDispatched(tid, mode, _) where tid == task.id:
+                    modes.append(mode)
+                case let .messageCompleted(tid, role, text, _, _) where tid == task.id && role == "assistant":
+                    replies.append(text)
+                case let .agentEnded(tid, _, _, _) where tid == task.id:
+                    agentEndCount += 1
+                    // First agentEnded completes the delayed turn + queued follow-up wake;
+                    // second agentEnded completes the subscription fast-path wake.
+                    if agentEndCount >= 2 {
+                        return (modes, replies)
+                    }
+                default:
+                    break
+                }
+            }
+            return (modes, replies)
+        }
+
+        // 1. Start a delayed ACP turn so task becomes .running
+        _ = try await manager.prompt(taskId: task.id, message: "DELAY_TURN first work")
+        // Wait until status is .running
+        for _ in 0..<40 {
+            if await manager.status(for: task.id) == .running { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        // 2. Deliver an Inbox message while ACP is busy -> must route to follow_up FIFO queue and auto-drain!
+        let inboxRes = try env.tasks.sendInbox(
+            toTaskId: task.id,
+            fromTaskId: "child-1",
+            kind: .report,
+            summary: "Child task finished build",
+            level: .ok
+        )
+        let scheduled = try await coordinator.handleInboxArrival(inboxRes)
+        #expect(scheduled)
+
+        // Wait until first agent cycle (delayed turn + queued inbox followUp) settles to idle
+        for _ in 0..<80 {
+            if await manager.status(for: task.id) == .idle { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(await manager.status(for: task.id) == .idle)
+
+        // 3. Register an active subscription channel and emit -> immediate prompt wake (even bypassing manual/budget)
+        let sub = try env.subscriptions.create(
+            taskId: task.id,
+            title: "CI Deploy Watch",
+            mode: .oneshot,
+            ttlSeconds: 3600,
+            resumeHint: "Verify production health"
+        )
+        let emitRes = try env.subscriptions.emit(subscriptionId: sub.id, summary: "Deploy green", level: .ok)
+        let woke = await coordinator.handleSubscriptionDelivery(emitRes)
+        #expect(woke)
+
+        let result = await collectedEvents.value
+        #expect(result.modes.contains("follow_up"))
+        #expect(result.modes.contains("prompt"))
+        #expect(result.replies.contains { $0.contains("Child task finished build") })
+        #expect(result.replies.contains { $0.contains("Deploy green") })
+
+        // Verify zero-cost wake accounting leaves dailyWakeCost == 0 cleanly
+        #expect(await coordinator.dailyWakeCost(taskId: task.id) == 0)
+
+        await coordinator.cancelAll()
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 5. Closed Loop D: Cross-Engine Flush-then-Relay (Pi <-> AGY ACP), Fallback Direct Switch & Joint History
+
+    @Test("Closed Loop D: Pi <-> AGY ACP cross-engine relay, fallback direct switch, and cross-segment pitask_history")
+    func crossEngineRelayAndJointHistorySearch() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Cross Engine Task")
+        _ = try env.tasks.addMilestone(taskId: task.id, id: "M-1", title: "Design API", status: .done)
+        _ = try env.tasks.addMilestone(taskId: task.id, id: "M-2", title: "Ship ACP", status: .active)
+        _ = try env.tasks.addCheckpoint(taskId: task.id, summary: "Pi finished schema v11", level: .ok, pct: 50)
+
+        let mockPi = try writeMockPiScript(in: root)
+        let mockACP = try writeMockACPScript(in: root)
+
+        let manager = PiRuntimeManager(
+            env: env,
+            launchOverride: PiLaunchOverride(executablePath: "/usr/bin/python3") { sessionPath, _ in
+                [mockPi.path, "--session", sessionPath]
+            },
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in
+                [mockACP.path]
+            }
+        )
+
+        // Segment 1: Run on Pi
+        let stream1 = await manager.subscribe()
+        let waitPiEnd = Task {
+            for await ev in stream1 {
+                if case let .agentEnded(tid, _, _, _) = ev, tid == task.id { return }
+            }
+        }
+        _ = try await manager.prompt(taskId: task.id, message: "Alpha-Pi-Keyword: verify schema v11")
+        await waitPiEnd.value
+        #expect(manager.segmentStore.runtimeKind(for: task.id) == .pi)
+
+        // Cross-engine relay: Pi Seg #1 -> Antigravity ACP Seg #2 (with fallback skipFlushPrompt: true simulating rate limit)
+        let seg2 = try await manager.performFlushThenRelay(
+            taskId: task.id,
+            reason: "manual_relay",
+            skipFlushPrompt: true,
+            targetRuntime: .agyACP
+        )
+        #expect(seg2.segmentIndex == 2)
+        #expect(seg2.runtimeKind == .agyACP)
+        #expect(seg2.relayReason == "switch_runtime:pi->agy_acp")
+        #expect(seg2.provider.isEmpty && seg2.modelId.isEmpty)
+        #expect(manager.segmentStore.runtimeKind(for: task.id) == .agyACP)
+
+        // Segment 2: Run on Antigravity ACP
+        let stream2 = await manager.subscribe()
+        let waitACPEnd = Task {
+            for await ev in stream2 {
+                if case let .agentEnded(tid, _, _, _) = ev, tid == task.id { return }
+            }
+        }
+        _ = try await manager.prompt(taskId: task.id, message: "Beta-ACP-Keyword: continue milestone M-2")
+        await waitACPEnd.value
+
+        // Verify ACP Seg #2 received deterministic TaskBrief anchor context (milestones + checkpoint + handoff)
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let acpParams = try String(contentsOf: taskDir.appendingPathComponent("acp_new_params.json"), encoding: .utf8)
+        #expect(acpParams.contains("Ship ACP"))
+        #expect(acpParams.contains("Pi finished schema v11"))
+        #expect(acpParams.contains("Previous Segment Handoff"))
+
+        // Verify cross-segment pitask_history searches BOTH Pi JSONL (Seg #1) and ACP local events (Seg #2)
+        let piHit = try manager.segmentStore.searchHistory(taskId: task.id, query: "Alpha-Pi-Keyword")
+        #expect(piHit.totalHits >= 1)
+        #expect(piHit.hits.first?.segment == 1)
+
+        let acpHit = try manager.segmentStore.searchHistory(taskId: task.id, query: "Beta-ACP-Keyword")
+        #expect(acpHit.totalHits >= 1)
+        #expect(acpHit.hits.first?.segment == 2)
+
+        if let hit = acpHit.hits.first {
+            let around = try manager.segmentStore.readHistoryAround(taskId: task.id, segment: hit.segment, entryId: hit.entryId)
+            #expect(around.entries.contains { $0.content.contains("Beta-ACP-Keyword") })
+        }
+
+        // Reverse cross-engine relay: Antigravity ACP Seg #2 -> Pi Seg #3 (direct fallback)
+        let seg3 = try await manager.performFlushThenRelay(
+            taskId: task.id,
+            reason: "manual_relay",
+            skipFlushPrompt: true,
+            targetRuntime: .pi
+        )
+        #expect(seg3.segmentIndex == 3)
+        #expect(seg3.runtimeKind == .pi)
+        #expect(seg3.relayReason == "switch_runtime:agy_acp->pi")
+        #expect(seg3.provider.isEmpty && seg3.modelId.isEmpty)
+        #expect(try manager.segmentStore.startupArguments(for: seg3).isEmpty)
+
+        // Verify spliced timeline seamlessly stitches Seg #1 (Pi) + Divider + Seg #2 (ACP) + Divider
+        let spliced = try manager.segmentStore.loadSplicedTimeline(taskId: task.id)
+        let dividers = spliced.filter { if case .relayDivider = $0 { return true }; return false }
+        #expect(dividers.count == 2)
+        #expect(spliced.contains { if case let .message(_, seg, _, text, _, _, _) = $0 { return seg == 1 && text.contains("Alpha-Pi-Keyword") }; return false })
+        #expect(spliced.contains { if case let .message(_, seg, _, text, _, _, _) = $0 { return seg == 2 && text.contains("Beta-ACP-Keyword") }; return false })
+
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 6. Session Not Found Graceful Degradation, Promotion Runtime Preservation & Doctor Detection
+
+    @Test("ACP Session not found degrades honestly without losing history, promotion preserves runtime, and doctor checks agy")
+    func sessionNotFoundPromotionAndDoctor() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Missing Remote Session", launch: TaskLaunchOptions(runtime: .agyACP))
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let seg1 = try segStore.ensureActiveSegment(taskId: task.id, runtime: .agyACP)
+        try segStore.updateExternalSessionId(segmentId: seg1.id, taskId: task.id, externalSessionId: "stale-nonexistent-session")
+        try segStore.appendACPEvent(to: seg1, kind: "user_message", id: "u-keep", payload: ["text": .string("Important local history")])
+
+        let mockACP = try writeMockACPScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockACP.path] }
+        )
+
+        // Starting on stale external_session_id MUST fail honestly (never silently create a new session pretending resume worked)
+        let sess = try await manager.session(for: task.id)
+        do {
+            try await sess.startIfNeeded()
+            Issue.record("Expected resume failure for stale ACP session")
+        } catch {
+            #expect(error.localizedDescription.contains("Session not found"))
+        }
+
+        // Local history is intact, and fallback direct relay cleanly moves to fresh segment #2
+        let historyBefore = try segStore.loadSplicedTimeline(taskId: task.id)
+        #expect(historyBefore.contains { if case let .message(_, _, _, text, _, _, _) = $0 { return text == "Important local history" }; return false })
+
+        let recoveredSeg = try await manager.performFlushThenRelay(taskId: task.id, reason: "manual_relay", skipFlushPrompt: true)
+        #expect(recoveredSeg.segmentIndex == 2)
+        #expect(recoveredSeg.runtimeKind == .agyACP)
+        #expect(recoveredSeg.externalSessionId.isEmpty)
+
+        // Temporary session promotion preserves .agyACP runtimeKind while clearing stale externalSessionId
+        let tempSession = try env.sessions.create()
+        let tempSeg = try segStore.ensureActiveSegment(taskId: tempSession.id, runtime: .agyACP)
+        try segStore.updateExternalSessionId(segmentId: tempSeg.id, taskId: tempSession.id, externalSessionId: "temp-ext-1")
+        let promoted = try env.sessions.promote(tempSession.id, title: "Promoted ACP Task", projectId: "", projectIds: [])
+        let promotedSeg = try #require(try segStore.activeSegment(taskId: promoted.id))
+        #expect(promotedSeg.runtimeKind == .agyACP)
+        #expect(promotedSeg.externalSessionId.isEmpty)
+
+        // PiTaskDoctor reports schema v11 & agy fields cleanly
+        let doctor = try PiTaskDoctor.run(env: env)
+        #expect(doctor.ok)
+        #expect(doctor.sqliteUserVersion == 11)
+        #expect(doctor.agyBinaryConfigured == "agy")
+
+        await manager.shutdownAll()
+    }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func withLock<R>(_ body: (inout Value) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
+}

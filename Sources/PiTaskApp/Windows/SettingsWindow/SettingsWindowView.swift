@@ -41,6 +41,11 @@ struct SettingsWindowView: View {
     @State private var language: PiTaskLanguage = L10n.preferredLanguage
     @AppStorage(TaskTreeDisplayMode.storageKey) private var sidebarDisplayModeRaw: String = TaskTreeDisplayMode.compact.rawValue
     @State private var piBinaryPath: String = "pi"
+    @State private var agyBinaryPath: String = "agy"
+    @State private var agyAutoApprovePermissions: Bool = false
+    @State private var agyProbeStatus: String? = nil
+    @State private var agyProbeOK: Bool = false
+    @State private var isProbingAgy: Bool = false
     @State private var subtaskDispatchMode: SubtaskDispatchMode = .confirm
     @State private var defaultWakePolicy: WakePolicy = .onAttention
     @State private var wakeDebounceText: String = "3000"
@@ -341,6 +346,45 @@ struct SettingsWindowView: View {
                         .textSelection(.enabled)
                 }
             }
+
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+            PiTaskFormField(
+                L10n.t("Antigravity CLI (ACP) 路径", "Antigravity CLI (ACP) Path"),
+                hint: L10n.t("默认 `agy`（复用 ~/.gemini/antigravity-cli 登录态，不重复造认证界面）", "Defaults to `agy` using ~/.gemini/antigravity-cli login")
+            ) {
+                HStack(spacing: 8) {
+                    PiTaskTextField("agy", text: $agyBinaryPath, monospaced: true)
+                    Button {
+                        probeAgyBinary()
+                    } label: {
+                        if isProbingAgy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(L10n.t("检测", "Test"), systemImage: "stethoscope")
+                        }
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .disabled(isProbingAgy)
+                }
+            }
+
+            if let agyProbeStatus {
+                HStack(spacing: 6) {
+                    Image(systemName: agyProbeOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(agyProbeOK ? PiTaskTheme.okColor : PiTaskTheme.errorColor)
+                    Text(agyProbeStatus)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(agyProbeOK ? .secondary : PiTaskTheme.errorColor)
+                        .textSelection(.enabled)
+                }
+            }
+
+            Toggle(
+                L10n.t("ACP 会话自动批准工具权限（--dangerously-skip-permissions，默认关闭）", "Auto-approve ACP tool permissions (--dangerously-skip-permissions)"),
+                isOn: $agyAutoApprovePermissions
+            )
+            .font(.system(size: 12.5))
         }
         .pitaskCard(padding: 14)
 
@@ -983,6 +1027,8 @@ struct SettingsWindowView: View {
     private func syncFromConfig() {
         let cfg = appState.config
         piBinaryPath = cfg.piBinaryPath
+        agyBinaryPath = cfg.agyBinaryPath
+        agyAutoApprovePermissions = cfg.agyAutoApprovePermissions
         subtaskDispatchMode = cfg.subtaskDispatchMode
         defaultWakePolicy = cfg.defaultWakePolicy
         wakeDebounceText = "\(cfg.wakeDebounceMs)"
@@ -1065,6 +1111,9 @@ struct SettingsWindowView: View {
         var cfg = appState.config
         let trimmedBin = piBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.piBinaryPath = trimmedBin.isEmpty ? "pi" : trimmedBin
+        let trimmedAgy = agyBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.agyBinaryPath = trimmedAgy.isEmpty ? "agy" : trimmedAgy
+        cfg.agyAutoApprovePermissions = agyAutoApprovePermissions
         cfg.subtaskDispatchMode = subtaskDispatchMode
         cfg.defaultWakePolicy = defaultWakePolicy
         cfg.wakeDebounceMs = max(200, Int(wakeDebounceText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 3000)
@@ -1114,6 +1163,40 @@ struct SettingsWindowView: View {
                 piProbeOK = true
                 piProbeStatus = finalVersion.isEmpty ? resolved : "\(resolved) (\(finalVersion))"
                 isProbingPi = false
+            }
+        }
+    }
+
+    private func probeAgyBinary() {
+        isProbingAgy = true
+        let target = agyBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "agy" : agyBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task.detached {
+            guard let resolved = ShellEnvironmentResolver.shared.resolveExecutable(target) else {
+                await MainActor.run {
+                    agyProbeOK = false
+                    agyProbeStatus = L10n.t("未在登录 Shell PATH 中找到 `\(target)`", "Could not locate `\(target)` in login shell PATH")
+                    isProbingAgy = false
+                }
+                return
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: resolved)
+            proc.arguments = ["--version"]
+            proc.environment = ShellEnvironmentResolver.shared.childEnvironment()
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            var version = ""
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                version = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            let finalVersion = version
+            await MainActor.run {
+                agyProbeOK = true
+                agyProbeStatus = finalVersion.isEmpty ? resolved : "\(resolved) (\(finalVersion))"
+                isProbingAgy = false
             }
         }
     }

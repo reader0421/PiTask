@@ -44,8 +44,9 @@ public actor PiRuntimeManager {
     private let bridgeExtensionPath: String?
     private let pitaskBinPath: String?
     private let launchOverride: PiLaunchOverride?
+    private let acpLaunchOverride: ACPLaunchOverride?
 
-    private var sessions: [String: PiTaskStreamSession] = [:]
+    private var sessions: [String: any AgentStreamDriver] = [:]
     private var closingSessions = Set<String>()
     private var shutDown = false
     private var subscribers: [UUID: AsyncStream<PiRuntimeEvent>.Continuation] = [:]
@@ -54,13 +55,15 @@ public actor PiRuntimeManager {
         env: PiTaskEnvironment,
         bridgeExtensionPath: String? = nil,
         pitaskBinPath: String? = nil,
-        launchOverride: PiLaunchOverride? = nil
+        launchOverride: PiLaunchOverride? = nil,
+        acpLaunchOverride: ACPLaunchOverride? = nil
     ) {
         self.env = env
         self.segmentStore = StreamSegmentStore(db: env.db, paths: env.paths)
         self.bridgeExtensionPath = bridgeExtensionPath
         self.pitaskBinPath = pitaskBinPath
         self.launchOverride = launchOverride
+        self.acpLaunchOverride = acpLaunchOverride
     }
 
     // MARK: - Event Bus
@@ -88,34 +91,206 @@ public actor PiRuntimeManager {
 
     // MARK: - Session Pool
 
-    public func existingSession(for taskId: String) -> PiTaskStreamSession? {
+    public func existingSession(for taskId: String) -> (any AgentStreamDriver)? {
         sessions[taskId]
     }
 
-    public func session(for taskId: String) throws -> PiTaskStreamSession {
+    public func session(for taskId: String) throws -> any AgentStreamDriver {
         guard !shutDown else { throw PiTaskError.conflict("Pi runtime has shut down.") }
         guard !closingSessions.contains(taskId) else { throw PiTaskError.conflict("Session is being closed") }
-        if let existing = sessions[taskId] { return existing }
+        let targetRuntime = segmentStore.runtimeKind(for: taskId)
+        if let existing = sessions[taskId], existing.runtimeKind == targetRuntime {
+            return existing
+        }
         let owner = try env.streamOwner(taskId)
         let config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
         let taskDir = env.paths.resolveRelativeDataPath(owner.path)
 
-        let session = PiTaskStreamSession(
-            taskId: taskId,
-            projectId: owner.primaryProject,
-            isTemporary: owner.isTemporary,
-            taskWorkingDirectory: taskDir,
-            paths: env.paths,
-            segmentStore: segmentStore,
-            piBinary: config.piBinaryPath,
-            bridgeExtensionPath: bridgeExtensionPath,
-            pitaskBinPath: pitaskBinPath,
-            launchOverride: launchOverride
-        ) { [weak self] event in
-            await self?.emit(event)
+        let created: any AgentStreamDriver
+        switch targetRuntime {
+        case .pi:
+            created = PiTaskStreamSession(
+                taskId: taskId,
+                projectId: owner.primaryProject,
+                isTemporary: owner.isTemporary,
+                taskWorkingDirectory: taskDir,
+                paths: env.paths,
+                segmentStore: segmentStore,
+                piBinary: config.piBinaryPath,
+                bridgeExtensionPath: bridgeExtensionPath,
+                pitaskBinPath: pitaskBinPath,
+                launchOverride: launchOverride
+            ) { [weak self] event in
+                await self?.emit(event)
+            }
+        case .agyACP:
+            let additionalDirs = resolveAdditionalDirectories(for: owner)
+            let systemAppend = buildACPSystemPromptAppend(for: owner, taskDir: taskDir)
+            let launchOptions: TaskLaunchOptions? = {
+                if case let .task(task) = owner { return task.launch }
+                return nil
+            }()
+            created = ACPStreamSession(
+                taskId: taskId,
+                projectId: owner.primaryProject,
+                isTemporary: owner.isTemporary,
+                taskWorkingDirectory: taskDir,
+                additionalDirectories: additionalDirs,
+                paths: env.paths,
+                segmentStore: segmentStore,
+                agyBinary: config.agyBinaryPath,
+                autoApprovePermissions: config.agyAutoApprovePermissions,
+                autoWakeMaxTurns: config.autoWakeMaxTurns,
+                pitaskBinPath: pitaskBinPath,
+                initialSystemPromptAppend: systemAppend,
+                initialLaunchOptions: launchOptions,
+                launchOverride: acpLaunchOverride
+            ) { [weak self] event in
+                await self?.emit(event)
+            }
         }
-        sessions[taskId] = session
-        return session
+        sessions[taskId] = created
+        return created
+    }
+
+    private func resolveAdditionalDirectories(for owner: StreamOwner) -> [String] {
+        guard case let .task(task) = owner, !task.projectId.isEmpty,
+              let project = try? env.projects.resolveProject(task.projectId, includeArchived: true)
+        else { return [] }
+        return project.repositories.map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    /// Assembles deterministic `TaskBrief` anchor context for an Antigravity ACP segment
+    /// (milestones, checkpoints, structured lists, unread inbox, repo paths, secret summaries, and `last_handoff`).
+    public nonisolated func buildACPSystemPromptAppend(for owner: StreamOwner, taskDir: URL) -> String {
+        switch owner {
+        case .temporary:
+            return """
+            # PiTask Temporary Session Context
+            - Working directory (cwd): \(taskDir.path)
+            - Keep temporary drafts and intermediate files inside cwd.
+            - Use read-only `pitask` MCP project discovery tools (`pitask_project_search`, `pitask_project_context`, `pitask_project_path`) when the user mentions a registered project.
+            """
+        case let .task(task):
+            var lines: [String] = [
+                "# PiTask Structured Task Context",
+                "- Task ID: \(task.id)",
+                "- Title: \(task.title)",
+                "- Status: \(task.status.rawValue)",
+                "- Task Working Directory (cwd): \(taskDir.path)",
+                "- Isolation Rule: Keep temporary scripts, drafts, and intermediate files inside cwd (`artifacts/`). Only write verified code/docs into bound repositories.",
+                "- Tool Rule: Use the task-scoped `pitask` MCP tools (`pitask_task_brief`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_handoff`, `pitask_subtask_spawn`) to persist progress and collaborate.",
+            ]
+            if let brief = try? env.briefBuilder.build(taskId: task.id) {
+                lines.append("- Active Segment: #\(brief.activeSegmentIndex)")
+                if let project = brief.project {
+                    lines.append("- Project: \(project.name) (`\(project.slug)`)")
+                    if project.repositories.isEmpty {
+                        lines.append("- Bound Repositories: None")
+                    } else {
+                        lines.append("- Bound Repositories:")
+                        for repo in project.repositories {
+                            lines.append("  - `\(repo.slug)` (\(repo.name)): \(repo.path)")
+                        }
+                    }
+                } else {
+                    lines.append("- Bound Repositories: None")
+                }
+
+                if let parent = brief.parent {
+                    lines.append("- Parent Task: \(parent.id) (\(parent.title), \(parent.status.rawValue))")
+                }
+                if !brief.children.isEmpty {
+                    let childSummary = brief.children.map { "\($0.id)[\($0.status.rawValue)] \($0.title)" }.joined(separator: "; ")
+                    lines.append("- Direct Subtasks: \(childSummary)")
+                }
+
+                if let handoff = brief.lastHandoff {
+                    lines.append("## Previous Segment Handoff")
+                    lines.append(handoff.formattedMarkdown)
+                } else if let note = brief.lastHandoffNote, !note.isEmpty {
+                    lines.append("## Previous Segment Handoff")
+                    lines.append(note)
+                }
+
+                if !brief.milestones.isEmpty {
+                    let doneCount = brief.milestones.filter { $0.status == .done }.count
+                    lines.append("## Milestones (\(doneCount)/\(brief.milestones.count) done)")
+                    for ms in brief.milestones {
+                        let blocked = ms.blockedBy.isEmpty ? "" : " [blocked_by: \(ms.blockedBy.joined(separator: ","))]"
+                        let ready = (ms.status == .pending && ms.ready) ? " [ready]" : ""
+                        let notePart = ms.note.isEmpty ? "" : " — \(ms.note)"
+                        lines.append("- \(ms.id) [\(ms.status.rawValue)]\(ready)\(blocked) \(ms.title)\(notePart)")
+                    }
+                }
+
+                if !brief.recentCheckpoints.isEmpty {
+                    lines.append("## Recent Checkpoints")
+                    for cp in brief.recentCheckpoints.prefix(5) {
+                        let pctPart = cp.pct.map { " (\($0)%)" } ?? ""
+                        lines.append("- #\(cp.id) [\(cp.level.rawValue)]\(pctPart) \(cp.summary)")
+                    }
+                }
+
+                if !brief.activeLists.isEmpty {
+                    lines.append("## Active Structured Lists")
+                    for list in brief.activeLists {
+                        lines.append("- `\(list.key)` (\(list.title)): \(list.activeRecordCount) active record(s)")
+                    }
+                }
+
+                if !brief.unreadInbox.isEmpty {
+                    lines.append("## Unread Inbox (\(brief.unreadInbox.count))")
+                    for msg in brief.unreadInbox.prefix(10) {
+                        let from = msg.fromTaskId.isEmpty ? msg.actor : msg.fromTaskId
+                        lines.append("- #\(msg.id) [\(msg.level.rawValue)/\(msg.kind.rawValue)] from \(from): \(msg.summary)")
+                    }
+                }
+
+                if !brief.availableSecrets.isEmpty {
+                    lines.append("## Available Ephemeral Secret Slots (Metadata Only)")
+                    for sec in brief.availableSecrets {
+                        lines.append("- `\(sec.id)` [\(sec.status.rawValue)] keys=\(sec.fieldKeys.joined(separator: ",")) remaining=\(sec.remainingSeconds)s")
+                    }
+                }
+
+                if !brief.readmeExcerpt.isEmpty {
+                    lines.append("## Task README Excerpt")
+                    lines.append(String(brief.readmeExcerpt.prefix(1200)))
+                }
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    /// Routes sideband MCP tool execution results (from `pitask.sock`) into the active driver
+    /// so ACP sessions render rich `PiTaskToolCapsuleView` cards and left rail anchors without duplicates.
+    public func ingestSidebandMCPToolResult(
+        taskId: String,
+        callId: String,
+        toolName: String,
+        isError: Bool,
+        resultJson: String
+    ) async {
+        if let existing = sessions[taskId] {
+            await existing.ingestSidebandMCPToolResult(
+                callId: callId,
+                toolName: toolName,
+                isError: isError,
+                resultJson: resultJson
+            )
+            return
+        }
+        let normalized = ACPStreamSession.normalizeToolName(toolName)
+        emit(.toolCompleted(
+            taskId: taskId,
+            toolCallId: callId,
+            toolName: normalized.displayName,
+            isPiTaskTool: true,
+            isError: isError,
+            resultText: String(resultJson.prefix(24_000)),
+            images: []
+        ))
     }
 
     public func status(for taskId: String) async -> TaskStreamStatus {
@@ -166,10 +341,92 @@ public actor PiRuntimeManager {
     public func performFlushThenRelay(
         taskId: String,
         reason: String = "manual_relay",
-        skipFlushPrompt: Bool = false
+        skipFlushPrompt: Bool = false,
+        targetRuntime: AgentRuntimeKind? = nil
     ) async throws -> StreamSegmentRecord {
-        let session = try session(for: taskId)
-        return try await session.performFlushThenRelay(reason: reason, skipFlushPrompt: skipFlushPrompt)
+        let currentRuntime = segmentStore.runtimeKind(for: taskId)
+        let nextRuntime = targetRuntime ?? currentRuntime
+
+        if nextRuntime == currentRuntime {
+            let session = try session(for: taskId)
+            return try await session.performFlushThenRelay(reason: reason, skipFlushPrompt: skipFlushPrompt)
+        }
+
+        // Cross-engine segmented relay (e.g. Pi <-> Antigravity ACP)
+        guard try !env.sessions.contains(taskId) else {
+            throw PiTaskError.conflict("Promote the session before structured relay")
+        }
+        if let existing = sessions[taskId] {
+            let st = await existing.status
+            guard !st.isBusy else {
+                throw PiTaskError.conflict("Task \(taskId) must be idle before switching runtime (current: \(st)).")
+            }
+        }
+
+        var capture = RelayFlushCapture()
+        if let existing = sessions[taskId] {
+            let st = await existing.status
+            capture.provider = await existing.lastProvider
+            capture.modelId = await existing.lastModelId
+            if !skipFlushPrompt && st == .idle {
+                // Best-effort flush; if the old runtime is rate-limited/quota-exhausted,
+                // degrade cleanly to deterministic TaskBrief handoff so the switch always succeeds.
+                if let flushed = try? await existing.flushForCrossEngineRelay() {
+                    capture = flushed
+                }
+            }
+            await stopSession(taskId: taskId)
+        }
+
+        if capture.handoffNote.isEmpty && capture.handoffJson.isEmpty {
+            capture.handoffNote = buildDeterministicFallbackHandoff(taskId: taskId, from: currentRuntime, to: nextRuntime)
+            capture.handoffSource = "deterministic_brief"
+        }
+
+        let effectiveReason = reason == "manual_relay"
+            ? "switch_runtime:\(currentRuntime.rawValue)->\(nextRuntime.rawValue)"
+            : reason
+
+        let newSegment = try segmentStore.sealAndRotate(
+            taskId: taskId,
+            relayReason: effectiveReason,
+            handoffNote: capture.handoffNote,
+            handoffJson: capture.handoffJson,
+            handoffSource: capture.handoffSource,
+            tokensBeforeRelay: capture.tokensBeforeRelay,
+            provider: capture.provider,
+            modelId: capture.modelId,
+            targetRuntime: nextRuntime
+        )
+        emit(.relayCompleted(taskId: taskId, newSegment: newSegment))
+        return newSegment
+    }
+
+    private func buildDeterministicFallbackHandoff(
+        taskId: String,
+        from currentRuntime: AgentRuntimeKind,
+        to nextRuntime: AgentRuntimeKind
+    ) -> String {
+        var parts: [String] = ["\(currentRuntime.shortName) → \(nextRuntime.shortName)"]
+        if let brief = try? env.briefBuilder.build(taskId: taskId) {
+            if !brief.milestones.isEmpty {
+                let done = brief.milestones.filter { $0.status == .done }.count
+                let active = brief.milestones.first { $0.status == .active }?.title
+                    ?? brief.milestones.first { $0.status == .pending && $0.ready }?.title
+                if let active {
+                    parts.append("里程碑 \(done)/\(brief.milestones.count)，当前：\(active)")
+                } else {
+                    parts.append("里程碑 \(done)/\(brief.milestones.count)")
+                }
+            }
+            if let latestCp = brief.recentCheckpoints.first {
+                parts.append("最近检查点：\(latestCp.summary)")
+            }
+            if !brief.unreadInbox.isEmpty {
+                parts.append("未读收件箱 \(brief.unreadInbox.count) 条")
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// Reserve the owner across awaits so UI refreshes cannot respawn its process
@@ -247,12 +504,22 @@ public actor PiRuntimeManager {
 
         let parent = try env.tasks.requireTask(request.parentTaskId)
         let projectSlug = parent.projectId.isEmpty ? nil : (try? env.projects.find(parent.projectId))?.slug
+        let inheritedLaunch: TaskLaunchOptions = {
+            if request.launch.runtime != nil { return request.launch }
+            let parentRuntime = segmentStore.runtimeKind(for: parent.id)
+            return TaskLaunchOptions(
+                runtime: parentRuntime,
+                provider: request.launch.provider,
+                model: request.launch.model,
+                thinking: request.launch.thinking
+            )
+        }()
         let subtask = try env.tasks.createTask(
             title: request.title,
             parentId: parent.id,
             projectSlug: projectSlug,
             status: shouldStart ? .active : .todo,
-            goal: request.goal, launch: request.launch
+            goal: request.goal, launch: inheritedLaunch
         )
 
         for msTitle in request.milestones where !msTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

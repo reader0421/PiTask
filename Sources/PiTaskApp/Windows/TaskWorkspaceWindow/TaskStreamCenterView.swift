@@ -511,28 +511,78 @@ struct TaskStreamCenterView: View {
                 .help(L10n.t("清除「待你处理」提醒（发送新回复也会自动清除）", "Clear \"Needs Review\" status (sending a reply also clears it)"))
             }
 
-            let compactHeaderActions = streamPaneWidth < 660
-            Button {
-                appState.compactSession(for: taskId)
-            } label: {
-                Label(compactHeaderActions ? L10n.t("压缩", "Compact") : L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
+            let currentRuntime = appState.runtimeKind(for: taskId)
+            let isACPRuntime = currentRuntime == .agyACP
+            if isACPRuntime {
+                Text("ACP")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(PiTaskTheme.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                    .help(L10n.t("当前分段运行在 Antigravity CLI (ACP) 引擎", "Active segment is running on Antigravity CLI (ACP)"))
             }
-            .buttonStyle(PiTaskGhostButtonStyle())
-            .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
-            .help(L10n.t("调用 Pi compact 压缩当前上下文窗口", "Run Pi context compaction"))
+
+            let compactHeaderActions = streamPaneWidth < 660
+            if currentRuntime.supportsCompactionControls {
+                Button {
+                    appState.compactSession(for: taskId)
+                } label: {
+                    Label(compactHeaderActions ? L10n.t("压缩", "Compact") : L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
+                .help(L10n.t("调用 Pi compact 压缩当前上下文窗口", "Run Pi context compaction"))
+            }
 
             if !appState.isTemporarySession(taskId) {
-                let relayBusy = appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
+                let relayBusy = appState.switchingModelTasks.contains(taskId) || status.isBusy
+                let otherRuntime: AgentRuntimeKind = (currentRuntime == .pi) ? .agyACP : .pi
                 Menu {
                     Button {
                         appState.triggerStructuredRelay(taskId: taskId)
                     } label: {
                         Label(
-                            L10n.t("PiTask 内部接力（新开分段）", "PiTask Internal Relay (New Segment)"),
+                            L10n.t("同引擎接力（\(currentRuntime.shortName) · 新开分段）", "Same-Engine Relay (\(currentRuntime.shortName) · New Segment)"),
                             systemImage: "bolt.horizontal.circle"
                         )
                     }
                     .disabled(relayBusy)
+
+                    Button {
+                        appState.triggerStructuredRelay(taskId: taskId, targetRuntime: otherRuntime, skipFlushPrompt: false)
+                    } label: {
+                        Label(
+                            L10n.t("接力并切换至 \(otherRuntime.displayName)", "Relay & Switch to \(otherRuntime.displayName)"),
+                            systemImage: "arrow.triangle.swap"
+                        )
+                    }
+                    .disabled(relayBusy)
+
+                    Divider()
+
+                    Button {
+                        appState.triggerStructuredRelay(taskId: taskId, targetRuntime: otherRuntime, skipFlushPrompt: true)
+                    } label: {
+                        Label(
+                            L10n.t("限流/报错兜底直切 → \(otherRuntime.shortName)（跳过总结）", "Direct Fallback Switch → \(otherRuntime.shortName) (Skip Flush)"),
+                            systemImage: "bolt.slash"
+                        )
+                    }
+                    .disabled(relayBusy)
+
+                    Button {
+                        appState.triggerStructuredRelay(taskId: taskId, targetRuntime: currentRuntime, skipFlushPrompt: true)
+                    } label: {
+                        Label(
+                            L10n.t("限流/报错兜底接力（\(currentRuntime.shortName) · 跳过总结）", "Direct Fallback Relay (\(currentRuntime.shortName) · Skip Flush)"),
+                            systemImage: "arrow.clockwise.circle"
+                        )
+                    }
+                    .disabled(relayBusy)
+
+                    Divider()
 
                     Button {
                         appState.triggerExternalAgentRelay(taskId: taskId)
@@ -543,8 +593,6 @@ struct TaskStreamCenterView: View {
                         )
                     }
                     .disabled(relayBusy)
-
-                    Divider()
 
                     Button {
                         appState.copyExternalHandoffPrompt(taskId: taskId)
@@ -588,8 +636,8 @@ struct TaskStreamCenterView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help(L10n.t(
-                    "选择 PiTask 内部新开分段接力，或先总结落盘再复制交接提示词给外部 Agent（agy / Codex）",
-                    "Rotate to a fresh Pi segment, or summarize & copy handoff prompt for an external agent (agy / Codex)"
+                    "同引擎原地接力、跨引擎切换运行时（Pi ↔ Antigravity），或限流兜底直切新段",
+                    "Same-engine relay, cross-engine switch (Pi ↔ Antigravity), or direct fallback relay"
                 ))
             }
         }
@@ -784,34 +832,36 @@ struct TaskStreamCenterView: View {
                         PiThinkingPickerPopover(appState: appState, taskId: taskId, isPresented: $showThinkingPopover)
                     }
 
-                    // Slash Commands & Skills Picker Pill
-                    Button {
-                        showCommandsPopover.toggle()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("/")
-                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(PiTaskTheme.accent)
-                            Text(L10n.t("命令", "Commands"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
+                    // Slash Commands & Skills Picker Pill (only for runtimes supporting slash commands)
+                    if appState.runtimeKind(for: taskId).supportsSlashCommands {
+                        Button {
+                            showCommandsPopover.toggle()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("/")
+                                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(PiTaskTheme.accent)
+                                Text(L10n.t("命令", "Commands"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                            .background(showCommandsPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.5))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(showCommandsPopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                            )
                         }
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                        .background(showCommandsPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.5))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule().stroke(showCommandsPopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.t("插入 Pi 斜杠命令或技能", "Insert Pi slash command or skill"))
-                    .popover(isPresented: $showCommandsPopover, arrowEdge: .top) {
-                        PiCommandsPickerPopover(appState: appState, taskId: taskId, isPresented: $showCommandsPopover) { cmd in
-                            if composerText.isEmpty {
-                                composerText = cmd
-                            } else {
-                                composerText += (composerText.hasSuffix(" ") || composerText.hasSuffix("\n") ? "" : " ") + cmd
+                        .buttonStyle(.plain)
+                        .help(L10n.t("插入 Pi 斜杠命令或技能", "Insert Pi slash command or skill"))
+                        .popover(isPresented: $showCommandsPopover, arrowEdge: .top) {
+                            PiCommandsPickerPopover(appState: appState, taskId: taskId, isPresented: $showCommandsPopover) { cmd in
+                                if composerText.isEmpty {
+                                    composerText = cmd
+                                } else {
+                                    composerText += (composerText.hasSuffix(" ") || composerText.hasSuffix("\n") ? "" : " ") + cmd
+                                }
                             }
                         }
                     }
@@ -847,6 +897,7 @@ struct TaskStreamCenterView: View {
                     Spacer()
 
                     if status == .running {
+                        let supportsSteer = appState.runtimeKind(for: taskId).supportsMidTurnSteer
                         Button {
                             let composed = buildComposedMessage()
                             guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
@@ -855,34 +906,38 @@ struct TaskStreamCenterView: View {
                         } label: {
                             Image(systemName: "text.append")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(isEmpty ? Color.secondary.opacity(0.55) : Color.primary)
+                                .foregroundStyle(isEmpty ? Color.secondary.opacity(0.55) : (supportsSteer ? Color.primary : Color.white))
                                 .frame(width: 28, height: 28)
-                                .background(PiTaskTheme.surfaceElevated.opacity(isEmpty ? 0.45 : 0.85))
+                                .background(supportsSteer ? PiTaskTheme.surfaceElevated.opacity(isEmpty ? 0.45 : 0.85) : (isEmpty ? PiTaskTheme.surfaceElevated : PiTaskTheme.accent))
                                 .clipShape(Circle())
                                 .overlay(
-                                    Circle().stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                                    Circle().stroke(PiTaskTheme.subtleBorder, lineWidth: supportsSteer ? 1 : 0)
                                 )
                         }
                         .buttonStyle(.plain)
                         .disabled(isEmpty)
-                        .help(L10n.t("排入下一轮（等当前轮结束后发送）", "Queue Follow-up (send after current turn)"))
+                        .help(supportsSteer
+                              ? L10n.t("排入下一轮（等当前轮结束后发送）", "Queue Follow-up (send after current turn)")
+                              : L10n.t("排入下一轮（Enter · 当前引擎不支持轮中插话，本轮结束后自动续跑）", "Queue Follow-up (Enter · sent automatically after current turn)"))
 
-                        Button {
-                            let composed = buildComposedMessage()
-                            guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
-                            clearComposer()
-                            appState.sendSteer(taskId: taskId, message: composed.text, images: composed.images)
-                        } label: {
-                            Image(systemName: "arrow.turn.down.right")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(isEmpty ? Color.secondary : Color.white)
-                                .frame(width: 28, height: 28)
-                                .background(isEmpty ? PiTaskTheme.surfaceElevated : PiTaskTheme.accent)
-                                .clipShape(Circle())
+                        if supportsSteer {
+                            Button {
+                                let composed = buildComposedMessage()
+                                guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
+                                clearComposer()
+                                appState.sendSteer(taskId: taskId, message: composed.text, images: composed.images)
+                            } label: {
+                                Image(systemName: "arrow.turn.down.right")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundStyle(isEmpty ? Color.secondary : Color.white)
+                                    .frame(width: 28, height: 28)
+                                    .background(isEmpty ? PiTaskTheme.surfaceElevated : PiTaskTheme.accent)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isEmpty)
+                            .help(L10n.t("实时纠偏（Enter · 立即插话引导当前轮）", "Steer Now (Enter · guide current turn immediately)"))
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isEmpty)
-                        .help(L10n.t("实时纠偏（Enter · 立即插话引导当前轮）", "Steer Now (Enter · guide current turn immediately)"))
 
                         Button {
                             appState.abortStream(taskId: taskId)
@@ -1058,12 +1113,16 @@ struct TaskStreamCenterView: View {
     }
 
     private func submitComposer(taskId: String, status: TaskStreamStatus) {
-        guard status != .relaying, appState.isCompactingByTask[taskId] != true else { return }
+        guard status != .relaying, status != .waitingInput, appState.isCompactingByTask[taskId] != true else { return }
         let composed = buildComposedMessage()
         guard !composed.text.isEmpty || !composed.images.isEmpty else { return }
         clearComposer()
         if status == .running {
-            appState.sendSteer(taskId: taskId, message: composed.text, images: composed.images)
+            if appState.runtimeKind(for: taskId).supportsMidTurnSteer {
+                appState.sendSteer(taskId: taskId, message: composed.text, images: composed.images)
+            } else {
+                appState.sendFollowUp(taskId: taskId, message: composed.text, images: composed.images)
+            }
         } else {
             appState.sendPrompt(taskId: taskId, message: composed.text, images: composed.images)
         }
@@ -1596,9 +1655,10 @@ private struct TimelineHistoryRowItemView: View, Equatable {
                 }
             }
 
-        case let .relayDivider(_, segIdx, _, handoffNote, handoff, handoffSource, injectedPreview, _):
+        case let .relayDivider(_, segIdx, relayReason, handoffNote, handoff, handoffSource, injectedPreview, _):
             RelayDividerView(
                 segmentIndex: segIdx,
+                relayReason: relayReason,
                 handoffNote: handoffNote,
                 handoff: handoff,
                 handoffSource: handoffSource,

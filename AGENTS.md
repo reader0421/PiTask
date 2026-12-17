@@ -31,9 +31,10 @@
 - 所有存储、数据模型、项目注册、任务状态机、Pi RPC 协议管理、Git 只读检视、定时调度、Hooks 与 MCP 逻辑**必须放在 `PiTaskCore`**。
 - `PiTaskApp`（GUI）与 `pitask`（CLI）只能作为 `PiTaskCore` 的薄视图层或命令解析层，**严禁在 UI 层和 CLI 层各写一套读写逻辑**。
 
-### 红线 3：纯粹针对 `pi --mode rpc`，零配置继承 `~/.pi`
-- 本项目**只适配 `pi --mode rpc`**，严禁添加针对 Claude Code CLI、Codex CLI、Cursor 等外部黑盒终端的兼容分支或 tmux 胶水。
-- **不重复造模型/密钥配置后台**：直接复用用户本机已安装的 `pi` 可执行文件及 `~/.pi/` 原生配置（登录态、API Key、全局 `AGENTS.md`、Skills、MCP）；仅在会话工具栏通过 RPC（`get_state` / `set_model` / `set_thinking`）提供轻量切换。
+### 红线 3：仅限官方第一方结构化 stdio 运行时，零配置继承原厂认证与沙箱
+- 本项目**仅支持具备官方第一方结构化 stdio 协议的本地运行时**（当前为 `pi --mode rpc` 与 Google Antigravity `agy acp --stdio`，后续通过统一 `AgentStreamDriver` 抽象扩展 `codex app-server`），**严禁终端 ANSI 爬屏、伪终端抓取或 tmux 胶水**。
+- **不重复造账号与密钥配置后台**：Pi 沿用用户本机 `pi` 及 `~/.pi/` 原生配置（登录态、API Key、全局 `AGENTS.md`、Skills、MCP）；Antigravity 沿用本机 `agy` 及 `~/.gemini/antigravity-cli`（`agy --login`）。PiTask 仅在会话工具栏通过各运行时结构化协议提供轻量的模型与思考深度切换。
+- **充分复用各家官方内置安全沙箱与权限审批机制**（如 ACP `session/request_permission` 直接映射为 PiTask 原生内联确认卡片），不在官方运行时外叠床架屋自写脆弱的 Bash 正则拦截。
 
 ### 红线 4：Project-First（`0..N` 代码库，Git 可选）与运行时物理隔离
 - **Project 是逻辑主轴，Git 不是前置条件**：一个 Project 可以绑定 `0` 个、`1` 个或多个位于磁盘任意路径的代码库/目录；任务也可以独立于 Git 存在。

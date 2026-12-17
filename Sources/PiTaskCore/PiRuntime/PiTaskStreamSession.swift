@@ -3,10 +3,12 @@ import Foundation
 
 /// Actor-isolated subprocess session managing a single Task's `pi --mode rpc` stream,
 /// strict `0x0A` JSONL framing, 30fps delta coalescing, `extension_ui` bridging, and Flush-then-Relay.
-public actor PiTaskStreamSession {
-    public let taskId: String
-    public let projectId: String
-    public let isTemporary: Bool
+public actor PiTaskStreamSession: AgentStreamDriver {
+    public nonisolated let taskId: String
+    public nonisolated let projectId: String
+    public nonisolated let isTemporary: Bool
+    public nonisolated let runtimeKind: AgentRuntimeKind = .pi
+    public nonisolated let supportsMidTurnSteer: Bool = true
     private var retired = false
     public let taskWorkingDirectory: URL
     public let paths: PiTaskPaths
@@ -94,7 +96,7 @@ public actor PiTaskStreamSession {
 
     // MARK: - Lifecycle
 
-    func retireTemporarySession() async throws {
+    public func retireTemporarySession() async throws {
         guard isTemporary, !status.isBusy, !awaitingSettlement, pendingUIRequests.isEmpty,
               pendingRequests.isEmpty else {
             throw PiTaskError.conflict("Session still has work in progress")
@@ -255,7 +257,7 @@ public actor PiTaskStreamSession {
         await setStatus(.idle)
     }
 
-    func retire() async {
+    public func retire() async {
         retired = true
         await stop()
     }
@@ -553,13 +555,75 @@ public actor PiTaskStreamSession {
     /// 1. Flush: prompt active segment to persist any unrecorded milestones/checkpoints/lists and emit a concise handoff note.
     /// 2. Seal & Rotate: seal current segment in SQLite and allocate `segment-000(N+1).jsonl`.
     /// 3. Re-anchor: switch `pi --mode rpc` to the new segment file (or restart gracefully onto the new segment).
+    public func flushForCrossEngineRelay() async throws -> RelayFlushCapture {
+        guard !isTemporary else { throw PiTaskError.conflict("Promote the session before structured relay") }
+        guard !awaitingSettlement, !status.isBusy else {
+            throw PiTaskError.conflict("Flush-then-Relay can only run when task stream is idle (current: \(status)).")
+        }
+        if process?.isRunning == true { _ = try? await getState() }
+        let provider = lastProvider
+        let modelId = lastModelId
+        var handoffNote = ""
+        var handoffJson = ""
+        var handoffSource = ""
+
+        if process?.isRunning == true {
+            let flushInstruction = """
+            [PiTask Structured Relay — Step 1/3: Flush]
+            Before rotating to a fresh context segment:
+            1. Persist any unrecorded milestones, checkpoints, or structured list updates via pitask_checkpoint / pitask_milestone / pitask_list.
+            2. Update the current task's `README.md` (in Task Dir cwd) to concisely reflect the current goal, confirmed decisions, key artifact paths, and next steps.
+            3. Call `pitask_handoff` ONCE with `current_state`, `next_action`, and any `blockers`, `open_questions`, or `key_refs` (list any finalized architecture/design/SOP candidates worth distilling into bound repositories later, but do NOT modify repository docs during Flush).
+            """
+            var captured = try await flushForRelay(flushInstruction)
+            var activeAfterFlush = try? segmentStore.activeSegment(taskId: taskId)
+            if activeAfterFlush?.handoffJson.isEmpty ?? true {
+                let retryInstruction = """
+                [PiTask Structured Relay — Handoff Required]
+                Please call the `pitask_handoff` tool now with `current_state` and `next_action` so the next segment receives a structured handoff.
+                """
+                let retryCaptured = try await flushForRelay(retryInstruction)
+                if !retryCaptured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    captured = retryCaptured
+                }
+                activeAfterFlush = try? segmentStore.activeSegment(taskId: taskId)
+            }
+
+            if let seg = activeAfterFlush, !seg.handoffJson.isEmpty {
+                handoffJson = seg.handoffJson
+                handoffNote = seg.handoffNote
+                handoffSource = "structured"
+            } else {
+                handoffNote = Self.truncateAtSentenceBoundary(
+                    captured.trimmingCharacters(in: .whitespacesAndNewlines),
+                    maxLength: 320
+                )
+                handoffSource = "fallback"
+            }
+        }
+
+        return RelayFlushCapture(
+            handoffNote: handoffNote,
+            handoffJson: handoffJson,
+            handoffSource: handoffSource,
+            tokensBeforeRelay: lastUsage?.totalTokens ?? 0,
+            provider: provider,
+            modelId: modelId
+        )
+    }
+
     @discardableResult
     public func performFlushThenRelay(
         reason: String = "manual_relay",
         skipFlushPrompt: Bool = false
     ) async throws -> StreamSegmentRecord {
         guard !isTemporary else { throw PiTaskError.conflict("Promote the session before structured relay") }
-        guard !awaitingSettlement, status == .idle || status == .stopped else {
+        let canRelay: Bool = {
+            if awaitingSettlement { return false }
+            if skipFlushPrompt { return !status.isBusy }
+            return status == .idle || status == .stopped
+        }()
+        guard canRelay else {
             throw PiTaskError.conflict("Flush-then-Relay can only run when task stream is idle (current: \(status)).")
         }
 
@@ -631,7 +695,8 @@ public actor PiTaskStreamSession {
             handoffSource: handoffSource,
             tokensBeforeRelay: lastUsage?.totalTokens ?? 0,
             provider: provider,
-            modelId: modelId
+            modelId: modelId,
+            targetRuntime: .pi
         )
         self.currentSegment = newSegment
         let newPath = segmentStore.absoluteURL(for: newSegment).path

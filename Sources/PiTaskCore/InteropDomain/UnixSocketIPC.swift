@@ -12,6 +12,9 @@ public struct IPCNotificationFrame: Codable, Sendable, Equatable {
     public var requestId: String?
     public var approved: Bool?
     public var value: String?
+    public var toolName: String?
+    public var isError: Bool?
+    public var resultJson: String?
 
     enum CodingKeys: String, CodingKey {
         case event
@@ -23,6 +26,9 @@ public struct IPCNotificationFrame: Codable, Sendable, Equatable {
         case requestId = "request_id"
         case approved
         case value
+        case toolName = "tool_name"
+        case isError = "is_error"
+        case resultJson = "result_json"
     }
 
     public init(
@@ -34,7 +40,10 @@ public struct IPCNotificationFrame: Codable, Sendable, Equatable {
         mode: String? = nil,
         requestId: String? = nil,
         approved: Bool? = nil,
-        value: String? = nil
+        value: String? = nil,
+        toolName: String? = nil,
+        isError: Bool? = nil,
+        resultJson: String? = nil
     ) {
         self.event = event
         self.taskId = taskId
@@ -45,6 +54,9 @@ public struct IPCNotificationFrame: Codable, Sendable, Equatable {
         self.requestId = requestId
         self.approved = approved
         self.value = value
+        self.toolName = toolName
+        self.isError = isError
+        self.resultJson = resultJson
     }
 }
 

@@ -174,6 +174,16 @@ public final class PiTaskAppState {
     public var currentModelId: String = ""
     public var currentContextWindow: Int = 0
     public var availableModels: [PiModelInfo] = []
+    public var availableModelsByRuntime: [AgentRuntimeKind: [PiModelInfo]] = [:]
+    public var runtimeKindByTask: [String: AgentRuntimeKind] = [:]
+
+    public func availableModels(for taskId: String) -> [PiModelInfo] {
+        let kind = runtimeKind(for: taskId)
+        if let list = availableModelsByRuntime[kind], !list.isEmpty {
+            return list
+        }
+        return kind == .pi ? availableModels : []
+    }
     public var availableCommands: [PiCommandInfo] = []
     public var isLoadingPiCapabilities = false
     public var isCompactingByTask: [String: Bool] = [:]
@@ -419,6 +429,7 @@ public final class PiTaskAppState {
                 status: status,
                 goal: goal, launch: launch
             )
+            runtimeKindByTask[task.id] = launch.effectiveRuntime
             reloadAll()
             selectedTaskId = task.id
             return task.id
@@ -624,9 +635,27 @@ public final class PiTaskAppState {
     }
 
     public func refreshLiveModelLabel(for taskId: String) async {
-        guard let sess = await runtime.existingSession(for: taskId) else { return }
-        if let snap = try? await sess.getStateSnapshot() {
-            applySessionSnapshot(snap, for: taskId)
+        let kind = runtime.segmentStore.runtimeKind(for: taskId)
+        runtimeKindByTask[taskId] = kind
+        if let sess = await runtime.existingSession(for: taskId) {
+            if let snap = try? await sess.getStateSnapshot() {
+                applySessionSnapshot(snap, for: taskId)
+            }
+            return
+        }
+        guard selectedTaskId == taskId else { return }
+        if kind == .agyACP {
+            let saved = try? runtime.segmentStore.activeSegment(taskId: taskId)
+            currentProvider = "antigravity"
+            currentModelId = saved?.modelId ?? ""
+            currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "Antigravity (ACP)") : "Antigravity (ACP)"
+            currentContextWindow = 0
+        } else if currentProvider == "antigravity" {
+            let saved = try? runtime.segmentStore.activeSegment(taskId: taskId)
+            currentProvider = saved?.provider ?? ""
+            currentModelId = saved?.modelId ?? ""
+            currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "pi default") : "pi default"
+            currentContextWindow = 0
         }
     }
 
@@ -671,10 +700,24 @@ public final class PiTaskAppState {
 
     public func loadPiCapabilities(for taskId: String, force: Bool = false) {
         if isLoadingPiCapabilities { return }
-        if !force && !availableModels.isEmpty {
+        let kind = runtime.segmentStore.runtimeKind(for: taskId)
+        runtimeKindByTask[taskId] = kind
+        let cachedModels = availableModels(for: taskId)
+        if !force && !cachedModels.isEmpty {
             Task { await refreshLiveModelLabel(for: taskId) }
             refreshSessionStats(for: taskId)
             return
+        }
+        if kind == .agyACP, selectedTaskId == taskId, currentProvider != "antigravity" {
+            currentProvider = "antigravity"
+            currentModelId = ""
+            currentModelLabel = "Antigravity (ACP)"
+            currentContextWindow = 0
+        } else if kind == .pi, selectedTaskId == taskId, currentProvider == "antigravity" {
+            currentProvider = ""
+            currentModelId = ""
+            currentModelLabel = "pi default"
+            currentContextWindow = 0
         }
         isLoadingPiCapabilities = true
         Task {
@@ -689,11 +732,14 @@ public final class PiTaskAppState {
                 let fetchedModels = try await models
                 let fetchedCommands = try await commands
 
+                if !fetchedModels.isEmpty {
+                    self.availableModelsByRuntime[kind] = fetchedModels
+                    if kind == .pi {
+                        self.availableModels = fetchedModels
+                    }
+                }
                 guard self.selectedTaskId == taskId else { return }
                 self.applySessionSnapshot(snap, for: taskId)
-                if !fetchedModels.isEmpty {
-                    self.availableModels = fetchedModels
-                }
                 self.availableCommands = fetchedCommands
 
                 self.refreshSessionStats(for: taskId)
@@ -907,12 +953,33 @@ public final class PiTaskAppState {
         }
     }
 
-    public func triggerStructuredRelay(taskId: String) {
+    public func triggerStructuredRelay(
+        taskId: String,
+        targetRuntime: AgentRuntimeKind? = nil,
+        skipFlushPrompt: Bool = false
+    ) {
         guard !switchingModelTasks.contains(taskId) else { return }
+        let previousRuntime = runtimeKind(for: taskId)
         Task {
             do {
-                _ = try await runtime.performFlushThenRelay(taskId: taskId, reason: "manual_relay")
+                let newSeg = try await runtime.performFlushThenRelay(
+                    taskId: taskId,
+                    reason: "manual_relay",
+                    skipFlushPrompt: skipFlushPrompt,
+                    targetRuntime: targetRuntime
+                )
+                runtimeKindByTask[taskId] = newSeg.runtimeKind
                 reloadSelectedTaskContext()
+                if newSeg.runtimeKind != previousRuntime {
+                    showInfoNotice(L10n.t(
+                        "已切换至 \(newSeg.runtimeKind.displayName) 并开启第 \(newSeg.segmentIndex) 段",
+                        "Switched to \(newSeg.runtimeKind.displayName) on segment #\(newSeg.segmentIndex)"
+                    ))
+                    if selectedTaskId == taskId {
+                        loadPiCapabilities(for: taskId, force: true)
+                    }
+                    return
+                }
             } catch {
                 self.errorBanner = error.localizedDescription
             }
@@ -1109,7 +1176,12 @@ public final class PiTaskAppState {
             let status = streamStatusByTask[taskId] ?? .stopped
             switch (mode, status) {
             case (_, .waitingInput), (_, .relaying): return .unavailable
-            case (.auto, .running), (.steer, .running): sendSteer(taskId: taskId, message: message)
+            case (.auto, .running), (.steer, .running):
+                if runtimeKind(for: taskId).supportsMidTurnSteer {
+                    sendSteer(taskId: taskId, message: message)
+                } else {
+                    sendFollowUp(taskId: taskId, message: message)
+                }
             case (.followUp, .running): sendFollowUp(taskId: taskId, message: message)
             case (.auto, _), (.prompt, .idle), (.prompt, .stopped), (.prompt, .error):
                 sendPrompt(taskId: taskId, message: message)
@@ -1187,6 +1259,25 @@ public final class PiTaskAppState {
                             }
                         }
                     }
+                }
+                if frame.event == "mcp_tool_completed",
+                   let tid = frame.taskId, !tid.isEmpty,
+                   let toolName = frame.toolName, !toolName.isEmpty
+                {
+                    let callId = frame.requestId ?? "mcp-\(UUID().uuidString.prefix(8))"
+                    let isErr = frame.isError ?? false
+                    let resultJson = frame.resultJson ?? ""
+                    Task {
+                        await self.runtime.ingestSidebandMCPToolResult(
+                            taskId: tid,
+                            callId: callId,
+                            toolName: toolName,
+                            isError: isErr,
+                            resultJson: resultJson
+                        )
+                    }
+                    self.reloadAll()
+                    return
                 }
                 if frame.event == "inbox_received", let tid = frame.taskId {
                     self.hooks.dispatch(event: "inbox.received", taskId: tid)
@@ -1333,6 +1424,7 @@ public final class PiTaskAppState {
             }
 
         case let .relayCompleted(taskId, newSegment):
+            runtimeKindByTask[taskId] = newSegment.runtimeKind
             let refreshedBrief = loadTaskBrief(taskId: taskId)
             timelineByTask.append(to: taskId,
                 .relayDivider(

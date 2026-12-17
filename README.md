@@ -1,7 +1,7 @@
 # PiTask
 
-**A Native macOS, Task-First, Long-Horizon Agent Harness Built on `pi --mode rpc`.**  
-**基于 `Pi RPC` 的原生 macOS（SwiftUI）结构化长任务 Agent 客户端与运行时。**
+**A Native macOS, Task-First, Long-Horizon Agent Harness Built on First-Party Structured Runtimes (`pi --mode rpc` & `agy acp`).**  
+**基于官方第一方结构化运行时（`Pi RPC` 与 Google Antigravity `agy acp`）的原生 macOS（SwiftUI）结构化长任务 Agent 客户端与运行时。**
 
 ---
 
@@ -19,7 +19,7 @@
    - **薄提示词与按需回溯（Unhobbled Harness）**：首轮仅注入精炼的结构化进度索引（`TaskBrief Index`），已绑定主项目的任务默认折叠无关项目目录；内置 `pitask-bridge.ts` 将工具按领域收敛为紧凑的多动作宽工具（支持 `pitask_history` 跨分段单跳检索展开 `expand_top`、`pitask_milestone` 原子复合记账），减少常驻 Schema 噪音与多轮往返。
 3. **One Task, One Stream（单任务单连续流 + 原地结构化接力）**
    - 减少“多任务 × 多会话标签”带来的二维注意力碎片化：点开任何任务，界面统一呈现**一条连续滚动的对话与执行时间线**（左侧悬浮结构化锚点导航栏可一键定位任意交接段、里程碑、检查点或回执）。
-   - 底层采用分段式会话存储（Segmented JSONL）与 **Flush-then-Relay（先落盘结构化状态、再原地换血接力）** 机制（亦支持一键生成外部 Agent MCP 接管提示词 `pitask task handoff-prompt`）。**结构化接力与 Pi 内置自动压缩（`/compact`）是并存关系**：分段内部仍由 Pi 自动压缩处理常规上下文增长；跨分段时通过结构化接力把目标、里程碑与关键结论落盘后开启新分段，显著缓解长任务的目标漂移与细节丢失。
+   - 底层采用分段式会话存储（Segmented Stream）与 **Flush-then-Relay（先落盘结构化状态、再原地换血接力）** 机制（亦支持**跨引擎分段接力** `Pi <-> Antigravity (agy)`、限流兜底直切与一键生成外部 Agent MCP 接管提示词 `pitask task handoff-prompt`）。**结构化接力与 Pi 内置自动压缩（`/compact`）是并存关系**：分段内部仍由运行时处理常规上下文增长；跨分段时通过结构化接力把目标、里程碑与关键结论落盘后开启新分段，显著缓解长任务的目标漂移与细节丢失。
 4. **Subtask as Persistent Subagent & Calibrated Auto-Wake（持久化子任务 + 透明资源信号自动唤醒）**
    - 摒弃黑盒、一次性、用完即毁的临时内存 Subagent；父任务 AI 派生的分支工作直接成为任务树中真实可见、可随时检视、可中途插话纠偏（`steer`）的**子任务（Subtask）**。
    - 配合 **Inbox 可选自动唤醒（Auto-Wake）**、**主动订阅快通道（`pitask_subscribe`）**、**持久化实时输出流（`pitask_log`）** 与 **0-Token 确定性定时调度（Scheduler）**，实现长周期后台闭环；自动唤醒轮向模型透明暴露时间与步数预算（支持受限模式只读白名单 `auto_wake_allowed_bash_prefixes` 与触顶后的结构化落盘宽限窗口）。
@@ -27,7 +27,7 @@
    - 纯 Swift 6 + SwiftUI 原生多窗口外壳（非 Electron 整壳应用），常驻内存轻量，专为多显示器并行工作流设计：任务主工作台窗保持纯原生零 WebView 开销；**独立综合代码窗口**按需挂载**本地离线 Monaco（`WKURLSchemeHandler`）**提供专业级全文语法高亮与完整上下文 Side-by-Side / Inline Diff 检视，关窗即释放进程。
    - **内置降低误泄露的「临时环境变量 / 凭据注入槽（`pitask secret`）」**：AI 按字段声明申请配置槽 -> 自动唤起原生 SwiftUI 掩码表单供人工填写（支持一键粘贴 `.env` / JSON / YAML，`0700`/`0600` 权限落盘，默认 24h TTL 到期自动销毁） -> AI 通过 `pitask secret exec <slot> -- <cmd>` 注入子进程执行并对输出做反向脱敏，**在正常使用路径下避免明文进入对话上下文、`.jsonl` 会话日志或代码仓**。
      - **威胁模型说明**：该机制旨在防范日常研发中的**误泄露**（如在聊天框粘贴密钥、脚本报错堆栈意外打印密钥），**不构成对抗性安全沙箱**——由于 `pi` 进程具备本机 `bash` 执行权限，它无法阻止模型主动越权读取本机文件。
-   - 零配置直接复用本机 `~/.pi` 原生环境（Provider / Auth / Skills / MCP）。
+   - 零配置直接复用本机原生认证与安全沙箱：Pi 沿用 `~/.pi`（Provider / Auth / Skills / MCP），Google Antigravity 沿用 `~/.gemini/antigravity-cli`（`agy --login`），权限请求直接映射为 PiTask 原生内联审批卡片。
    - 不设封闭 UI 插件沙盒：通过原生 `pitask` CLI（`--json`）、内置 `pitask mcp`、领域与运行时 `Hooks`、`pitask://` URL Scheme 与任何外部自研软件或脚本双向解耦协作。
 
 ---
@@ -38,7 +38,7 @@
   - `Storage` — SQLite WAL 引擎、确定性 JSON 快照导出与 `pitask rebuild` 重建、磁盘路径规范、静态 Harness 结构债审计器（`HarnessAuditor`）
   - `ProjectDomain` — 项目与 `0..N` 代码库注册、按需项目发现（Index / Search / Context / Path）、外部编辑器 Opener 与 External Actions
   - `TaskDomain` — 任务树、里程碑 DAG、Checkpoint、Inbox（`ref` 幂等去重 + 唤醒策略）、Todo、强类型宽表清单、持久实时日志流（`LogStreamStore`）、主动事件订阅通道（`SubscriptionStore`）与外部 MCP 接力提示组装
-  - `PiRuntime` — `pi --mode rpc` 子进程池、严格字节级 JSONL 帧路由、Segmented Stream 单流接力与跨分段历史检索、子任务派生调度、带透明时钟预算的自动唤醒协调器、本地 Token 用量统计聚合
+  - `PiRuntime` — 统一 `AgentStreamDriver` 运行时抽象（`pi --mode rpc` 与 `agy acp --stdio`，后续可扩展 `codex app-server`）、严格字节级 JSONL 帧路由、Segmented Stream 跨引擎接力与联合历史检索、任务作用域 MCP 旁路胶囊回传、子任务派生调度、带透明时钟预算的自动唤醒协调器、本地 Token 用量统计聚合
   - `GitDomain` — 多项目/多代码库 Git 状态扫描、完整文件上下文 Diff、提交历史、文件树与检索
   - `SecretDomain` — 降低误泄露的临时环境变量与临时文件注入槽（TTL 自动过期销毁、零落盘 `stdin` 直注与多槽注入、`pitask secret exec` 流式反向脱敏）
   - `SchedulerDomain` — 0-Token 纯脚本定时执行引擎、运行流水与异常入箱投递
@@ -61,7 +61,8 @@
 5. [04 · 窗口交互与外部解耦通信协议](docs/04-窗口交互与外部解耦通信协议.md) — 原生多窗口交互边界（无内联局部 Diff 原则、独立多项目代码窗）、`pitask` CLI、`pitask mcp`、`Hooks` 与 `pitask://` 协议
 6. [05 · 分阶段实施路线与开发指南](docs/05-分阶段实施路线与开发指南.md) — 面向逐步落地的里程碑拆分（M0 ~ M7）、验收标准与明确延后清单
 7. [06 · 安全与权限设计](docs/06-安全与权限设计.md) — 面向本机开发环境的分层授权、高风险操作确认与降级原则
-8. [07 · 通过 ACP 接入外部引擎可行性报告](docs/07-通过ACP接入Gemini可行性报告.md) — 保持 `pi --mode rpc` 单一纯粹底座与外部 MCP 接力的架构取舍记录
+8. [07 · 通过 ACP 接入 Gemini 可行性与架构评估](docs/07-通过ACP接入Gemini可行性报告.md) — `AgentStreamDriver` 统一第一方结构化运行时抽象、`agy acp` 四大深度集成闭环与演进记录
+9. [08 · 多节点协同与跨端中继设计](docs/08-多节点协同与跨端中继设计.md) — Phase 2+ 目标架构：常驻无头节点 `pitaskd`、零信任出站中继 `pitask-hub`、单写者游标同步与通用管道边界
 
 ---
 
@@ -143,5 +144,7 @@ PiTask 在 **Harness 减负（薄提示词 + 厚确定性护栏 + 宽工具收�
 
 - **OS**: macOS 15.0+ (Sequoia)
 - **Toolchain**: Swift 6.0+ / Xcode 16+
-- **Agent Runtime**: [`pi`](https://github.com/badlogic/pi-mono) (`@mariozechner/pi-coding-agent` / `@earendil-works/pi-coding-agent` supporting `pi --mode rpc`) installed in `PATH` **and authenticated (`pi` -> `/login` or configured provider credentials in `~/.pi`)**
+- **Agent Runtimes**:
+  - [`pi`](https://github.com/badlogic/pi-mono) (`@mariozechner/pi-coding-agent` / `@earendil-works/pi-coding-agent` supporting `pi --mode rpc`) installed in `PATH` and authenticated (`pi` -> `/login` or `~/.pi`)
+  - Optional: Google Antigravity CLI (`agy acp --stdio`) installed in `PATH` and authenticated via `agy --login` (`~/.gemini/antigravity-cli`)
 - **License**: [MIT](LICENSE)

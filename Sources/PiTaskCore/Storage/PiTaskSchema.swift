@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 10
+    public static let currentVersion: Int32 = 11
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -123,6 +123,27 @@ public enum PiTaskSchema {
                     ) WITHOUT ROWID;
                     PRAGMA user_version = 10;
                     """)
+            }
+            current = 10
+        }
+        if current < 11 {
+            try db.inTransaction {
+                guard try db.userVersion() < 11 else { return }
+                let taskSegCols = try db.query("PRAGMA table_info(task_stream_segments)").map { try $0.string("name") }
+                if !taskSegCols.contains("runtime_kind") {
+                    try db.execute("ALTER TABLE task_stream_segments ADD COLUMN runtime_kind TEXT NOT NULL DEFAULT 'pi';")
+                }
+                if !taskSegCols.contains("external_session_id") {
+                    try db.execute("ALTER TABLE task_stream_segments ADD COLUMN external_session_id TEXT NOT NULL DEFAULT '';")
+                }
+                let sessSegCols = try db.query("PRAGMA table_info(session_stream_segments)").map { try $0.string("name") }
+                if !sessSegCols.contains("runtime_kind") {
+                    try db.execute("ALTER TABLE session_stream_segments ADD COLUMN runtime_kind TEXT NOT NULL DEFAULT 'pi';")
+                }
+                if !sessSegCols.contains("external_session_id") {
+                    try db.execute("ALTER TABLE session_stream_segments ADD COLUMN external_session_id TEXT NOT NULL DEFAULT '';")
+                }
+                try db.execute("PRAGMA user_version = 11;")
             }
         }
     }

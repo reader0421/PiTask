@@ -133,6 +133,15 @@ enum TaskCommands {
             } else {
                 wakePolicy = nil
             }
+            let runtime: AgentRuntimeKind?
+            if let rawRuntime = parsed.option("runtime") {
+                guard let parsedRuntime = AgentRuntimeKind(rawValue: rawRuntime) else {
+                    throw PiTaskError.invalidInput("Invalid runtime '\(rawRuntime)'. Allowed values: pi, agy_acp.")
+                }
+                runtime = parsedRuntime
+            } else {
+                runtime = nil
+            }
             let task = try env.tasks.createTask(
                 id: parsed.option("id"),
                 title: title,
@@ -142,7 +151,7 @@ enum TaskCommands {
                 status: status,
                 wakePolicy: wakePolicy,
                 goal: parsed.option("goal") ?? "",
-                launch: TaskLaunchOptions(provider: parsed.option("provider"), model: parsed.option("model"), thinking: parsed.option("thinking"))
+                launch: TaskLaunchOptions(runtime: runtime, provider: parsed.option("provider"), model: parsed.option("model"), thinking: parsed.option("thinking"))
             )
             UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
             if parsed.jsonOutput {

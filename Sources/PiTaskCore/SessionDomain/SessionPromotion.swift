@@ -69,9 +69,9 @@ extension SessionStore {
             try db.execute("""
                 INSERT INTO task_stream_segments
                     (task_id, segment_index, jsonl_path, relay_reason, handoff_note, handoff_json, handoff_source,
-                     tokens_before_relay, provider, model_id, is_active, created_at, sealed_at)
+                     tokens_before_relay, provider, model_id, runtime_kind, external_session_id, is_active, created_at, sealed_at)
                 SELECT ?, segment_index, ?, relay_reason, replace(handoff_note, ?, ?), replace(handoff_json, ?, ?), handoff_source,
-                       tokens_before_relay, provider, model_id, is_active, created_at, sealed_at
+                       tokens_before_relay, provider, model_id, runtime_kind, '', is_active, created_at, sealed_at
                 FROM session_stream_segments WHERE id = ? AND task_id = ?
                 """, bindings: [.text(task.id), .text(path), .text(session.path), .text(task.path),
                                 .text(session.path), .text(task.path), .integer(segment.id), .text(session.id)])

@@ -29,9 +29,20 @@ extension PiTaskAppState {
             || allSecretSlots.contains { $0.taskId == id && $0.status == .pending }
     }
 
-    func createTemporarySession() {
+    func runtimeKind(for taskId: String) -> AgentRuntimeKind {
+        if let cached = runtimeKindByTask[taskId] {
+            return cached
+        }
+        return runtime.segmentStore.runtimeKind(for: taskId)
+    }
+
+    func createTemporarySession(runtime runtimeKind: AgentRuntimeKind = .pi) {
         do {
             let session = try env.sessions.create()
+            if runtimeKind != .pi {
+                try runtime.segmentStore.ensureActiveSegment(taskId: session.id, runtime: runtimeKind)
+            }
+            runtimeKindByTask[session.id] = runtimeKind
             temporarySessions = try env.sessions.list()
             selectedTaskId = session.id
         } catch { errorBanner = error.localizedDescription }
