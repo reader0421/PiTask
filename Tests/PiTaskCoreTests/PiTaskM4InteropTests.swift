@@ -752,6 +752,58 @@ struct PiTaskM4InteropTests {
         }
     }
 
+    @Test("PiTaskConfig stores independent default editor and terminal openers and migrates legacy terminal default")
+    func splitDefaultEditorAndTerminalOpeners() throws {
+        let openers = [
+            OpenerDefinition(id: "vscode", name: "VS Code", mode: .gui, command: "open", args: ["-a", "Visual Studio Code", "{{path}}"]),
+            OpenerDefinition(id: "cursor", name: "Cursor", mode: .gui, command: "open", args: ["-a", "Cursor", "{{path}}"]),
+            OpenerDefinition(id: "terminal", name: "Terminal", mode: .terminal, command: "open", args: ["-a", "Terminal", "{{path}}"]),
+            OpenerDefinition(id: "iterm", name: "iTerm", mode: .terminal, command: "open", args: ["-a", "iTerm", "{{path}}"]),
+        ]
+        let cfg = PiTaskConfig(defaultOpenerId: "cursor", defaultTerminalOpenerId: "iterm", openers: openers)
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(PiTaskConfig.self, from: encoded)
+        #expect(decoded.defaultOpenerId == "cursor")
+        #expect(decoded.defaultTerminalOpenerId == "iterm")
+
+        // Legacy config where default_opener_id pointed at a terminal without default_terminal_opener_id
+        let legacyJSON = """
+        {
+          "default_opener_id": "iterm",
+          "openers": [
+            {"id":"vscode","name":"VS Code","command":"open","args":["-a","Visual Studio Code","{{path}}"],"mode":"gui"},
+            {"id":"iterm","name":"iTerm","command":"open","args":["-a","iTerm","{{path}}"],"mode":"terminal"}
+          ]
+        }
+        """
+        let migrated = try JSONDecoder().decode(PiTaskConfig.self, from: Data(legacyJSON.utf8))
+        #expect(migrated.defaultOpenerId == "vscode")
+        #expect(migrated.defaultTerminalOpenerId == "iterm")
+    }
+
+    @Test("ExternalHandoffPromptBuilder renders two-step human-reviewed repo distillation prompt")
+    func repoDistillationPromptRendering() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let repoDir = root.appendingPathComponent("core-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let project = try env.projects.create(slug: "core", name: "Core")
+        _ = try env.projects.addRepository(to: project.id, slug: "core", name: "Core", path: repoDir.path)
+        let task = try env.tasks.createTask(id: "T-DISTILL", title: "Distill Architecture", projectId: project.id)
+        let brief = try env.briefBuilder.build(taskId: task.id)
+
+        let zh = ExternalHandoffPromptBuilder.renderRepoDistillationPrompt(brief: brief, language: .zhHans)
+        #expect(zh.contains("T-DISTILL"))
+        #expect(zh.contains(repoDir.path))
+        #expect(zh.contains("暂勿写入代码库"))
+        #expect(zh.contains("README.md"))
+
+        let en = ExternalHandoffPromptBuilder.renderRepoDistillationPrompt(brief: brief, language: .en)
+        #expect(en.contains("Wait for my approval"))
+        #expect(en.contains(repoDir.path))
+    }
+
     @Test("PiTaskURLRoute parses all pitask:// deep-link routes")
     func urlSchemeRouteParsing() throws {
         #expect(PiTaskURLRoute.parse(URL(string: "pitask://task/T-101?tab=milestones")!) == .task(taskId: "T-101", tab: "milestones"))

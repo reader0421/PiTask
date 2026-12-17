@@ -554,6 +554,18 @@ struct TaskStreamCenterView: View {
                             systemImage: "doc.on.doc"
                         )
                     }
+
+                    Divider()
+
+                    Button {
+                        appState.triggerRepoDistillation(taskId: taskId)
+                    } label: {
+                        Label(
+                            L10n.t("沉淀阶段成果到代码库（审核确认）", "Distill Knowledge to Repo (Review)"),
+                            systemImage: "book.pages"
+                        )
+                    }
+                    .disabled(relayBusy)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "bolt.horizontal.circle")

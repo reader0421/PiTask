@@ -428,6 +428,23 @@ public final class PiTaskAppState {
         }
     }
 
+    @discardableResult
+    public func updateTaskTitle(taskId: String, title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorBanner = L10n.t("任务标题不能为空", "Task title cannot be empty")
+            return false
+        }
+        do {
+            _ = try env.tasks.updateTask(taskId, title: trimmed)
+            reloadAll()
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
     public func updateTaskStatus(taskId: String, status: TaskStatus) {
         do {
             _ = try env.tasks.updateTask(taskId, status: status)
@@ -949,6 +966,20 @@ public final class PiTaskAppState {
                 "已基于当前任务状态复制外部接力提示词",
                 "Copied external handoff prompt from current task state"
             ))
+        } catch {
+            self.errorBanner = error.localizedDescription
+        }
+    }
+
+    /// Explicitly starts a visible, human-reviewed knowledge distillation flow inside
+    /// the current task stream (propose first -> user reviews -> write to repo).
+    public func triggerRepoDistillation(taskId: String) {
+        guard !switchingModelTasks.contains(taskId), !isTemporarySession(taskId) else { return }
+        do {
+            let brief = try env.briefBuilder.build(taskId: taskId)
+            let lang: ExternalHandoffPromptBuilder.Language = L10n.isChinese ? .zhHans : .en
+            let prompt = ExternalHandoffPromptBuilder.renderRepoDistillationPrompt(brief: brief, language: lang)
+            sendPrompt(taskId: taskId, message: prompt)
         } catch {
             self.errorBanner = error.localizedDescription
         }

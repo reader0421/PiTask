@@ -58,6 +58,8 @@ struct TaskInspectorPaneView: View {
 
     @State private var sessionTab: InspectorTab = .files
     @State private var editingTodoId: String? = nil
+    @State private var isEditingTaskTitle = false
+    @State private var taskTitleDraft = ""
 
     private var useSplitFilesLayout: Bool {
         (isStandaloneWindow || preferSplitFilesLayout) && tab == .files
@@ -479,23 +481,63 @@ struct TaskInspectorPaneView: View {
                 .help(L10n.t("在访达中打开任务目录", "Open Task Folder in Finder"))
             }
 
-            // Row 2: Full task title (wraps cleanly, never truncated) + optional parent jump badge
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(brief.task.title)
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+            // Row 2: Full task title (inline editable) + optional parent jump badge
+            if isEditingTaskTitle {
+                HStack(spacing: 6) {
+                    PiTaskTextField(L10n.t("输入任务标题…", "Task title…"), text: $taskTitleDraft)
+                        .onSubmit {
+                            if appState.updateTaskTitle(taskId: brief.task.id, title: taskTitleDraft) {
+                                isEditingTaskTitle = false
+                            }
+                        }
+                    Button(L10n.t("保存", "Save")) {
+                        if appState.updateTaskTitle(taskId: brief.task.id, title: taskTitleDraft) {
+                            isEditingTaskTitle = false
+                        }
+                    }
+                    .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+                    .disabled(taskTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                if let parent = brief.parent {
+                    Button(L10n.t("取消", "Cancel")) {
+                        isEditingTaskTitle = false
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(brief.task.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            taskTitleDraft = brief.task.title
+                            isEditingTaskTitle = true
+                        }
+                        .help(L10n.t("点击重命名任务", "Click to rename task"))
+
                     Button {
-                        appState.selectedTaskId = parent.id
+                        taskTitleDraft = brief.task.title
+                        isEditingTaskTitle = true
                     } label: {
-                        PiTaskStatusBadge(L10n.t("父: \(parent.id)", "Parent: \(parent.id)"), tone: .neutral)
-                            .contentShape(Rectangle())
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.t("跳转到父任务 \(parent.id)", "Jump to parent \(parent.id)"))
+                    .help(L10n.t("重命名任务", "Rename Task"))
+
+                    if let parent = brief.parent {
+                        Button {
+                            appState.selectedTaskId = parent.id
+                        } label: {
+                            PiTaskStatusBadge(L10n.t("父: \(parent.id)", "Parent: \(parent.id)"), tone: .neutral)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.t("跳转到父任务 \(parent.id)", "Jump to parent \(parent.id)"))
+                    }
                 }
             }
         }

@@ -859,6 +859,30 @@ export default function piTaskBridge(pi: any) {
   });
 
   pi.registerTool({
+    name: "pitask_task_update",
+    label: "PiTask Update Task",
+    description: "Update the title, status, or wake policy of the current task (or a specified task_id).",
+    parameters: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "Target task ID (defaults to current task)" },
+        title: { type: "string", description: "New task title" },
+        status: { type: "string", enum: ["todo", "active", "done", "archived"] },
+        wake_policy: { type: "string", enum: ["manual", "on_attention", "always"] },
+      },
+    },
+    async execute(_id: string, params: any) {
+      const targetId = String(params.task_id || PITASK_TASK_ID).trim();
+      const args = ["task", "update", targetId];
+      if (typeof params.title === "string" && params.title.trim()) args.push("--title", params.title.trim());
+      if (typeof params.status === "string" && params.status.trim()) args.push("--status", params.status.trim());
+      if (typeof params.wake_policy === "string" && params.wake_policy.trim()) args.push("--wake", params.wake_policy.trim());
+      if (args.length === 3) throw new Error("Provide at least one field to update: title, status, or wake_policy.");
+      return textResult(await runPiTask(args));
+    },
+  });
+
+  pi.registerTool({
     name: "pitask_subtask_spawn",
     label: "PiTask Subtask Spawn",
     description: "Create a persistent child task under the current task and optionally request background execution.",

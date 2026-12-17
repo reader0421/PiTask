@@ -89,6 +89,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var blockSecretDirectoryAccess: Bool
     public var systemNotificationsEnabled: Bool
     public var defaultOpenerId: String
+    public var defaultTerminalOpenerId: String
     public var openers: [OpenerDefinition]
 
     enum CodingKeys: String, CodingKey {
@@ -107,6 +108,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case blockSecretDirectoryAccess = "block_secret_directory_access"
         case systemNotificationsEnabled = "system_notifications_enabled"
         case defaultOpenerId = "default_opener_id"
+        case defaultTerminalOpenerId = "default_terminal_opener_id"
         case openers
     }
 
@@ -126,6 +128,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         blockSecretDirectoryAccess: Bool = true,
         systemNotificationsEnabled: Bool = true,
         defaultOpenerId: String? = nil,
+        defaultTerminalOpenerId: String? = nil,
         openers: [OpenerDefinition]? = nil
     ) {
         let resolvedOpeners = openers ?? Self.detectInstalledOpeners()
@@ -144,7 +147,13 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.blockSecretDirectoryAccess = blockSecretDirectoryAccess
         self.systemNotificationsEnabled = systemNotificationsEnabled
         self.openers = resolvedOpeners
-        self.defaultOpenerId = defaultOpenerId ?? resolvedOpeners.first?.id ?? "finder"
+        self.defaultOpenerId = defaultOpenerId
+            ?? resolvedOpeners.first(where: { $0.mode == .gui })?.id
+            ?? resolvedOpeners.first?.id
+            ?? "finder"
+        self.defaultTerminalOpenerId = defaultTerminalOpenerId
+            ?? resolvedOpeners.first(where: { $0.mode == .terminal })?.id
+            ?? "terminal"
     }
 
     public init(from decoder: Decoder) throws {
@@ -165,7 +174,20 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         systemNotificationsEnabled = (try? c.decode(Bool.self, forKey: .systemNotificationsEnabled)) ?? true
         let decodedOpeners = (try? c.decode([OpenerDefinition].self, forKey: .openers)) ?? Self.detectInstalledOpeners()
         openers = decodedOpeners
-        defaultOpenerId = (try? c.decode(String.self, forKey: .defaultOpenerId)) ?? decodedOpeners.first?.id ?? "finder"
+        let rawDefault = (try? c.decode(String.self, forKey: .defaultOpenerId))
+        let rawTerminal = (try? c.decode(String.self, forKey: .defaultTerminalOpenerId))
+        if let rawDefault, let matched = decodedOpeners.first(where: { $0.id == rawDefault }), matched.mode == .terminal, rawTerminal == nil {
+            defaultTerminalOpenerId = rawDefault
+            defaultOpenerId = decodedOpeners.first(where: { $0.mode == .gui })?.id ?? rawDefault
+        } else {
+            defaultOpenerId = rawDefault
+                ?? decodedOpeners.first(where: { $0.mode == .gui })?.id
+                ?? decodedOpeners.first?.id
+                ?? "finder"
+            defaultTerminalOpenerId = rawTerminal
+                ?? decodedOpeners.first(where: { $0.mode == .terminal })?.id
+                ?? "terminal"
+        }
     }
 
     /// Known macOS editors & terminals launched via `open -a <App>` so CLI shims
@@ -246,8 +268,14 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         }
 
         openers = merged
-        if !openers.contains(where: { $0.id == defaultOpenerId && $0.isAvailableOnCurrentMac() }) {
-            defaultOpenerId = openers.first(where: { $0.isAvailableOnCurrentMac() })?.id ?? "finder"
+        if !openers.contains(where: { $0.id == defaultOpenerId && $0.mode == .gui && $0.isAvailableOnCurrentMac() }) {
+            defaultOpenerId = openers.first(where: { $0.mode == .gui && $0.isAvailableOnCurrentMac() })?.id
+                ?? openers.first(where: { $0.isAvailableOnCurrentMac() })?.id
+                ?? "finder"
+        }
+        if !openers.contains(where: { $0.id == defaultTerminalOpenerId && $0.mode == .terminal && $0.isAvailableOnCurrentMac() }) {
+            defaultTerminalOpenerId = openers.first(where: { $0.mode == .terminal && $0.isAvailableOnCurrentMac() })?.id
+                ?? "terminal"
         }
     }
 

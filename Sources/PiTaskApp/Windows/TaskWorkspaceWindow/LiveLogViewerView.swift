@@ -330,6 +330,14 @@ struct GlobalLiveLogsView: View {
 
 // MARK: - Live Log Console (Incremental Tail + Pause-to-Copy + Filter)
 
+private enum LogLevelFilter: String, CaseIterable, Identifiable {
+    case all
+    case warnOrError
+    case errorOnly
+
+    var id: String { rawValue }
+}
+
 struct LiveLogStreamConsoleView: View {
     @Bindable var appState: PiTaskAppState
     let stream: LogStreamRecord
@@ -342,6 +350,7 @@ struct LiveLogStreamConsoleView: View {
     @State private var lastModifiedAt: Date? = nil
     @State private var isFollowing: Bool = true
     @State private var filterText: String = ""
+    @State private var levelFilter: LogLevelFilter = .all
     @State private var wrapLines: Bool = true
     @State private var copiedPath: Bool = false
     @State private var pollTick: Int = 0
@@ -358,11 +367,26 @@ struct LiveLogStreamConsoleView: View {
 
     private var displayedText: String {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return rawBuffer }
+        guard !q.isEmpty || levelFilter != .all else { return rawBuffer }
         let lower = q.lowercased()
         let matched = rawBuffer
             .components(separatedBy: "\n")
-            .filter { $0.lowercased().contains(lower) }
+            .filter { line in
+                if levelFilter != .all {
+                    let level = LogTextHighlighter.classifyLine(line)
+                    switch levelFilter {
+                    case .all: break
+                    case .warnOrError:
+                        guard level == .error || level == .warn else { return false }
+                    case .errorOnly:
+                        guard level == .error else { return false }
+                    }
+                }
+                if !lower.isEmpty {
+                    return line.lowercased().contains(lower)
+                }
+                return true
+            }
         return matched.joined(separator: "\n")
     }
 
@@ -447,7 +471,13 @@ struct LiveLogStreamConsoleView: View {
                     .help(L10n.t("向上滚动或选中文字时会自动暂停跟随，方便复制 ID", "Auto-pauses when scrolling up or selecting text so you can copy IDs cleanly"))
 
                     PiTaskSearchField(L10n.t("过滤行关键字 / ID...", "Filter lines / ID..."), text: $filterText)
-                        .frame(minWidth: 110, maxWidth: 220)
+                        .frame(minWidth: 110, maxWidth: 210)
+
+                    HStack(spacing: 3) {
+                        levelFilterChip(.all, title: L10n.t("全部", "All"), color: PiTaskTheme.accent)
+                        levelFilterChip(.warnOrError, title: "WARN+", color: PiTaskTheme.warnColor)
+                        levelFilterChip(.errorOnly, title: "ERR", color: PiTaskTheme.errorColor)
+                    }
 
                     Spacer(minLength: 2)
 
@@ -545,6 +575,7 @@ struct LiveLogStreamConsoleView: View {
                 } else {
                     NativeLogTextView(
                         text: displayedText,
+                        highlightQuery: filterText.trimmingCharacters(in: .whitespacesAndNewlines),
                         isFollowing: $isFollowing,
                         wrapLines: wrapLines
                     )
@@ -613,12 +644,237 @@ struct LiveLogStreamConsoleView: View {
         let mb = kb / 1024.0
         return String(format: "%.2f MB", mb)
     }
+
+    private func levelFilterChip(_ target: LogLevelFilter, title: String, color: Color) -> some View {
+        let isSelected = levelFilter == target
+        return Button {
+            levelFilter = target
+        } label: {
+            Text(title)
+                .font(.system(size: 10, weight: isSelected ? .semibold : .medium, design: .monospaced))
+                .foregroundStyle(isSelected ? color : .secondary)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(isSelected ? color.opacity(0.14) : Color.primary.opacity(0.04))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .stroke(isSelected ? color.opacity(0.4) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - ANSI + Semantic Log Highlighter
+
+private enum LogSemanticLevel {
+    case error
+    case warn
+    case success
+    case debug
+    case header
+    case normal
+}
+
+@MainActor
+private enum LogTextHighlighter {
+    private static let baseFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    private static let boldFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+    private static let paragraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3.5
+        return style
+    }()
+
+    private static let timestampRegex = try? NSRegularExpression(
+        pattern: #"^(\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?|\[?\d{2}:\d{2}:\d{2}(?:\.\d+)?\]?)"#
+    )
+    private static let ansiRegex = try? NSRegularExpression(pattern: #"\u{001B}\[([0-9;]*)m"#)
+
+    static func classifyLine(_ rawLine: String) -> LogSemanticLevel {
+        let stripped = stripANSI(rawLine)
+        let trimmed = stripped.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return .normal }
+        if trimmed.hasPrefix("==>") || trimmed.hasPrefix("---") || trimmed.hasPrefix("===") {
+            return .header
+        }
+        let lower = trimmed.lowercased()
+        if lower.contains("fatal") || lower.contains("panic") || lower.contains("traceback")
+            || lower.contains("exception") || lower.contains("[err]") || lower.contains("[error]")
+            || lower.contains("error:") || lower.contains(" error ") || lower.hasPrefix("error")
+            || lower.contains("failed") || trimmed.contains("✘") || trimmed.contains("✗")
+        {
+            return .error
+        }
+        if lower.contains("[warn]") || lower.contains("[warning]") || lower.contains("warning:")
+            || lower.contains(" warn ") || lower.hasPrefix("warn") || trimmed.contains("⚠")
+        {
+            return .warn
+        }
+        if lower.contains("[ok]") || lower.contains("success") || lower.contains("passed")
+            || lower.contains("completed") || trimmed.contains("✔") || trimmed.contains("✓")
+        {
+            return .success
+        }
+        if lower.contains("[debug]") || lower.contains(" debug ") || lower.contains("[trace]") || lower.hasPrefix("debug") {
+            return .debug
+        }
+        return .normal
+    }
+
+    static func stripANSI(_ text: String) -> String {
+        guard text.contains("\u{001B}["), let ansiRegex else { return text }
+        let ns = text as NSString
+        return ansiRegex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+    }
+
+    static func highlight(_ text: String, query: String) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+
+        for (idx, lineSub) in lines.enumerated() {
+            let lineStr = String(lineSub)
+            let suffix = idx < lines.count - 1 ? "\n" : ""
+
+            if lineStr.contains("\u{001B}[") {
+                result.append(renderANSILine(lineStr + suffix))
+            } else {
+                result.append(renderSemanticLine(lineStr + suffix))
+            }
+        }
+
+        if !query.isEmpty {
+            let fullString = result.string as NSString
+            var searchRange = NSRange(location: 0, length: fullString.length)
+            let highlightBg = NSColor.systemYellow.withAlphaComponent(0.32)
+            while searchRange.location < fullString.length {
+                let found = fullString.range(of: query, options: [.caseInsensitive], range: searchRange)
+                if found.location == NSNotFound { break }
+                result.addAttribute(.backgroundColor, value: highlightBg, range: found)
+                let nextLoc = found.location + max(1, found.length)
+                searchRange = NSRange(location: nextLoc, length: fullString.length - nextLoc)
+            }
+        }
+
+        return result
+    }
+
+    private static func renderSemanticLine(_ line: String) -> NSAttributedString {
+        let level = classifyLine(line)
+        let fg: NSColor
+        var bg: NSColor? = nil
+        var font = baseFont
+
+        switch level {
+        case .error:
+            fg = NSColor.systemRed
+            bg = NSColor.systemRed.withAlphaComponent(0.07)
+        case .warn:
+            fg = NSColor.systemOrange
+            bg = NSColor.systemOrange.withAlphaComponent(0.06)
+        case .success:
+            fg = NSColor.systemGreen
+        case .debug:
+            fg = NSColor.secondaryLabelColor
+        case .header:
+            fg = NSColor.controlAccentColor
+            font = boldFont
+        case .normal:
+            fg = NSColor.labelColor
+        }
+
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fg,
+            .paragraphStyle: paragraphStyle,
+        ]
+        if let bg { attrs[.backgroundColor] = bg }
+        let attr = NSMutableAttributedString(string: line, attributes: attrs)
+
+        // Mute leading timestamp for cleaner scanning
+        if level == .normal || level == .debug || level == .success,
+           let tsRegex = timestampRegex
+        {
+            let ns = line as NSString
+            if let match = tsRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                attr.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: match.range)
+            }
+        }
+        return attr
+    }
+
+    private static func renderANSILine(_ line: String) -> NSAttributedString {
+        guard let ansiRegex else { return renderSemanticLine(line) }
+        let ns = line as NSString
+        let matches = ansiRegex.matches(in: line, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return renderSemanticLine(line) }
+
+        let output = NSMutableAttributedString()
+        var currentColor = NSColor.labelColor
+        var isBold = false
+        var cursor = 0
+
+        for match in matches {
+            if match.range.location > cursor {
+                let segment = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                output.append(NSAttributedString(string: segment, attributes: [
+                    .font: isBold ? boldFont : baseFont,
+                    .foregroundColor: currentColor,
+                    .paragraphStyle: paragraphStyle,
+                ]))
+            }
+            let codeStr = ns.substring(with: match.range(at: 1))
+            let codes = codeStr.split(separator: ";").compactMap { Int($0) }
+            if codes.isEmpty {
+                currentColor = NSColor.labelColor
+                isBold = false
+            } else {
+                for code in codes {
+                    switch code {
+                    case 0:
+                        currentColor = NSColor.labelColor
+                        isBold = false
+                    case 1:
+                        isBold = true
+                    case 2:
+                        currentColor = NSColor.secondaryLabelColor
+                    case 22:
+                        isBold = false
+                    case 30, 90: currentColor = NSColor.secondaryLabelColor
+                    case 31, 91: currentColor = NSColor.systemRed
+                    case 32, 92: currentColor = NSColor.systemGreen
+                    case 33, 93: currentColor = NSColor.systemOrange
+                    case 34, 94: currentColor = NSColor.systemBlue
+                    case 35, 95: currentColor = NSColor.systemPurple
+                    case 36, 96: currentColor = NSColor.systemTeal
+                    case 37, 97, 39: currentColor = NSColor.labelColor
+                    default: break
+                    }
+                }
+            }
+            cursor = match.range.location + match.range.length
+        }
+
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor)
+            output.append(NSAttributedString(string: tail, attributes: [
+                .font: isBold ? boldFont : baseFont,
+                .foregroundColor: currentColor,
+                .paragraphStyle: paragraphStyle,
+            ]))
+        }
+        return output
+    }
 }
 
 // MARK: - Native AppKit NSTextView for Smooth Tailing & Effortless ID Selection/Copy
 
 private struct NativeLogTextView: NSViewRepresentable {
     let text: String
+    let highlightQuery: String
     @Binding var isFollowing: Bool
     let wrapLines: Bool
 
@@ -637,15 +893,15 @@ private struct NativeLogTextView: NSViewRepresentable {
         let textView = NSTextView()
         textView.isEditable = false
         textView.isSelectable = true
-        textView.isRichText = false
+        textView.isRichText = true
         textView.importsGraphics = false
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
-        textView.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        textView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         textView.textColor = NSColor.labelColor
         textView.backgroundColor = NSColor.clear
         textView.drawsBackground = false
-        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.textContainerInset = NSSize(width: 12, height: 12)
         textView.autoresizingMask = [.width]
 
         if let container = textView.textContainer {
@@ -686,18 +942,21 @@ private struct NativeLogTextView: NSViewRepresentable {
             }
         }
 
-        let currentString = textView.string
-        let textChanged = currentString != text
-        if textChanged {
+        let needsRender = context.coordinator.lastRenderedText != text
+            || context.coordinator.lastRenderedQuery != highlightQuery
+        if needsRender {
             let savedSelection = textView.selectedRange()
             let savedOrigin = scrollView.contentView.bounds.origin
 
             context.coordinator.isProgrammaticUpdate = true
-            textView.string = text
+            context.coordinator.lastRenderedText = text
+            context.coordinator.lastRenderedQuery = highlightQuery
+            let attributed = LogTextHighlighter.highlight(text, query: highlightQuery)
+            textView.textStorage?.setAttributedString(attributed)
 
             if !isFollowing || savedSelection.length > 0 {
                 // Preserve exact scroll position and text selection when paused or selecting an ID
-                let maxLoc = (text as NSString).length
+                let maxLoc = (textView.string as NSString).length
                 if savedSelection.length > 0, savedSelection.location + savedSelection.length <= maxLoc {
                     textView.setSelectedRange(savedSelection)
                 }
@@ -720,6 +979,8 @@ private struct NativeLogTextView: NSViewRepresentable {
         var wrapLines: Bool = true
         var isProgrammaticUpdate = false
         var hasPerformedInitialScroll = false
+        var lastRenderedText: String = ""
+        var lastRenderedQuery: String = ""
         private weak var scrollView: NSScrollView?
         private weak var textView: NSTextView?
         nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?

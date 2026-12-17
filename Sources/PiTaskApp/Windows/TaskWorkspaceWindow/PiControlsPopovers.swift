@@ -451,6 +451,17 @@ struct PiSessionActionsPopover: View {
                     appState.copyExternalHandoffPrompt(taskId: taskId)
                     isPresented = false
                 }
+
+                actionRow(
+                    key: "distill-repo",
+                    icon: "book.pages",
+                    title: L10n.t("沉淀阶段成果到代码库…", "Distill Knowledge to Repo…"),
+                    subtitle: L10n.t("先盘点呈报沉淀清单，经你审核确认后再写入代码库", "Propose docs to promote into repo, write only after your review"),
+                    disabled: relayBusy
+                ) {
+                    appState.triggerRepoDistillation(taskId: taskId)
+                    isPresented = false
+                }
             }
 
             actionRow(
@@ -801,6 +812,16 @@ struct PiSessionStatsPopover: View {
                         } label: {
                             Label(L10n.t("仅复制当前状态提示词", "Copy Current State Prompt Only"), systemImage: "doc.on.doc")
                         }
+
+                        Divider()
+
+                        Button {
+                            appState.triggerRepoDistillation(taskId: taskId)
+                            isPresented = false
+                        } label: {
+                            Label(L10n.t("沉淀阶段成果到代码库（审核确认）", "Distill Knowledge to Repo (Review)"), systemImage: "book.pages")
+                        }
+                        .disabled(relayBusy)
                     } label: {
                         Label(L10n.t("结构化接力", "Relay"), systemImage: "bolt.horizontal.circle")
                             .font(.system(size: 11.5, weight: .medium))

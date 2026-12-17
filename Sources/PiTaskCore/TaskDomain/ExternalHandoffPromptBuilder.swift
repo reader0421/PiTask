@@ -20,6 +20,55 @@ public enum ExternalHandoffPromptBuilder {
         }
     }
 
+    /// Generates an explicit, two-phase human-reviewed prompt asking the agent to inventory
+    /// finalized task knowledge (architecture, design, specs, SOPs, ADRs) and propose what
+    /// should be distilled back into bound repositories before writing any repository files.
+    public static func renderRepoDistillationPrompt(
+        brief: TaskBrief,
+        language: Language = .zhHans
+    ) -> String {
+        let repos = brief.project?.repositories ?? []
+        switch language {
+        case .zhHans:
+            var lines: [String] = [
+                "[PiTask 知识沉淀审核 — 第 1/2 步：盘点与方案呈报（请先等我审核，暂勿写入代码库）]",
+                "请梳理当前任务（`\(brief.task.id)` · \(brief.task.title)）的 `README.md`、里程碑、检查点与任务目录 `artifacts/`，筛选已定型、值得作为长期项目事实沉淀回代码库的非运行时知识（如架构设计、功能说明、协议规范、SOP、关键决策/ADR）。",
+            ]
+            if !repos.isEmpty {
+                lines.append("")
+                lines.append("当前绑定代码库：")
+                for repo in repos {
+                    let label = repo.name.isEmpty ? repo.slug : repo.name
+                    lines.append("- \(label) -> `\(repo.path)`")
+                }
+            }
+            lines.append("")
+            lines.append("请严格按以下两步执行：")
+            lines.append("1. **先盘点呈报（禁止直接修改代码库文件）**：按清单列出「建议写入/更新的代码库文件绝对路径、操作类型（新增/更新）、核心沉淀内容摘要、以及哪些过程草稿留在任务目录即可不进仓库」，同时给出任务 `README.md` 的同步更新摘要。")
+            lines.append("2. **等待我审核确认**：在我明确回复确认（或删改清单）后，你再按确认范围写入代码库文档，并同步更新任务 `README.md` 与检查点（已晋升到代码库的文档不在任务目录保留重复副本）。")
+            return lines.joined(separator: "\n")
+
+        case .en:
+            var lines: [String] = [
+                "[PiTask Knowledge Distillation Review — Step 1/2: Proposal Only (Wait for my approval before editing any repository)]",
+                "Please review the current task (`\(brief.task.id)` · \(brief.task.title)) including its `README.md`, milestones, checkpoints, and `artifacts/`, and identify finalized, long-lived non-runtime knowledge worth distilling back into the bound repositories (e.g. architecture/design docs, feature specs, protocols, SOPs, ADRs).",
+            ]
+            if !repos.isEmpty {
+                lines.append("")
+                lines.append("Bound repositories:")
+                for repo in repos {
+                    let label = repo.name.isEmpty ? repo.slug : repo.name
+                    lines.append("- \(label) -> `\(repo.path)`")
+                }
+            }
+            lines.append("")
+            lines.append("Follow this two-step review workflow strictly:")
+            lines.append("1. **Propose first (do NOT modify repository files yet)**: Present a structured list of target repository file paths (create/update), concise content summaries, what remains task-scoped in `artifacts/`, and proposed updates to the task `README.md`.")
+            lines.append("2. **Wait for my confirmation**: Only after I approve or adjust the plan, write the approved docs to the repository, update task `README.md` and checkpoint, and avoid keeping duplicate copies of promoted docs in the Task Dir.")
+            return lines.joined(separator: "\n")
+        }
+    }
+
     // MARK: - Chinese
 
     private static func renderChinese(brief: TaskBrief) -> String {

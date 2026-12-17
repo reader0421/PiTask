@@ -128,13 +128,31 @@ extension PiTaskAppState {
         }
     }
 
+    public func openRepositoryInTerminal(_ repo: RepositoryDefinition, project: ProjectDefinition) {
+        openRepository(repo, project: project, openerId: config.defaultTerminalOpenerId)
+    }
+
     public func redetectInstalledOpeners() {
         config.reconcileInstalledOpeners()
         try? config.save(to: env.paths)
     }
 
     public func setGlobalDefaultOpener(_ openerId: String) {
+        if let opener = config.openers.first(where: { $0.id == openerId }), opener.mode == .terminal {
+            config.defaultTerminalOpenerId = openerId
+        } else {
+            config.defaultOpenerId = openerId
+        }
+        try? config.save(to: env.paths)
+    }
+
+    public func setGlobalDefaultEditorOpener(_ openerId: String) {
         config.defaultOpenerId = openerId
+        try? config.save(to: env.paths)
+    }
+
+    public func setGlobalDefaultTerminalOpener(_ openerId: String) {
+        config.defaultTerminalOpenerId = openerId
         try? config.save(to: env.paths)
     }
 
@@ -158,8 +176,14 @@ extension PiTaskAppState {
 
     public func removeOpener(id: String) {
         config.openers.removeAll { $0.id == id }
-        if config.defaultOpenerId == id, let first = config.openers.first {
-            config.defaultOpenerId = first.id
+        if config.defaultOpenerId == id {
+            config.defaultOpenerId = config.openers.first(where: { $0.mode == .gui })?.id
+                ?? config.openers.first?.id
+                ?? "finder"
+        }
+        if config.defaultTerminalOpenerId == id {
+            config.defaultTerminalOpenerId = config.openers.first(where: { $0.mode == .terminal })?.id
+                ?? "terminal"
         }
         try? config.save(to: env.paths)
     }

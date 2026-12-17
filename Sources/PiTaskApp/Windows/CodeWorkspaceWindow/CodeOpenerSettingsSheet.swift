@@ -51,8 +51,26 @@ struct CodeOpenerSettingsSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(appState.config.openers) { opener in
-                        openerRow(opener)
+                    let editorOpeners = appState.config.openers.filter { $0.mode == .gui }
+                    let terminalOpeners = appState.config.openers.filter { $0.mode == .terminal }
+
+                    if !editorOpeners.isEmpty {
+                        Text(L10n.t("编辑器 / GUI 应用（默认编辑器）", "Editors / GUI Apps (Default Editor)"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(editorOpeners) { opener in
+                            openerRow(opener)
+                        }
+                    }
+
+                    if !terminalOpeners.isEmpty {
+                        Text(L10n.t("终端工具（默认终端）", "Terminals (Default Terminal)"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 6)
+                        ForEach(terminalOpeners) { opener in
+                            openerRow(opener)
+                        }
                     }
 
                     if showEditorForm {
@@ -76,7 +94,10 @@ struct CodeOpenerSettingsSheet: View {
 
     @ViewBuilder
     private func openerRow(_ opener: OpenerDefinition) -> some View {
-        let isDefault = appState.config.defaultOpenerId == opener.id
+        let isTerminal = opener.mode == .terminal
+        let isDefault = isTerminal
+            ? (appState.config.defaultTerminalOpenerId == opener.id)
+            : (appState.config.defaultOpenerId == opener.id)
         let cmdPreview = ([opener.command] + opener.args).joined(separator: " ")
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
@@ -84,12 +105,12 @@ struct CodeOpenerSettingsSheet: View {
                     Text(opener.name)
                         .font(.system(size: 13, weight: .semibold))
                     PiTaskStatusBadge(opener.id, tone: .neutral)
-                    PiTaskStatusBadge(opener.mode == .gui ? "GUI" : "终端", tone: opener.mode == .gui ? .info : .neutral)
+                    PiTaskStatusBadge(isTerminal ? L10n.t("终端", "Terminal") : "GUI", tone: isTerminal ? .neutral : .info)
                     if !opener.isAvailableOnCurrentMac() {
-                        PiTaskStatusBadge("未安装", tone: .warn)
+                        PiTaskStatusBadge(L10n.t("未安装", "Not Installed"), tone: .warn)
                     }
                     if isDefault {
-                        PiTaskStatusBadge("全局默认", tone: .ok, showDot: true)
+                        PiTaskStatusBadge(isTerminal ? L10n.t("默认终端", "Default Terminal") : L10n.t("默认编辑器", "Default Editor"), tone: .ok, showDot: true)
                     }
                 }
                 Text(cmdPreview)
@@ -100,7 +121,7 @@ struct CodeOpenerSettingsSheet: View {
             }
             Spacer()
             if !isDefault {
-                Button("设为默认") {
+                Button(isTerminal ? L10n.t("设为默认终端", "Set Default Terminal") : L10n.t("设为默认编辑器", "Set Default Editor")) {
                     appState.setGlobalDefaultOpener(opener.id)
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())

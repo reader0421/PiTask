@@ -28,6 +28,8 @@ struct TaskTreeSidebarView: View {
     @State private var expandedTaskIDs: Set<String> = []
     @State private var showNewTaskSheet = false
     @State private var newTaskParentId: String?
+    @State private var renamingTask: TaskRecord?
+    @State private var renameTaskTitleDraft = ""
     @State private var draggingTaskId: String?
     @State private var draggingParentId: String?
     @State private var dropTarget: TaskDropTarget?
@@ -255,6 +257,10 @@ struct TaskTreeSidebarView: View {
                                 onCreateSubtask: { parentId in
                                     newTaskParentId = parentId
                                     showNewTaskSheet = true
+                                },
+                                onRenameTask: { task in
+                                    renamingTask = task
+                                    renameTaskTitleDraft = task.title
                                 }
                             )
                         }
@@ -283,6 +289,28 @@ struct TaskTreeSidebarView: View {
                     expandedTaskIDs.insert(pid)
                 }
                 appState.selectedTaskId = newTaskId
+            }
+        }
+        .alert(
+            L10n.t("重命名任务", "Rename Task"),
+            isPresented: Binding(
+                get: { renamingTask != nil },
+                set: { if !$0 { renamingTask = nil } }
+            )
+        ) {
+            TextField(L10n.t("输入新的任务标题", "Enter new task title"), text: $renameTaskTitleDraft)
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                renamingTask = nil
+            }
+            Button(L10n.t("保存", "Save")) {
+                if let task = renamingTask {
+                    _ = appState.updateTaskTitle(taskId: task.id, title: renameTaskTitleDraft)
+                }
+                renamingTask = nil
+            }
+        } message: {
+            if let task = renamingTask {
+                Text("\(task.id)")
             }
         }
     }
@@ -397,6 +425,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     @Binding var dropTarget: TaskDropTarget?
     let onSelectTask: (String) -> Void
     let onCreateSubtask: (String) -> Void
+    let onRenameTask: (TaskRecord) -> Void
 
     @State private var isHovered = false
     @State private var isChevronHovered = false
@@ -723,6 +752,9 @@ private struct WorkbenchStyleTaskTreeRow: View {
                 Button(L10n.t("在独立窗口打开详情", "Open Detail in New Window")) {
                     openWindow(id: "task-detail", value: node.task.id)
                 }
+                Button(L10n.t("重命名任务…", "Rename Task…")) {
+                    onRenameTask(node.task)
+                }
                 Button(L10n.t("新建子任务…", "Add Subtask…")) {
                     onCreateSubtask(node.task.id)
                 }
@@ -770,7 +802,8 @@ private struct WorkbenchStyleTaskTreeRow: View {
                         draggingParentId: $draggingParentId,
                         dropTarget: $dropTarget,
                         onSelectTask: onSelectTask,
-                        onCreateSubtask: onCreateSubtask
+                        onCreateSubtask: onCreateSubtask,
+                        onRenameTask: onRenameTask
                     )
                 }
             }

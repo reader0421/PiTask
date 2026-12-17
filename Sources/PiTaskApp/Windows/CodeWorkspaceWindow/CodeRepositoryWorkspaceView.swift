@@ -222,9 +222,14 @@ struct CodeRepositoryWorkspaceView: View {
                 Menu {
                     let effectiveOpenerName = appState.config.openers.first(where: {
                         $0.id == (repository.defaultOpenerId ?? appState.config.defaultOpenerId)
-                    })?.name ?? "默认 Opener"
-                    Button("使用 \(effectiveOpenerName) 打开") {
+                    })?.name ?? L10n.t("默认编辑器", "Default Editor")
+                    Button(L10n.t("在编辑器打开（\(effectiveOpenerName)）", "Open in Editor (\(effectiveOpenerName))")) {
                         appState.openRepository(repository, project: project)
+                    }
+                    if let term = appState.config.openers.first(where: { $0.id == appState.config.defaultTerminalOpenerId }) {
+                        Button(L10n.t("在终端打开（\(term.name)）", "Open in Terminal (\(term.name))")) {
+                            appState.openRepositoryInTerminal(repository, project: project)
+                        }
                     }
                     Button("在 Finder 中显示") {
                         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: repository.path)

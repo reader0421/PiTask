@@ -472,47 +472,78 @@ struct SettingsWindowView: View {
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.code.color))
             }
 
-            ForEach(appState.config.openers) { opener in
-                let isDefault = appState.config.defaultOpenerId == opener.id
-                let cmdPreview = ([opener.command] + opener.args).joined(separator: " ")
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(opener.name)
-                                .font(.system(size: 13, weight: .semibold))
-                            PiTaskStatusBadge(opener.id, tone: .neutral)
-                            PiTaskStatusBadge(opener.mode == .gui ? "GUI" : L10n.t("终端", "Terminal"), tone: opener.mode == .gui ? .info : .neutral)
-                            if isDefault {
-                                PiTaskStatusBadge(L10n.t("全局默认", "Default"), tone: .ok, showDot: true)
-                            }
-                        }
-                        Text(cmdPreview)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer()
-                    if !isDefault {
-                        Button(L10n.t("设为默认", "Set Default")) {
-                            appState.setGlobalDefaultOpener(opener.id)
-                            flashFeedback(L10n.t("默认打开方式已更新", "Default opener updated"))
-                        }
-                        .buttonStyle(PiTaskGhostButtonStyle())
+            let editorOpeners = appState.config.openers.filter { $0.mode == .gui }
+            let terminalOpeners = appState.config.openers.filter { $0.mode == .terminal }
+
+            if !editorOpeners.isEmpty {
+                Text(L10n.t("编辑器 / GUI 应用（全局默认编辑器）", "Editors / GUI Apps (Default Editor)"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                ForEach(editorOpeners) { opener in
+                    settingsOpenerRow(opener, isDefault: appState.config.defaultOpenerId == opener.id, defaultBadge: L10n.t("默认编辑器", "Default Editor"), buttonLabel: L10n.t("设为默认编辑器", "Set Default Editor")) {
+                        appState.setGlobalDefaultEditorOpener(opener.id)
+                        flashFeedback(L10n.t("默认编辑器已更新", "Default editor updated"))
                     }
                 }
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isDefault ? PiTaskTheme.okColor.opacity(0.08) : PiTaskTheme.inputBackground)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(isDefault ? PiTaskTheme.okColor.opacity(0.35) : PiTaskTheme.subtleBorder, lineWidth: 1)
-                )
+            }
+
+            if !terminalOpeners.isEmpty {
+                Text(L10n.t("终端工具（全局默认终端）", "Terminals (Default Terminal)"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+                ForEach(terminalOpeners) { opener in
+                    settingsOpenerRow(opener, isDefault: appState.config.defaultTerminalOpenerId == opener.id, defaultBadge: L10n.t("默认终端", "Default Terminal"), buttonLabel: L10n.t("设为默认终端", "Set Default Terminal")) {
+                        appState.setGlobalDefaultTerminalOpener(opener.id)
+                        flashFeedback(L10n.t("默认终端已更新", "Default terminal updated"))
+                    }
+                }
             }
         }
         .pitaskCard(padding: 14)
+    }
+
+    private func settingsOpenerRow(
+        _ opener: OpenerDefinition,
+        isDefault: Bool,
+        defaultBadge: String,
+        buttonLabel: String,
+        onSetDefault: @escaping () -> Void
+    ) -> some View {
+        let cmdPreview = ([opener.command] + opener.args).joined(separator: " ")
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(opener.name)
+                        .font(.system(size: 13, weight: .semibold))
+                    PiTaskStatusBadge(opener.id, tone: .neutral)
+                    PiTaskStatusBadge(opener.mode == .gui ? "GUI" : L10n.t("终端", "Terminal"), tone: opener.mode == .gui ? .info : .neutral)
+                    if isDefault {
+                        PiTaskStatusBadge(defaultBadge, tone: .ok, showDot: true)
+                    }
+                }
+                Text(cmdPreview)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            if !isDefault {
+                Button(buttonLabel, action: onSetDefault)
+                    .buttonStyle(PiTaskGhostButtonStyle())
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isDefault ? PiTaskTheme.okColor.opacity(0.08) : PiTaskTheme.inputBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(isDefault ? PiTaskTheme.okColor.opacity(0.35) : PiTaskTheme.subtleBorder, lineWidth: 1)
+        )
     }
 
     // MARK: - 4. Interop & Hooks

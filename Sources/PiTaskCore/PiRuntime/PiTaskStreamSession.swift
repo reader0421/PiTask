@@ -583,10 +583,10 @@ public actor PiTaskStreamSession {
         if !skipFlushPrompt, process?.isRunning == true {
             let flushInstruction = """
             [PiTask Structured Relay — Step 1/3: Flush]
-            Before rotating to a fresh context segment, persist any unrecorded milestones, checkpoints, \
-            or structured list updates via pitask_checkpoint / pitask_milestone / pitask_list. \
-            Then call `pitask_handoff` ONCE with `current_state`, `next_action`, and any `blockers`, \
-            `open_questions`, or `key_refs`.
+            Before rotating to a fresh context segment:
+            1. Persist any unrecorded milestones, checkpoints, or structured list updates via pitask_checkpoint / pitask_milestone / pitask_list.
+            2. Update the current task's `README.md` (in Task Dir cwd) to concisely reflect the current goal, confirmed decisions, key artifact paths, and next steps.
+            3. Call `pitask_handoff` ONCE with `current_state`, `next_action`, and any `blockers`, `open_questions`, or `key_refs` (list any finalized architecture/design/SOP candidates worth distilling into bound repositories later, but do NOT modify repository docs during Flush).
             """
             var captured = try await flushForRelay(flushInstruction)
 
