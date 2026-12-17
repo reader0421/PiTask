@@ -6,13 +6,17 @@ extension MCPServer {
         description: String,
         required: [String] = [],
         properties: [String: String] = [:],
-        enums: [String: [String]] = [:]
+        enums: [String: [String]] = [:],
+        arrayItems: [String: JSONValue] = [:]
     ) -> JSONValue {
         var propsObj: [String: JSONValue] = [:]
         for (k, t) in properties {
             var spec: [String: JSONValue] = ["type": .string(t)]
             if let allowed = enums[k] {
                 spec["enum"] = .array(allowed.map { .string($0) })
+            }
+            if t == "array" {
+                spec["items"] = arrayItems[k] ?? .object(["type": .string("string")])
             }
             propsObj[k] = .object(spec)
         }
@@ -108,7 +112,8 @@ extension MCPServer {
         toolSpec(
             name: "pitask_ack_inbox",
             description: "Acknowledge one inbox message (inbox_id), multiple (inbox_ids), or all unread for a task (ack_all: true + task_id).",
-            properties: ["inbox_id": "integer", "inbox_ids": "array", "ack_all": "boolean", "task_id": "string"]
+            properties: ["inbox_id": "integer", "inbox_ids": "array", "ack_all": "boolean", "task_id": "string"],
+            arrayItems: ["inbox_ids": .object(["type": .string("integer")])]
         ),
 
         // Todos
@@ -205,7 +210,20 @@ extension MCPServer {
             name: "pitask_secret_request",
             description: "Request an ephemeral secret slot and prompt the user via PiTask's native masked card (returns AI-safe summary only; supports wait_for_fill to suspend in-turn until user saves).",
             properties: ["slot_id": "string", "title": "string", "notes": "string", "kind": "string", "scope": "string", "task_id": "string", "project_id": "string", "file_extension": "string", "fields": "array", "ttl_seconds": "integer", "purge_on_task_done": "boolean", "wait_for_fill": "boolean", "timeout_seconds": "integer"],
-            enums: ["kind": ["env", "file"], "scope": ["task", "project", "global"]]
+            enums: ["kind": ["env", "file"], "scope": ["task", "project", "global"]],
+            arrayItems: [
+                "fields": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "key": .object(["type": .string("string")]),
+                        "label": .object(["type": .string("string")]),
+                        "sensitive": .object(["type": .string("boolean")]),
+                        "required": .object(["type": .string("boolean")]),
+                        "default_value": .object(["type": .string("string")]),
+                    ]),
+                    "required": .array([.string("key")]),
+                ]),
+            ]
         ),
         toolSpec(
             name: "pitask_secret_exec",

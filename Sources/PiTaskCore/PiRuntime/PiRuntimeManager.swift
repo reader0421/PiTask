@@ -169,7 +169,7 @@ public actor PiRuntimeManager {
             # PiTask Temporary Session Context
             - Working directory (cwd): \(taskDir.path)
             - Keep temporary drafts and intermediate files inside cwd.
-            - Use read-only `pitask` MCP project discovery tools (`pitask_project_search`, `pitask_project_context`, `pitask_project_path`) when the user mentions a registered project.
+            - Use read-only `pitask_scoped` MCP project discovery tools (`pitask_project_list`, `pitask_project_search`, `pitask_project_context`, `pitask_project_path`) when the user mentions a registered project (prefer `pitask_scoped` over any global `pitask` MCP entry).
             """
         case let .task(task):
             var lines: [String] = [
@@ -179,7 +179,7 @@ public actor PiRuntimeManager {
                 "- Status: \(task.status.rawValue)",
                 "- Task Working Directory (cwd): \(taskDir.path)",
                 "- Isolation Rule: Keep temporary scripts, drafts, and intermediate files inside cwd (`artifacts/`). Only write verified code/docs into bound repositories.",
-                "- Tool Rule: Use the task-scoped `pitask` MCP tools (`pitask_task_brief`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_handoff`, `pitask_subtask_spawn`) to persist progress and collaborate.",
+                "- Tool Rule: Prefer the preloaded task-scoped `pitask_scoped` MCP tools (`pitask_task_brief`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_handoff`, `pitask_subtask_spawn`, `pitask_manage_subscription`) over any global `pitask` server to persist progress and collaborate.",
             ]
             if let brief = try? env.briefBuilder.build(taskId: task.id) {
                 lines.append("- Active Segment: #\(brief.activeSegmentIndex)")

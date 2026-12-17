@@ -325,7 +325,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         }
         return [
             .object([
-                "name": .string("pitask"),
+                "name": .string("pitask_scoped"),
                 "command": .string(pitaskBin),
                 "args": .array(args.map { .string($0) }),
                 "env": .array(envList),
@@ -1486,24 +1486,32 @@ public actor ACPStreamSession: AgentStreamDriver {
         }
     }
 
-    /// Normalizes ACP MCP tool titles (e.g. `Run mcp_pitask_pitask_add_checkpoint`) into
+    /// Normalizes ACP MCP tool titles (e.g. `Run mcp_pitask_scoped_pitask_add_checkpoint` or `Run mcp_pitask_pitask_add_checkpoint`) into
     /// canonical PiTask capsule tool names (`pitask_checkpoint`) so `PiTaskToolCapsuleView`
     /// and `StreamAnchorRailView` render identically across Pi and Antigravity segments.
     public static func normalizeToolName(_ raw: String) -> (displayName: String, isPiTaskTool: Bool) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let extracted: String
-        if let range = trimmed.range(of: "mcp_pitask_pitask_") {
-            let suffix = trimmed[range.upperBound...].prefix { !$0.isWhitespace && $0 != "(" && $0 != ":" }
-            extracted = suffix.isEmpty ? trimmed : "pitask_\(suffix)"
-        } else if let range = trimmed.range(of: "mcp_pitask_") {
-            let suffix = trimmed[range.upperBound...].prefix { !$0.isWhitespace && $0 != "(" && $0 != ":" }
-            if !suffix.isEmpty {
-                extracted = suffix.hasPrefix("pitask_") ? String(suffix) : "pitask_\(suffix)"
-            } else {
-                extracted = trimmed
+        var extracted = trimmed
+        let knownPrefixes = [
+            "mcp__pitask_scoped__pitask_",
+            "mcp__pitask_scoped__",
+            "mcp_pitask_scoped_pitask_",
+            "mcp_pitask_scoped_",
+            "pitask_scoped:",
+            "mcp__pitask__pitask_",
+            "mcp__pitask__",
+            "mcp_pitask_pitask_",
+            "mcp_pitask_",
+            "pitask:",
+        ]
+        for prefix in knownPrefixes {
+            if let range = trimmed.range(of: prefix) {
+                let suffix = trimmed[range.upperBound...].prefix { !$0.isWhitespace && $0 != "(" && $0 != ":" }
+                if !suffix.isEmpty {
+                    extracted = suffix.hasPrefix("pitask_") ? String(suffix) : "pitask_\(suffix)"
+                    break
+                }
             }
-        } else {
-            extracted = trimmed
         }
 
         if extracted.hasPrefix("pitask_") {

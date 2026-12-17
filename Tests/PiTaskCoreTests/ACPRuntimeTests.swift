@@ -440,11 +440,17 @@ struct ACPRuntimeTests {
         let paramsText = String(data: paramsData, encoding: .utf8) ?? ""
         #expect(paramsText.contains("--add-dir"))
         #expect(paramsText.contains(repoDir.path))
+        #expect(paramsText.contains(#""name": "pitask_scoped""#))
         #expect(paramsText.contains("--task"))
         #expect(paramsText.contains(task.id))
         #expect(paramsText.contains("PITASK_TASK_ID"))
         #expect(paramsText.contains("PiTask Structured Task Context"))
         #expect(paramsText.contains("backend"))
+
+        // Verify normalizeToolName handles both pitask_scoped and legacy pitask prefixes
+        #expect(ACPStreamSession.normalizeToolName("Run mcp_pitask_scoped_pitask_task_brief") == ("pitask_brief", true))
+        #expect(ACPStreamSession.normalizeToolName("Run mcp_pitask_pitask_task_brief") == ("pitask_brief", true))
+        #expect(ACPStreamSession.normalizeToolName("mcp__pitask_scoped__pitask_add_checkpoint") == ("pitask_checkpoint", true))
 
         // Verify external_session_id & timeline normalization (mcp_pitask_pitask_task_brief -> pitask_brief)
         let activeSeg = try manager.segmentStore.activeSegment(taskId: task.id)
@@ -515,6 +521,71 @@ struct ACPRuntimeTests {
         let tempListText = String(data: tempListResp, encoding: .utf8) ?? ""
         #expect(tempListText.contains("pitask_project_search"))
         #expect(!tempListText.contains("pitask_add_checkpoint"))
+
+        // 3b. OpenAPI / Gemini schema integrity: every array property in all 3 catalogs MUST define `items.type`
+        let unrestrictedServer = MCPServer(env: env, scope: .unrestricted)
+        let unrestrictedListResp = try #require(unrestrictedServer.handleRequestData(listReq))
+        for (catalogName, catalogData) in [
+            ("unrestricted", unrestrictedListResp),
+            ("taskScoped", listResp),
+            ("temporarySession", tempListResp),
+        ] {
+            let rootObj = try JSONDecoder().decode(JSONValue.self, from: catalogData)
+            guard case let .object(envelope) = rootObj,
+                  case let .object(resultObj) = envelope["result"],
+                  case let .array(tools) = resultObj["tools"]
+            else {
+                Issue.record("Invalid tools/list response for \(catalogName)")
+                continue
+            }
+            for tool in tools {
+                guard case let .object(toolObj) = tool,
+                      case let .string(toolName) = toolObj["name"],
+                      case let .object(schema) = toolObj["inputSchema"],
+                      case let .object(props) = schema["properties"]
+                else {
+                    Issue.record("Invalid tool schema structure in \(catalogName)")
+                    continue
+                }
+                if case let .array(reqFields) = schema["required"] {
+                    for reqField in reqFields {
+                        if case let .string(reqKey) = reqField {
+                            #expect(props[reqKey] != nil, "\(catalogName).\(toolName) missing required property '\(reqKey)'")
+                        }
+                    }
+                }
+                for (propName, propVal) in props {
+                    guard case let .object(propSpec) = propVal,
+                          case let .string(propType) = propSpec["type"]
+                    else {
+                        Issue.record("\(catalogName).\(toolName).\(propName) missing type")
+                        continue
+                    }
+                    if propType == "array" {
+                        guard case let .object(itemsObj) = propSpec["items"],
+                              case let .string(itemType) = itemsObj["type"],
+                              !itemType.isEmpty
+                        else {
+                            Issue.record("\(catalogName).\(toolName).\(propName) array is missing items.type (Gemini INVALID_ARGUMENT)")
+                            continue
+                        }
+                        switch propName {
+                        case "inbox_ids":
+                            #expect(itemType == "integer")
+                        case "fields":
+                            #expect(itemType == "object")
+                            if case let .object(fieldProps) = itemsObj["properties"] {
+                                #expect(fieldProps["key"] != nil)
+                            } else {
+                                Issue.record("\(catalogName).\(toolName).fields.items missing object properties")
+                            }
+                        default:
+                            #expect(itemType == "string")
+                        }
+                    }
+                }
+            }
+        }
 
         // 4. Sideband socket + ACP segment persistence without duplicate entries
         let receivedFrames = LockedBox<[IPCNotificationFrame]>([])
