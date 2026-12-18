@@ -195,7 +195,8 @@ public final class PiTaskAppState {
     private var loadingCapabilitiesTaskId: String?
 
     public func effectiveACPPermissionMode(for taskId: String) -> ACPPermissionMode {
-        acpPermissionModeByTask[taskId] ?? config.agyDefaultMode
+        let fallback = runtimeKind(for: taskId) == .codexAppServer ? config.codexDefaultMode : config.agyDefaultMode
+        return acpPermissionModeByTask[taskId] ?? fallback
     }
     public var isCompactingByTask: [String: Bool] = [:]
     public var autoCompactionEnabledByTask: [String: Bool] = [:]
@@ -652,24 +653,31 @@ public final class PiTaskAppState {
             if let snap = try? await sess.getStateSnapshot() {
                 applySessionSnapshot(snap, for: taskId)
             }
-            if kind == .agyACP, let liveMode = await sess.getPermissionMode() {
+            if kind.supportsPermissionModes, let liveMode = await sess.getPermissionMode() {
                 acpPermissionModeByTask[taskId] = liveMode
             }
             return
         }
         guard selectedTaskId == taskId else { return }
-        if kind == .agyACP {
-            let saved = try? runtime.segmentStore.activeSegment(taskId: taskId)
+        let saved = try? runtime.segmentStore.activeSegment(taskId: taskId)
+        switch kind {
+        case .agyACP:
             currentProvider = "antigravity"
             currentModelId = saved?.modelId ?? ""
             currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "Antigravity (ACP)") : "Antigravity (ACP)"
             currentContextWindow = 0
-        } else if currentProvider == "antigravity" {
-            let saved = try? runtime.segmentStore.activeSegment(taskId: taskId)
-            currentProvider = saved?.provider ?? ""
+        case .codexAppServer:
+            currentProvider = "openai"
             currentModelId = saved?.modelId ?? ""
-            currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "pi default") : "pi default"
+            currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "Codex") : "Codex"
             currentContextWindow = 0
+        case .pi:
+            if currentProvider == "antigravity" || currentProvider == "openai" || saved?.provider != nil {
+                currentProvider = saved?.provider ?? ""
+                currentModelId = saved?.modelId ?? ""
+                currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "pi default") : "pi default"
+                currentContextWindow = 0
+            }
         }
     }
 
@@ -715,16 +723,26 @@ public final class PiTaskAppState {
     public func loadPiCapabilities(for taskId: String, force: Bool = false) {
         let kind = runtime.segmentStore.runtimeKind(for: taskId)
         runtimeKindByTask[taskId] = kind
-        if kind == .agyACP, selectedTaskId == taskId, currentProvider != "antigravity" {
-            currentProvider = "antigravity"
-            currentModelId = ""
-            currentModelLabel = "Antigravity (ACP)"
-            currentContextWindow = 0
-        } else if kind == .pi, selectedTaskId == taskId, currentProvider == "antigravity" {
-            currentProvider = ""
-            currentModelId = ""
-            currentModelLabel = "pi default"
-            currentContextWindow = 0
+        if selectedTaskId == taskId {
+            switch kind {
+            case .agyACP where currentProvider != "antigravity":
+                currentProvider = "antigravity"
+                currentModelId = ""
+                currentModelLabel = "Antigravity (ACP)"
+                currentContextWindow = 0
+            case .codexAppServer where currentProvider != "openai":
+                currentProvider = "openai"
+                currentModelId = ""
+                currentModelLabel = "Codex"
+                currentContextWindow = 0
+            case .pi where currentProvider == "antigravity" || currentProvider == "openai":
+                currentProvider = ""
+                currentModelId = ""
+                currentModelLabel = "pi default"
+                currentContextWindow = 0
+            default:
+                break
+            }
         }
         let cachedModels = availableModels(for: taskId)
         if !force && !cachedModels.isEmpty {
@@ -751,7 +769,7 @@ public final class PiTaskAppState {
                 let snap = try await stateSnap
                 let fetchedModels = try await models
                 let fetchedCommands = try await commands
-                let fetchedMode = kind == .agyACP ? await sess.getPermissionMode() : nil
+                let fetchedMode = kind.supportsPermissionModes ? await sess.getPermissionMode() : nil
 
                 if !fetchedModels.isEmpty {
                     self.availableModelsByRuntime[kind] = fetchedModels
@@ -807,11 +825,16 @@ public final class PiTaskAppState {
         }
         runtimeKindByTask[taskId] = targetRuntime
         if selectedTaskId == taskId {
-            if targetRuntime == .agyACP {
+            switch targetRuntime {
+            case .agyACP:
                 currentProvider = "antigravity"
                 currentModelId = ""
                 currentModelLabel = "Antigravity (ACP)"
-            } else {
+            case .codexAppServer:
+                currentProvider = "openai"
+                currentModelId = ""
+                currentModelLabel = "Codex"
+            case .pi:
                 currentProvider = ""
                 currentModelId = ""
                 currentModelLabel = "pi default"
@@ -839,14 +862,26 @@ public final class PiTaskAppState {
 
     public func setACPPermissionMode(_ mode: ACPPermissionMode, for taskId: String, saveAsDefault: Bool = true) {
         acpPermissionModeByTask[taskId] = mode
-        if saveAsDefault, config.agyDefaultMode != mode {
+        let kind = runtimeKind(for: taskId)
+        if saveAsDefault {
             var updated = config
-            updated.agyDefaultMode = mode
-            do {
-                try updated.save(to: env.paths)
-                config = updated
-            } catch {
-                errorBanner = error.localizedDescription
+            var changed = false
+            if kind == .codexAppServer {
+                if updated.codexDefaultMode != mode {
+                    updated.codexDefaultMode = mode
+                    changed = true
+                }
+            } else if updated.agyDefaultMode != mode {
+                updated.agyDefaultMode = mode
+                changed = true
+            }
+            if changed {
+                do {
+                    try updated.save(to: env.paths)
+                    config = updated
+                } catch {
+                    errorBanner = error.localizedDescription
+                }
             }
         }
         Task {

@@ -126,21 +126,15 @@ struct TaskTreeSidebarView: View {
                 }
                 Spacer(minLength: 0)
                 Menu {
-                    Button {
-                        appState.createTemporarySession(runtime: .pi)
-                    } label: {
-                        Label(
-                            L10n.t("新建 Pi 临时会话", "New Pi Temporary Session"),
-                            systemImage: appState.preferredTemporaryRuntime == .pi ? "checkmark" : "bolt.fill"
-                        )
-                    }
-                    Button {
-                        appState.createTemporarySession(runtime: .agyACP)
-                    } label: {
-                        Label(
-                            L10n.t("新建 Antigravity (ACP) 临时会话", "New Antigravity (ACP) Temporary Session"),
-                            systemImage: appState.preferredTemporaryRuntime == .agyACP ? "checkmark" : "sparkles"
-                        )
+                    ForEach(AgentRuntimeKind.allCases, id: \.rawValue) { kind in
+                        Button {
+                            appState.createTemporarySession(runtime: kind)
+                        } label: {
+                            Label(
+                                L10n.t("新建 \(kind.shortName) 临时会话", "New \(kind.shortName) Temporary Session"),
+                                systemImage: appState.preferredTemporaryRuntime == kind ? "checkmark" : kind.iconName
+                            )
+                        }
                     }
                 } label: {
                     Image(systemName: "plus.bubble").frame(width: 16, height: 16)
@@ -151,8 +145,8 @@ struct TaskTreeSidebarView: View {
                 .buttonStyle(PiTaskGhostButtonStyle())
                 .accessibilityLabel(L10n.catalog("New Temporary Session"))
                 .help(L10n.t(
-                    "单击按默认引擎（\(appState.preferredTemporaryRuntime.shortName)）新建临时会话 (⇧⌘N)，点右侧箭头可切换 Pi / Antigravity",
-                    "Click for \(appState.preferredTemporaryRuntime.shortName) temporary session (⇧⌘N), or choose Pi / Antigravity"
+                    "单击按默认引擎（\(appState.preferredTemporaryRuntime.shortName)）新建临时会话 (⇧⌘N)，点右侧箭头可切换 Pi / Antigravity / Codex",
+                    "Click for \(appState.preferredTemporaryRuntime.shortName) temporary session (⇧⌘N), or choose Pi / Antigravity / Codex"
                 ))
                 Button {
                     newTaskParentId = nil
@@ -899,8 +893,8 @@ private struct CreateTaskSheetView: View {
     @State private var parentError: String?
 
     private var launch: TaskLaunchOptions {
-        if selectedRuntime == .agyACP {
-            return .init(runtime: .agyACP)
+        if selectedRuntime != .pi {
+            return .init(runtime: selectedRuntime)
         }
         let level = thinking.isEmpty ? nil : thinking
         if modelChoice.isEmpty { return .init(runtime: .pi, thinking: level) }
@@ -919,7 +913,8 @@ private struct CreateTaskSheetView: View {
                     selection: $selectedRuntime,
                     items: [
                         PiTaskSegmentedItem(AgentRuntimeKind.pi, title: "Pi"),
-                        PiTaskSegmentedItem(AgentRuntimeKind.agyACP, title: "Antigravity (ACP)"),
+                        PiTaskSegmentedItem(AgentRuntimeKind.agyACP, title: "Antigravity"),
+                        PiTaskSegmentedItem(AgentRuntimeKind.codexAppServer, title: "Codex"),
                     ],
                     compact: true
                 )
@@ -927,8 +922,15 @@ private struct CreateTaskSheetView: View {
 
             if selectedRuntime == .agyACP {
                 Text(L10n.t(
-                    "使用本机 agy acp --stdio 启动会话，模型与思考档位将在会话建立后按实时协商列表切换；后续也可通过结构化接力随时与 Pi 互切。",
-                    "Starts via local `agy acp --stdio`. Model and thinking level switch from negotiated options once started; can relay to/from Pi anytime."
+                    "使用本机 agy acp --stdio 启动会话，模型与思考档位将在会话建立后按实时协商列表切换；后续也可通过结构化接力随时与其他引擎互切。",
+                    "Starts via local `agy acp --stdio`. Model and thinking level switch from negotiated options once started; can relay across engines anytime."
+                ))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            } else if selectedRuntime == .codexAppServer {
+                Text(L10n.t(
+                    "使用本机 codex app-server --stdio 启动会话，复用 ~/.codex 登录态与原生沙箱，模型与推理强度在对话建立后实时切换；支持原生中途插话纠偏与结构化跨引擎接力。",
+                    "Starts via local `codex app-server --stdio` using ~/.codex auth and sandbox. Supports mid-turn steer and cross-engine relay anytime."
                 ))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)

@@ -871,7 +871,8 @@ public final class MCPServer: Sendable {
         let boundedSummary = Self.boundedUTF8String(compactResultJSON, maxBytes: 24_000)
 
         let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
-        if let activeSeg = try? segStore.activeSegment(taskId: ownerId), activeSeg.runtimeKind == .agyACP {
+        if let activeSeg = try? segStore.activeSegment(taskId: ownerId), activeSeg.runtimeKind.usesExternalMCPServer {
+            let eventType = activeSeg.runtimeKind == .codexAppServer ? "pitask_codex_event" : "pitask_acp_event"
             try? segStore.appendACPEvent(
                 to: activeSeg,
                 kind: "mcp_tool_result",
@@ -882,7 +883,8 @@ public final class MCPServer: Sendable {
                     "summary": .string(boundedSummary),
                     "is_pitask_tool": .bool(true),
                     "is_error": .bool(isError),
-                ]
+                ],
+                eventType: eventType
             )
         }
 

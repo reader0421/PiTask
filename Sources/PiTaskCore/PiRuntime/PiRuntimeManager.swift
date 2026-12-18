@@ -45,6 +45,7 @@ public actor PiRuntimeManager {
     private let pitaskBinPath: String?
     private let launchOverride: PiLaunchOverride?
     private let acpLaunchOverride: ACPLaunchOverride?
+    private let codexLaunchOverride: ACPLaunchOverride?
 
     private var sessions: [String: any AgentStreamDriver] = [:]
     private var closingSessions = Set<String>()
@@ -56,7 +57,8 @@ public actor PiRuntimeManager {
         bridgeExtensionPath: String? = nil,
         pitaskBinPath: String? = nil,
         launchOverride: PiLaunchOverride? = nil,
-        acpLaunchOverride: ACPLaunchOverride? = nil
+        acpLaunchOverride: ACPLaunchOverride? = nil,
+        codexLaunchOverride: ACPLaunchOverride? = nil
     ) {
         self.env = env
         self.segmentStore = StreamSegmentStore(db: env.db, paths: env.paths)
@@ -64,6 +66,7 @@ public actor PiRuntimeManager {
         self.pitaskBinPath = pitaskBinPath
         self.launchOverride = launchOverride
         self.acpLaunchOverride = acpLaunchOverride
+        self.codexLaunchOverride = codexLaunchOverride
     }
 
     // MARK: - Event Bus
@@ -146,6 +149,32 @@ public actor PiRuntimeManager {
                 initialSystemPromptAppend: systemAppend,
                 initialLaunchOptions: launchOptions,
                 launchOverride: acpLaunchOverride
+            ) { [weak self] event in
+                await self?.emit(event)
+            }
+        case .codexAppServer:
+            let additionalDirs = resolveAdditionalDirectories(for: owner)
+            let systemAppend = buildACPSystemPromptAppend(for: owner, taskDir: taskDir)
+            let launchOptions: TaskLaunchOptions? = {
+                if case let .task(task) = owner { return task.launch }
+                return nil
+            }()
+            created = CodexAppServerSession(
+                taskId: taskId,
+                projectId: owner.primaryProject,
+                isTemporary: owner.isTemporary,
+                taskWorkingDirectory: taskDir,
+                additionalDirectories: additionalDirs,
+                paths: env.paths,
+                segmentStore: segmentStore,
+                codexBinary: config.codexBinaryPath,
+                autoApprovePermissions: config.codexAutoApprovePermissions,
+                defaultPermissionMode: config.codexDefaultMode,
+                autoWakeMaxTurns: config.autoWakeMaxTurns,
+                pitaskBinPath: pitaskBinPath,
+                initialSystemPromptAppend: systemAppend,
+                initialLaunchOptions: launchOptions,
+                launchOverride: codexLaunchOverride
             ) { [weak self] event in
                 await self?.emit(event)
             }

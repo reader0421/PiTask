@@ -28,11 +28,13 @@ extension StreamSegmentStore {
                     total.compactionCount += 1
                     return
                 }
-                if type == "pitask_acp_event", case let .string(kind) = obj["kind"] {
+                if (type == "pitask_acp_event" || type == "pitask_codex_event"), case let .string(kind) = obj["kind"] {
                     if kind == "user_message" {
                         total.userMessages += 1
                     } else if kind == "tool_activity" || kind == "mcp_tool_result" {
                         total.toolCalls += 1
+                    } else if kind == "compaction_divider" {
+                        total.compactionCount += 1
                     }
                     return
                 }

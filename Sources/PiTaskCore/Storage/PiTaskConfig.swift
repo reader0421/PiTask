@@ -123,6 +123,9 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var agyBinaryPath: String
     public var agyAutoApprovePermissions: Bool
     public var agyDefaultMode: ACPPermissionMode
+    public var codexBinaryPath: String
+    public var codexAutoApprovePermissions: Bool
+    public var codexDefaultMode: ACPPermissionMode
     public var subtaskDispatchMode: SubtaskDispatchMode
     public var defaultWakePolicy: WakePolicy
     public var wakeDebounceMs: Int
@@ -145,6 +148,9 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case agyBinaryPath = "agy_binary_path"
         case agyAutoApprovePermissions = "agy_auto_approve_permissions"
         case agyDefaultMode = "agy_default_mode"
+        case codexBinaryPath = "codex_binary_path"
+        case codexAutoApprovePermissions = "codex_auto_approve_permissions"
+        case codexDefaultMode = "codex_default_mode"
         case subtaskDispatchMode = "subtask_dispatch_mode"
         case defaultWakePolicy = "default_wake_policy"
         case wakeDebounceMs = "wake_debounce_ms"
@@ -168,6 +174,9 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         agyBinaryPath: String = "agy",
         agyAutoApprovePermissions: Bool = false,
         agyDefaultMode: ACPPermissionMode = .auto,
+        codexBinaryPath: String = "codex",
+        codexAutoApprovePermissions: Bool = false,
+        codexDefaultMode: ACPPermissionMode = .auto,
         subtaskDispatchMode: SubtaskDispatchMode = .confirm,
         defaultWakePolicy: WakePolicy = .onAttention,
         wakeDebounceMs: Int = 3000,
@@ -190,6 +199,9 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.agyBinaryPath = agyBinaryPath
         self.agyAutoApprovePermissions = agyAutoApprovePermissions
         self.agyDefaultMode = agyDefaultMode
+        self.codexBinaryPath = codexBinaryPath
+        self.codexAutoApprovePermissions = codexAutoApprovePermissions
+        self.codexDefaultMode = codexDefaultMode
         self.subtaskDispatchMode = subtaskDispatchMode
         self.defaultWakePolicy = defaultWakePolicy
         self.wakeDebounceMs = wakeDebounceMs
@@ -219,6 +231,9 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         agyBinaryPath = (try? c.decode(String.self, forKey: .agyBinaryPath)) ?? "agy"
         agyAutoApprovePermissions = (try? c.decode(Bool.self, forKey: .agyAutoApprovePermissions)) ?? false
         agyDefaultMode = (try? c.decode(ACPPermissionMode.self, forKey: .agyDefaultMode)) ?? .auto
+        codexBinaryPath = (try? c.decode(String.self, forKey: .codexBinaryPath)) ?? "codex"
+        codexAutoApprovePermissions = (try? c.decode(Bool.self, forKey: .codexAutoApprovePermissions)) ?? false
+        codexDefaultMode = (try? c.decode(ACPPermissionMode.self, forKey: .codexDefaultMode)) ?? .auto
         subtaskDispatchMode = (try? c.decode(SubtaskDispatchMode.self, forKey: .subtaskDispatchMode)) ?? .confirm
         defaultWakePolicy = (try? c.decode(WakePolicy.self, forKey: .defaultWakePolicy)) ?? .onAttention
         wakeDebounceMs = (try? c.decode(Int.self, forKey: .wakeDebounceMs)) ?? 3000

@@ -176,6 +176,10 @@ struct PiTaskCLI {
             if let agyVer = report.agyVersion {
                 print("  Agy Version:  \(agyVer)")
             }
+            print("  Codex Binary: \(report.codexBinaryResolved ?? "not found (configured: \(report.codexBinaryConfigured))")")
+            if let codexVer = report.codexVersion {
+                print("  Codex Version: \(codexVer)")
+            }
             if let audit = report.harnessAudit {
                 print("\nHarness Audit:")
                 print("  Rule/Skill Files Scanned: \(audit.scannedRuleFiles.count)")

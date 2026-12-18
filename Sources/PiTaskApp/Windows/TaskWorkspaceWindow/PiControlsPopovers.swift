@@ -2,6 +2,32 @@ import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
 
+extension AgentRuntimeKind {
+    var iconName: String {
+        switch self {
+        case .pi: return "bolt.fill"
+        case .agyACP: return "sparkles"
+        case .codexAppServer: return "terminal"
+        }
+    }
+
+    func badgeTitle(compact: Bool) -> String {
+        switch self {
+        case .pi: return "Pi"
+        case .agyACP: return compact ? "ACP" : "Antigravity"
+        case .codexAppServer: return "Codex"
+        }
+    }
+
+    var cliCommandLabel: String {
+        switch self {
+        case .pi: return "Pi (pi --mode rpc)"
+        case .agyACP: return "Antigravity (agy acp)"
+        case .codexAppServer: return "Codex (codex app-server)"
+        }
+    }
+}
+
 // MARK: - Searchable Model Picker Popover
 
 struct PiModelPickerPopover: View {
@@ -47,8 +73,12 @@ struct PiModelPickerPopover: View {
         .help(label)
     }
 
-    private var isACP: Bool {
-        appState.runtimeKind(for: taskId) == .agyACP
+    private var runtime: AgentRuntimeKind {
+        appState.runtimeKind(for: taskId)
+    }
+
+    private var isExternalRuntime: Bool {
+        runtime != .pi
     }
 
     private var runtimeModels: [PiModelInfo] {
@@ -95,7 +125,7 @@ struct PiModelPickerPopover: View {
             if appState.isLoadingPiCapabilities && runtimeModels.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(isACP ? L10n.t("正在从 Antigravity (ACP) 加载可用模型…", "Loading models from Antigravity (ACP)…") : L10n.t("正在从 Pi 加载可用模型…", "Loading models from Pi…"))
+                    Text(L10n.t("正在从 \(runtime.displayName) 加载可用模型…", "Loading models from \(runtime.displayName)…"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -104,9 +134,7 @@ struct PiModelPickerPopover: View {
                 PiTaskEmptyState(
                     icon: "cpu",
                     title: runtimeModels.isEmpty ? L10n.t("暂未获取到模型列表", "No Models Available") : L10n.t("无匹配模型", "No Matching Models"),
-                    subtitle: isACP
-                        ? L10n.t("点击右上角刷新按钮从 Antigravity (ACP) 读取可用模型", "Click refresh to load models from Antigravity (ACP)")
-                        : L10n.t("点击右上角刷新按钮从 Pi 读取可用模型", "Click refresh to load models from Pi"),
+                    subtitle: L10n.t("点击右上角刷新按钮从 \(runtime.displayName) 读取可用模型", "Click refresh to load models from \(runtime.displayName)"),
                     accent: PiTaskModuleAccent.task.color
                 )
                 .frame(minHeight: 160)
@@ -177,7 +205,7 @@ struct PiModelPickerPopover: View {
                                         if hovering { hoveredModelId = model.id }
                                         else if hoveredModelId == model.id { hoveredModelId = nil }
                                     }
-                                    if !isACP {
+                                    if !isExternalRuntime {
                                         defaultButton(model)
                                     }
                                     }
@@ -189,7 +217,7 @@ struct PiModelPickerPopover: View {
                     .padding(.bottom, 8)
                 }
             }
-            if !isACP {
+            if !isExternalRuntime {
                 Divider()
                 VStack(alignment: .leading, spacing: 3) {
                     if let preferenceError {
@@ -208,7 +236,7 @@ struct PiModelPickerPopover: View {
         .frame(width: 380, height: 440)
         .background(PiTaskTheme.cardBackground)
         .onAppear {
-            if !isACP { refreshDefault() }
+            if !isExternalRuntime { refreshDefault() }
             if runtimeModels.isEmpty {
                 appState.loadPiCapabilities(for: taskId)
             }
@@ -296,9 +324,13 @@ struct ACPPermissionModePickerPopover: View {
     @State private var hoveredMode: ACPPermissionMode?
 
     var body: some View {
+        let runtime = appState.runtimeKind(for: taskId)
         let activeMode = appState.effectiveACPPermissionMode(for: taskId)
+        let skipAll = runtime == .codexAppServer
+            ? appState.config.codexAutoApprovePermissions
+            : appState.config.agyAutoApprovePermissions
         VStack(alignment: .leading, spacing: 2) {
-            Text(L10n.t("审批模式（ACP Mode）", "Permission Mode (ACP)"))
+            Text(L10n.t("审批模式（\(runtime.shortName)）", "Permission Mode (\(runtime.shortName))"))
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
@@ -349,7 +381,7 @@ struct ACPPermissionModePickerPopover: View {
                 }
             }
 
-            if appState.config.agyAutoApprovePermissions {
+            if skipAll {
                 Divider()
                     .padding(.vertical, 4)
                 Text(L10n.t(
@@ -494,13 +526,12 @@ struct PiSessionActionsPopover: View {
 
     var body: some View {
         let currentRuntime = appState.runtimeKind(for: taskId)
-        let isACP = currentRuntime == .agyACP
-        let otherRuntime: AgentRuntimeKind = isACP ? .pi : .agyACP
+        let otherRuntimes = AgentRuntimeKind.allCases.filter { $0 != currentRuntime }
         let isCompacting = appState.isCompactingByTask[taskId] ?? false
         let autoCompact = appState.autoCompactionEnabledByTask[taskId] ?? true
 
         VStack(alignment: .leading, spacing: 3) {
-            Text(isACP ? L10n.t("Antigravity (ACP) 会话控制", "Antigravity (ACP) Session Controls") : L10n.t("Pi 会话控制", "Pi Session Controls"))
+            Text(L10n.t("\(currentRuntime.displayName) 会话控制", "\(currentRuntime.displayName) Session Controls"))
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
@@ -533,16 +564,18 @@ struct PiSessionActionsPopover: View {
             }
 
             if !appState.runtime.segmentStore.hasConversationActivity(taskId: taskId) {
-                actionRow(
-                    key: "switch-empty-runtime",
-                    icon: otherRuntime == .agyACP ? "sparkles" : "bolt.fill",
-                    iconColor: PiTaskTheme.accent,
-                    title: L10n.t("切换引擎至 \(otherRuntime.displayName)", "Switch Engine to \(otherRuntime.displayName)"),
-                    subtitle: L10n.t("当前对话尚无消息，原地更换启动引擎", "Switch runtime cleanly before the first message"),
-                    disabled: status.isBusy || appState.switchingModelTasks.contains(taskId)
-                ) {
-                    appState.switchEmptyConversationRuntime(taskId: taskId, to: otherRuntime)
-                    isPresented = false
+                ForEach(otherRuntimes, id: \.rawValue) { targetRuntime in
+                    actionRow(
+                        key: "switch-empty-runtime-\(targetRuntime.rawValue)",
+                        icon: targetRuntime.iconName,
+                        iconColor: PiTaskTheme.accent,
+                        title: L10n.t("切换引擎至 \(targetRuntime.displayName)", "Switch Engine to \(targetRuntime.displayName)"),
+                        subtitle: L10n.t("当前对话尚无消息，原地更换启动引擎", "Switch runtime cleanly before the first message"),
+                        disabled: status.isBusy || appState.switchingModelTasks.contains(taskId)
+                    ) {
+                        appState.switchEmptyConversationRuntime(taskId: taskId, to: targetRuntime)
+                        isPresented = false
+                    }
                 }
             }
 
@@ -559,16 +592,18 @@ struct PiSessionActionsPopover: View {
                     isPresented = false
                 }
 
-                actionRow(
-                    key: "relay-switch",
-                    icon: "arrow.triangle.swap",
-                    iconColor: PiTaskTheme.accent,
-                    title: L10n.t("接力并切换至 \(otherRuntime.displayName)", "Relay & Switch to \(otherRuntime.displayName)"),
-                    subtitle: L10n.t("封存当前段并在新引擎开启连续分段", "Seal current segment and continue on \(otherRuntime.shortName)"),
-                    disabled: relayBusy
-                ) {
-                    appState.triggerStructuredRelay(taskId: taskId, targetRuntime: otherRuntime, skipFlushPrompt: false)
-                    isPresented = false
+                ForEach(otherRuntimes, id: \.rawValue) { targetRuntime in
+                    actionRow(
+                        key: "relay-switch-\(targetRuntime.rawValue)",
+                        icon: "arrow.triangle.swap",
+                        iconColor: PiTaskTheme.accent,
+                        title: L10n.t("接力并切换至 \(targetRuntime.displayName)", "Relay & Switch to \(targetRuntime.displayName)"),
+                        subtitle: L10n.t("封存当前段并在新引擎开启连续分段", "Seal current segment and continue on \(targetRuntime.shortName)"),
+                        disabled: relayBusy
+                    ) {
+                        appState.triggerStructuredRelay(taskId: taskId, targetRuntime: targetRuntime, skipFlushPrompt: false)
+                        isPresented = false
+                    }
                 }
 
                 actionRow(
@@ -608,15 +643,17 @@ struct PiSessionActionsPopover: View {
             actionRow(
                 key: "refresh",
                 icon: "arrow.clockwise",
-                title: isACP ? L10n.t("刷新可用模型列表", "Refresh Available Models") : L10n.t("刷新模型与命令列表", "Refresh Models & Commands"),
-                subtitle: isACP ? L10n.t("重新从 Antigravity (ACP) 读取最新模型与思考档位", "Reload negotiated models from Antigravity (ACP)") : L10n.t("重新从 Pi RPC 读取最新模型与技能", "Reload models and commands from Pi"),
+                title: currentRuntime != .pi ? L10n.t("刷新可用模型列表", "Refresh Available Models") : L10n.t("刷新模型与命令列表", "Refresh Models & Commands"),
+                subtitle: currentRuntime != .pi
+                    ? L10n.t("重新从 \(currentRuntime.displayName) 读取最新模型与思考档位", "Reload negotiated models from \(currentRuntime.displayName)")
+                    : L10n.t("重新从 Pi RPC 读取最新模型与技能", "Reload models and commands from Pi"),
                 disabled: false
             ) {
                 appState.loadPiCapabilities(for: taskId, force: true)
                 isPresented = false
             }
 
-            if !isACP, let onOpenPromptInspector {
+            if currentRuntime == .pi, let onOpenPromptInspector {
                 actionRow(
                     key: "prompt-inspector",
                     icon: "ladybug",
@@ -636,7 +673,7 @@ struct PiSessionActionsPopover: View {
                 key: "restart",
                 icon: "arrow.counterclockwise",
                 iconColor: PiTaskTheme.warnColor,
-                title: isACP ? L10n.t("重启 ACP 进程", "Restart ACP Process") : L10n.t("重启 Pi 进程", "Restart Pi Process"),
+                title: L10n.t("重启 \(currentRuntime.shortName) 进程", "Restart \(currentRuntime.shortName) Process"),
                 subtitle: L10n.t("优雅终止并重新挂载当前任务段", "Gracefully restart subprocess on active segment"),
                 disabled: status == .relaying
             ) {

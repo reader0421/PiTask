@@ -78,6 +78,9 @@ public struct DoctorReport: Codable, Sendable, Equatable {
     public var agyBinaryConfigured: String
     public var agyBinaryResolved: String?
     public var agyVersion: String?
+    public var codexBinaryConfigured: String
+    public var codexBinaryResolved: String?
+    public var codexVersion: String?
     public var harnessAudit: HarnessAuditReport?
 
     enum CodingKeys: String, CodingKey {
@@ -95,6 +98,9 @@ public struct DoctorReport: Codable, Sendable, Equatable {
         case agyBinaryConfigured = "agy_binary_configured"
         case agyBinaryResolved = "agy_binary_resolved"
         case agyVersion = "agy_version"
+        case codexBinaryConfigured = "codex_binary_configured"
+        case codexBinaryResolved = "codex_binary_resolved"
+        case codexVersion = "codex_version"
         case harnessAudit = "harness_audit"
     }
 }
@@ -115,6 +121,8 @@ public enum PiTaskDoctor {
         let piVersion = piResolved.flatMap { runQuickCommand(executable: $0, args: ["--version"]) }
         let agyResolved = resolveExecutable(config.agyBinaryPath)
         let agyVersion = agyResolved.flatMap { runQuickCommand(executable: $0, args: ["--version"]) }
+        let codexResolved = resolveExecutable(config.codexBinaryPath)
+        let codexVersion = codexResolved.flatMap { runQuickCommand(executable: $0, args: ["--version"]) }
         let audit = includeHarnessAudit ? HarnessAuditor.run(env: env, extraPaths: auditPaths) : nil
 
         return DoctorReport(
@@ -132,6 +140,9 @@ public enum PiTaskDoctor {
             agyBinaryConfigured: config.agyBinaryPath,
             agyBinaryResolved: agyResolved,
             agyVersion: agyVersion,
+            codexBinaryConfigured: config.codexBinaryPath,
+            codexBinaryResolved: codexResolved,
+            codexVersion: codexVersion,
             harnessAudit: audit
         )
     }

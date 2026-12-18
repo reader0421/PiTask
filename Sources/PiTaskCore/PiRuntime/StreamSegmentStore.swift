@@ -118,18 +118,19 @@ public final class StreamSegmentStore: Sendable {
         )
     }
 
-    /// Appends a single `pitask_acp_event` JSONL frame atomically using `O_APPEND`
-    /// so `ACPStreamSession` and sideband `pitask mcp` subprocesses never clobber writes.
+    /// Appends a single `pitask_acp_event` / `pitask_codex_event` JSONL frame atomically using `O_APPEND`
+    /// so structured runtime sessions and sideband `pitask mcp` subprocesses never clobber writes.
     public func appendACPEvent(
         to segment: StreamSegmentRecord,
         kind: String,
         id: String,
         payload: [String: JSONValue],
-        timestamp: String = ISO8601Clock.nowString()
+        timestamp: String = ISO8601Clock.nowString(),
+        eventType: String = "pitask_acp_event"
     ) throws {
         try ensureSegmentParentDir(for: segment)
         var obj = payload
-        obj["type"] = .string("pitask_acp_event")
+        obj["type"] = .string(eventType)
         obj["version"] = .number(1)
         obj["kind"] = .string(kind)
         obj["id"] = .string(id)
@@ -311,7 +312,8 @@ public final class StreamSegmentStore: Sendable {
                         injectedPreview = extractInitialInjectedContext(from: obj)
                     }
                     if let entry = parseSessionLine(obj, segmentIndex: seg.segmentIndex, lineNo: lineNo) {
-                        if case .string("pitask_acp_event") = obj["type"],
+                        if case let .string(evType) = obj["type"],
+                           (evType == "pitask_acp_event" || evType == "pitask_codex_event"),
                            case let .string(kind) = obj["kind"]
                         {
                             if kind == "mcp_tool_result",
@@ -424,7 +426,8 @@ public final class StreamSegmentStore: Sendable {
     }
 
     private func extractInitialInjectedContext(from obj: [String: JSONValue]) -> String {
-        if case .string("pitask_acp_event") = obj["type"],
+        if case let .string(evType) = obj["type"],
+           (evType == "pitask_acp_event" || evType == "pitask_codex_event"),
            case .string("injected_context") = obj["kind"],
            case let .string(text) = obj["text"]
         {
@@ -487,7 +490,7 @@ public final class StreamSegmentStore: Sendable {
             )
         }
 
-        if type == "pitask_acp_event" {
+        if type == "pitask_acp_event" || type == "pitask_codex_event" {
             guard case let .string(kind) = obj["kind"] else { return nil }
             let ts: String = {
                 if case let .string(t) = obj["timestamp"] { return t }
@@ -525,6 +528,9 @@ public final class StreamSegmentStore: Sendable {
                 }()
                 let isError: Bool = { if case let .bool(b) = obj["is_error"] { return b }; return false }()
                 return .toolActivity(id: entryId, segmentIndex: segmentIndex, toolName: toolName, summary: String(summary.prefix(24_000)), isPiTaskTool: isPiTask, isError: isError, images: [], timestamp: ts)
+            case "compaction_divider":
+                let summary: String = { if case let .string(s) = obj["summary"] { return s }; return "" }()
+                return .compactionDivider(id: entryId, segmentIndex: segmentIndex, summary: String(summary.prefix(8000)), timestamp: ts)
             default:
                 return nil
             }
@@ -834,7 +840,8 @@ public final class StreamSegmentStore: Sendable {
                 visibleStart = results.count
                 return
             }
-            if case .string("pitask_acp_event") = obj["type"],
+            if case let .string(evType) = obj["type"],
+               (evType == "pitask_acp_event" || evType == "pitask_codex_event"),
                case let .string(kind) = obj["kind"]
             {
                 let ts: String = { if case let .string(t) = obj["timestamp"] { return t }; return "" }()

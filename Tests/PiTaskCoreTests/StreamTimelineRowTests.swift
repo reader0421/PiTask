@@ -62,7 +62,10 @@ struct StreamTimelineRowTests {
         let short = "Short reply with **bold** text."
         #expect(!LongMarkdownDocumentPolicy.shouldCollapse(short))
 
-        let manyLines = (1...50).map { "Line \($0)" }.joined(separator: "\n")
+        let lines45 = (1...45).map { "Line \($0)" }.joined(separator: "\n")
+        #expect(!LongMarkdownDocumentPolicy.shouldCollapse(lines45))
+
+        let manyLines = (1...60).map { "Line \($0)" }.joined(separator: "\n")
         #expect(LongMarkdownDocumentPolicy.shouldCollapse(manyLines))
 
         let longReport = """
@@ -71,7 +74,7 @@ struct StreamTimelineRowTests {
         This report summarizes the **key findings** from our audit.
         Second line of summary for preview extraction.
 
-        """ + String(repeating: "Detailed analysis paragraph content. ", count: 120)
+        """ + String(repeating: "Detailed analysis paragraph content. ", count: 200)
         #expect(LongMarkdownDocumentPolicy.shouldCollapse(longReport))
         let summary = LongMarkdownDocumentPolicy.summarize(longReport)
         #expect(summary.title == "Architecture Review Report")

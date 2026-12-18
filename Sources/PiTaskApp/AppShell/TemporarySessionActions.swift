@@ -78,7 +78,7 @@ extension PiTaskAppState {
             rememberProjects(projectIds.filter { !referencedProjectIds.contains($0) })
             temporarySessions = try env.sessions.list()
             if selectedTaskId == id { reloadSelectedTaskContext() }
-            if runtimeKind(for: id) == .agyACP {
+            if runtimeKind(for: id).usesExternalMCPServer {
                 Task {
                     if await runtime.status(for: id) == .idle {
                         await runtime.stopSession(taskId: id)

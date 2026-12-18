@@ -1,0 +1,829 @@
+import Foundation
+import Testing
+@testable import PiTaskCore
+
+@Suite("Codex App Server Runtime & Multi-Engine Relay Tests")
+struct CodexRuntimeTests {
+    private func makeTempEnv() throws -> (PiTaskEnvironment, URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-codex-tests-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let paths = PiTaskPaths(
+            dataDir: root.appendingPathComponent("data", isDirectory: true),
+            appSupportDir: root.appendingPathComponent("support", isDirectory: true),
+            cacheDir: root.appendingPathComponent("cache", isDirectory: true)
+        )
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        return (env, root)
+    }
+
+    private func writeMockCodexScript(in dir: URL, name: String = "mock-codex.py") throws -> URL {
+        let scriptURL = dir.appendingPathComponent(name)
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys, threading, time
+        \(recordPythonPID)
+
+        write_lock = threading.Lock()
+        state_lock = threading.Lock()
+
+        def send(obj):
+            with write_lock:
+                sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+                sys.stdout.flush()
+
+        thread_id = "codex-thread-1"
+        turn_counter = 0
+        server_req_counter = 100
+        pending_server_responses = {}
+        steer_events = {}
+        interrupt_events = {}
+        steered_texts = []
+
+        def send_server_request(method, params):
+            with state_lock:
+                global server_req_counter
+                server_req_counter += 1
+                req_id = f"srv-{server_req_counter}"
+                ev = threading.Event()
+                pending_server_responses[req_id] = {"event": ev, "result": None, "error": None}
+            send({
+                "id": req_id,
+                "method": method,
+                "params": params,
+            })
+            ev.wait(timeout=10.0)
+            with state_lock:
+                entry = pending_server_responses.pop(req_id, {})
+            return entry.get("result") or {}
+
+        def run_turn(turn_id, prompt_text):
+            send({
+                "method": "turn/started",
+                "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "inProgress", "items": []}}
+            })
+
+            if "EXEC_TOOLS_AND_USAGE" in prompt_text:
+                send({
+                    "method": "item/reasoning/summaryTextDelta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "rsn-1", "delta": "Checking workspace files..."}
+                })
+                send({
+                    "method": "item/started",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {"id": "cmd-1", "type": "commandExecution", "command": "swift --version", "cwd": os.getcwd(), "status": "inProgress"}
+                    }
+                })
+                send({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {"id": "cmd-1", "type": "commandExecution", "command": "swift --version", "cwd": os.getcwd(), "status": "completed", "exitCode": 0, "aggregatedOutput": "Apple Swift version 6.1"}
+                    }
+                })
+                send({
+                    "method": "item/started",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {"id": "fc-1", "type": "fileChange", "changes": [{"path": "README.md", "kind": "update"}], "status": "inProgress"}
+                    }
+                })
+                send({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {"id": "fc-1", "type": "fileChange", "changes": [{"path": "README.md", "kind": "update"}], "status": "completed"}
+                    }
+                })
+                send({
+                    "method": "item/started",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {"id": "mcp-1", "type": "mcpToolCall", "server": "pitask_scoped", "tool": "pitask_task_brief", "status": "inProgress"}
+                    }
+                })
+                send({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {"id": "mcp-1", "type": "mcpToolCall", "server": "pitask_scoped", "tool": "pitask_task_brief", "status": "completed", "result": {"ok": True}}
+                    }
+                })
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-1", "delta": "Codex inspected "}
+                })
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-1", "delta": "and updated README."}
+                })
+                send({
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "tokenUsage": {
+                            "total": {"inputTokens": 1200, "cachedInputTokens": 400, "outputTokens": 250, "totalTokens": 1850},
+                            "last": {"inputTokens": 1000, "cachedInputTokens": 400, "outputTokens": 250, "totalTokens": 1650},
+                            "modelContextWindow": 200000
+                        }
+                    }
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+                })
+                return
+
+            if "WAIT_FOR_STEER" in prompt_text:
+                ev = steer_events.get(turn_id)
+                if ev:
+                    ev.wait(timeout=8.0)
+                reply = f"Steered ok: {', '.join(steered_texts)}"
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-steer", "delta": reply}
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+                })
+                return
+
+            if "WAIT_INTERRUPT" in prompt_text:
+                ev = interrupt_events.get(turn_id)
+                if ev:
+                    ev.wait(timeout=8.0)
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "interrupted", "items": []}}
+                })
+                return
+
+            if "TEST_APPROVALS" in prompt_text:
+                cmd_res = send_server_request("item/commandExecution/requestApproval", {
+                    "threadId": thread_id, "turnId": turn_id, "itemId": "appr-cmd-1",
+                    "command": "rm -rf ./tmp-cache", "reason": "Clear build cache"
+                })
+                fc_res = send_server_request("item/fileChange/requestApproval", {
+                    "threadId": thread_id, "turnId": turn_id, "itemId": "appr-fc-1",
+                    "reason": "Apply patch to app", "grantRoot": os.getcwd()
+                })
+                pitask_mcp_res = send_server_request("mcpServer/elicitation/request", {
+                    "threadId": thread_id, "serverName": "pitask_scoped", "message": "Auto allow PiTask tool", "mode": "form"
+                })
+                ext_mcp_res = send_server_request("mcpServer/elicitation/request", {
+                    "threadId": thread_id, "serverName": "external_db", "message": "Run external SQL?", "mode": "form"
+                })
+                user_res = send_server_request("item/tool/requestUserInput", {
+                    "threadId": thread_id, "turnId": turn_id, "itemId": "ui-1",
+                    "questions": [{
+                        "id": "q1",
+                        "header": "Target Mode",
+                        "question": "Pick option",
+                        "options": [{"label": "Option A", "description": "Fast"}, {"label": "Option B", "description": "Safe"}]
+                    }]
+                })
+                summary = (
+                    f"cmd={cmd_res.get('decision')}|"
+                    f"fc={fc_res.get('decision')}|"
+                    f"pitask={pitask_mcp_res.get('action')}|"
+                    f"ext={ext_mcp_res.get('action')}|"
+                    f"ans={user_res.get('answers', {}).get('q1', {}).get('answers', [])}"
+                )
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-appr", "delta": summary}
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+                })
+                return
+
+            send({
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-gen", "delta": f"CODEX-REPLY: {prompt_text[:120]}"}
+            })
+            send({
+                "method": "turn/completed",
+                "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+            })
+
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            method = msg.get("method")
+            req_id = msg.get("id")
+            params = msg.get("params") or {}
+
+            # Response to an incoming server request
+            if method is None and req_id is not None:
+                with state_lock:
+                    entry = pending_server_responses.get(req_id)
+                    if entry is not None:
+                        entry["result"] = msg.get("result")
+                        entry["error"] = msg.get("error")
+                        entry["event"].set()
+                continue
+
+            if method == "initialize":
+                # Intentionally omit "jsonrpc" field just like real codex app-server
+                send({
+                    "id": req_id,
+                    "result": {"userAgent": "codex-mock/0.172.0"}
+                })
+            elif method == "initialized":
+                continue
+            elif method == "model/list":
+                send({
+                    "id": req_id,
+                    "result": {
+                        "data": [
+                            {
+                                "id": "gpt-5.4",
+                                "model": "gpt-5.4",
+                                "displayName": "GPT-5.4",
+                                "isDefault": True,
+                                "hidden": False,
+                                "supportedReasoningEfforts": [
+                                    {"reasoningEffort": "low"},
+                                    {"reasoningEffort": "medium"},
+                                    {"reasoningEffort": "high"},
+                                    {"reasoningEffort": "xhigh"}
+                                ]
+                            },
+                            {
+                                "id": "gpt-5.4-mini",
+                                "model": "gpt-5.4-mini",
+                                "displayName": "GPT-5.4 Mini",
+                                "isDefault": False,
+                                "hidden": False,
+                                "supportedReasoningEfforts": [
+                                    {"reasoningEffort": "low"},
+                                    {"reasoningEffort": "medium"},
+                                    {"reasoningEffort": "high"}
+                                ]
+                            }
+                        ]
+                    }
+                })
+            elif method == "thread/start":
+                with open(os.path.join(os.getcwd(), "codex_start_params.json"), "w", encoding="utf-8") as f:
+                    json.dump({"cwd": os.getcwd(), "argv": sys.argv[1:], "params": params}, f)
+                chosen_model = params.get("model") or "gpt-5.4"
+                send({
+                    "id": req_id,
+                    "result": {
+                        "thread": {"id": thread_id},
+                        "model": chosen_model,
+                        "reasoningEffort": "medium"
+                    }
+                })
+            elif method == "thread/resume":
+                target_id = params.get("threadId")
+                if target_id == thread_id:
+                    with open(os.path.join(os.getcwd(), "codex_resume_params.json"), "w", encoding="utf-8") as f:
+                        json.dump(params, f)
+                    send({
+                        "id": req_id,
+                        "result": {
+                            "thread": {"id": thread_id},
+                            "model": "gpt-5.4",
+                            "reasoningEffort": "medium"
+                        }
+                    })
+                else:
+                    send({
+                        "id": req_id,
+                        "error": {"code": -32001, "message": "Thread not found"}
+                    })
+            elif method == "turn/start":
+                turn_counter += 1
+                tid = f"turn-{turn_counter}"
+                with open(os.path.join(os.getcwd(), "codex_turns.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"turnId": tid, "params": params}) + "\\n")
+                prompt_text = ""
+                for inp in (params.get("input") or []):
+                    if isinstance(inp, dict) and inp.get("type") == "text":
+                        prompt_text += inp.get("text", "")
+                steer_events[tid] = threading.Event()
+                interrupt_events[tid] = threading.Event()
+                send({
+                    "id": req_id,
+                    "result": {"turn": {"id": tid, "status": "inProgress", "items": []}}
+                })
+                threading.Thread(target=run_turn, args=(tid, prompt_text), daemon=True).start()
+            elif method == "turn/steer":
+                target_turn = params.get("expectedTurnId")
+                steer_text = ""
+                for inp in (params.get("input") or []):
+                    if isinstance(inp, dict) and inp.get("type") == "text":
+                        steer_text += inp.get("text", "")
+                steered_texts.append(steer_text)
+                with open(os.path.join(os.getcwd(), "codex_steer_calls.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(params) + "\\n")
+                send({"id": req_id, "result": {"turnId": target_turn}})
+                if target_turn in steer_events:
+                    steer_events[target_turn].set()
+            elif method == "turn/interrupt":
+                target_turn = params.get("turnId")
+                with open(os.path.join(os.getcwd(), "codex_interrupts.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(params) + "\\n")
+                send({"id": req_id, "result": {}})
+                if target_turn in interrupt_events:
+                    interrupt_events[target_turn].set()
+            elif method == "thread/compact/start":
+                send({
+                    "method": "thread/compacted",
+                    "params": {"threadId": thread_id, "turnId": "turn-compact"}
+                })
+                send({"id": req_id, "result": {}})
+            else:
+                send({"id": req_id, "result": {}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    private func writeMockACPScript(in dir: URL, name: String = "mock-acp.py") throws -> URL {
+        let scriptURL = dir.appendingPathComponent(name)
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys
+        \(recordPythonPID)
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+            sys.stdout.flush()
+
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            method = msg.get("method")
+            req_id = msg.get("id")
+            params = msg.get("params") or {}
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}})
+            elif method == "session/new":
+                with open(os.path.join(os.getcwd(), "acp_new_params.json"), "w", encoding="utf-8") as f:
+                    json.dump(params, f)
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "acp-session-1", "models": {"currentModelId": "gemini-4-neon", "availableModels": [{"modelId": "gemini-4-neon", "name": "Gemini 4 Neon"}]}}})
+            elif method == "session/prompt":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "acp-session-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ACP-RELAY-OK"}}}})
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            else:
+                send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    private func writeMockPiScript(in dir: URL, name: String = "mock-pi.py") throws -> URL {
+        let scriptURL = dir.appendingPathComponent(name)
+        let script = """
+        #!/usr/bin/env python3
+        import json, os, sys
+        \(recordPythonPID)
+
+        session_path = None
+        for i, arg in enumerate(sys.argv):
+            if arg == "--session" and i + 1 < len(sys.argv):
+                session_path = sys.argv[i + 1]
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+            sys.stdout.flush()
+
+        def append_jsonl(obj):
+            if not session_path:
+                return
+            os.makedirs(os.path.dirname(session_path), exist_ok=True)
+            with open(session_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            cmd = json.loads(line)
+            ctype = cmd.get("type")
+            cid = cmd.get("id")
+            if ctype == "get_state":
+                send({
+                    "id": cid, "type": "response", "command": "get_state", "success": True,
+                    "data": {
+                        "model": {"provider": "anthropic", "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "contextWindow": 200000},
+                        "thinkingLevel": "medium", "autoCompactionEnabled": True, "isCompacting": False
+                    }
+                })
+            elif ctype == "prompt":
+                msg = cmd.get("message", "")
+                send({"id": cid, "type": "response", "command": "prompt", "success": True})
+                send({"type": "agent_start"})
+                send({"type": "turn_start"})
+                reply = f"PI-REPLY: {msg[:80]}"
+                append_jsonl({"type": "message", "id": "pi-u-1", "timestamp": "2026-12-18T10:00:00Z", "message": {"role": "user", "content": msg}})
+                append_jsonl({"type": "message", "id": "pi-a-1", "timestamp": "2026-12-18T10:00:01Z", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}})
+                send({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}})
+                send({"type": "turn_end"})
+                send({"type": "agent_end"})
+                send({"type": "agent_settled"})
+            else:
+                send({"id": cid, "type": "response", "command": ctype or "", "success": True, "data": {}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    // MARK: - 1. Handshake, CLI -c MCP Injection, Sandbox WritableRoots, Streaming & Resume
+
+    @Test("Codex: handshake, -c mcp_servers.pitask_scoped, writableRoots, tool items, usage, and thread/resume")
+    func codexHandshakeMcpFlagsSandboxRootsAndResume() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let repoDir = root.appendingPathComponent("bound-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let project = try env.projects.create(slug: "codex-proj", name: "Codex Project")
+        _ = try env.projects.addRepository(to: project.id, slug: "backend", path: repoDir.path)
+
+        let extraRepoDir = root.appendingPathComponent("ref-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: extraRepoDir, withIntermediateDirectories: true)
+        let refProject = try env.projects.create(slug: "ref-proj", name: "Ref Project")
+        _ = try env.projects.addRepository(to: refProject.id, slug: "frontend", path: extraRepoDir.path)
+
+        let mockCodex = try writeMockCodexScript(in: root)
+        var cfg = try PiTaskConfig.load(from: env.paths)
+        cfg.codexBinaryPath = mockCodex.path
+        try cfg.save(to: env.paths)
+
+        let task = try env.tasks.createTask(
+            title: "Codex Lifecycle Test",
+            projectId: project.id,
+            projectSlug: project.slug,
+            launch: TaskLaunchOptions(runtime: .codexAppServer)
+        )
+        try env.sessions.setProjects(task.id, projectIds: [refProject.id])
+
+        let manager = PiRuntimeManager(env: env, pitaskBinPath: "/usr/local/bin/pitask")
+        let session = try await manager.session(for: task.id)
+        #expect(session.runtimeKind == .codexAppServer)
+        #expect(session.supportsMidTurnSteer == true)
+
+        async let modelsReq = session.getAvailableModels()
+        async let snapReq = session.getStateSnapshot()
+        let (models, snap) = try await (modelsReq, snapReq)
+        #expect(models.map(\.modelId) == ["gpt-5.4", "gpt-5.4-mini"])
+        #expect(snap.provider == "openai")
+        #expect(snap.modelId == "gpt-5.4")
+
+        _ = try await session.setModel(provider: "openai", modelId: "gpt-5.4-mini")
+        _ = try await session.setThinkingLevel(.high)
+        try await session.setPermissionMode(.acceptEdits)
+        #expect(await session.getPermissionMode() == .acceptEdits)
+
+        let stream = await manager.subscribe()
+        let waitDone = Task { () -> (finalText: String, deltas: Int, sawToolCompleted: Bool) in
+            var deltaCount = 0
+            var sawTool = false
+            for await ev in stream {
+                switch ev {
+                case let .deltaBatch(tid, batch) where tid == task.id:
+                    if !batch.textDelta.isEmpty || !batch.thinkingDelta.isEmpty { deltaCount += 1 }
+                case let .toolCompleted(tid, _, name, isPiTask, _, _, _) where tid == task.id:
+                    if name == "pitask_brief" && isPiTask { sawTool = true }
+                case let .agentEnded(tid, _, text, _) where tid == task.id:
+                    return (text, deltaCount, sawTool)
+                default:
+                    break
+                }
+            }
+            return ("", deltaCount, sawTool)
+        }
+
+        _ = try await session.prompt("EXEC_TOOLS_AND_USAGE verify codex tools")
+        let result = await waitDone.value
+        #expect(result.finalText == "Codex inspected and updated README.")
+        #expect(result.deltas >= 1)
+        #expect(result.sawToolCompleted)
+
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let startJson = try String(contentsOf: taskDir.appendingPathComponent("codex_start_params.json"), encoding: .utf8)
+        #expect(startJson.contains("app-server"))
+        #expect(startJson.contains("--stdio"))
+        #expect(startJson.contains("mcp_servers.pitask_scoped.command=\\\"/usr/local/bin/pitask\\\""))
+        #expect(startJson.contains("mcp_servers.pitask_scoped.enabled=true"))
+        #expect(startJson.contains("PITASK_TASK_ID"))
+        #expect(startJson.contains("developerInstructions"))
+        #expect(startJson.contains("Codex Project"))
+
+        let turnsJson = try String(contentsOf: taskDir.appendingPathComponent("codex_turns.jsonl"), encoding: .utf8)
+        #expect(turnsJson.contains("workspaceWrite"))
+        #expect(turnsJson.contains(repoDir.path))
+        #expect(turnsJson.contains(extraRepoDir.path))
+        #expect(turnsJson.contains(LogStreamStore.taskLogsDirectory(for: task.id, paths: env.paths).path))
+        #expect(turnsJson.contains("\"model\": \"gpt-5.4-mini\"") || turnsJson.contains("\"model\":\"gpt-5.4-mini\""))
+        #expect(turnsJson.contains("\"effort\": \"high\"") || turnsJson.contains("\"effort\":\"high\""))
+
+        let stats = try await session.getSessionStats()
+        #expect(stats.contextTokens == 1400)
+        #expect(stats.contextWindow == 200_000)
+        #expect(stats.outputTokens == 250)
+
+        let activeSeg = try manager.segmentStore.activeSegment(taskId: task.id)
+        #expect(activeSeg?.runtimeKind == .codexAppServer)
+        #expect(activeSeg?.externalSessionId == "codex-thread-1")
+
+        let timeline = try manager.segmentStore.loadSplicedTimeline(taskId: task.id)
+        #expect(timeline.contains { if case let .toolActivity(_, _, name, _, isPiTask, _, _, _) = $0 { return name == "pitask_brief" && isPiTask }; return false })
+
+        // Stop & restart uses thread/resume
+        await manager.stopSession(taskId: task.id)
+        let resumed = try await manager.session(for: task.id)
+        try await resumed.startIfNeeded()
+        #expect(FileManager.default.fileExists(atPath: taskDir.appendingPathComponent("codex_resume_params.json").path))
+
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 2. Mid-Turn Native turn/steer, FIFO followUp, turn/interrupt & thread/compact/start
+
+    @Test("Codex: native turn/steer mid-turn, FIFO followUp, turn/interrupt, and thread/compact/start")
+    func codexSteerFollowUpInterruptAndCompact() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Codex Steer & Compact", launch: TaskLaunchOptions(runtime: .codexAppServer))
+        let mockCodex = try writeMockCodexScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+
+        let stream1 = await manager.subscribe()
+        let sawRunning = CodexLockedBox(false)
+        let turnReplies = CodexLockedBox<[String]>([])
+        let collectTask1 = Task {
+            for await ev in stream1 {
+                switch ev {
+                case let .statusChanged(tid, st) where tid == task.id && st == .running:
+                    sawRunning.withLock { $0 = true }
+                case let .agentEnded(tid, _, finalText, _) where tid == task.id:
+                    turnReplies.withLock { $0.append(finalText) }
+                    return
+                default:
+                    break
+                }
+            }
+        }
+
+        _ = try await manager.prompt(taskId: task.id, message: "WAIT_FOR_STEER initial goal")
+        for _ in 0..<80 {
+            if sawRunning.withLock({ $0 }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        for _ in 0..<80 {
+            if FileManager.default.fileExists(atPath: taskDir.appendingPathComponent("codex_turns.jsonl").path) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        // Queue follow-up while running AND steer mid-turn simultaneously
+        _ = try await manager.followUp(taskId: task.id, message: "FOLLOW_UP_STEP after steer")
+        _ = try await manager.steer(taskId: task.id, message: "Focus strictly on unit tests")
+
+        await collectTask1.value
+        let steerFile = try String(contentsOf: taskDir.appendingPathComponent("codex_steer_calls.jsonl"), encoding: .utf8)
+        #expect(steerFile.contains("Focus strictly on unit tests"))
+        let turnsAfterFollowUp = try String(contentsOf: taskDir.appendingPathComponent("codex_turns.jsonl"), encoding: .utf8)
+        #expect(turnsAfterFollowUp.contains("FOLLOW_UP_STEP after steer"))
+
+        // Trigger interrupt on a long wait turn
+        let stream2 = await manager.subscribe()
+        let waitInterruptEnd = Task {
+            for await ev in stream2 {
+                if case let .agentEnded(tid, _, _, _) = ev, tid == task.id { return }
+            }
+        }
+        _ = try await manager.prompt(taskId: task.id, message: "WAIT_INTERRUPT wait here")
+        try await Task.sleep(for: .milliseconds(80))
+        let intSess = try await manager.session(for: task.id)
+        _ = try await intSess.abort()
+        await waitInterruptEnd.value
+        #expect(FileManager.default.fileExists(atPath: taskDir.appendingPathComponent("codex_interrupts.jsonl").path))
+        #expect(await manager.status(for: task.id) == .idle)
+
+        // Compact context
+        let compactSess = try await manager.session(for: task.id)
+        _ = try await compactSess.compact()
+        let spliced = try manager.segmentStore.loadSplicedTimeline(taskId: task.id)
+        #expect(spliced.contains {
+            if case .compactionDivider = $0 { return true }
+            return false
+        })
+
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 3. Approval Cards, MCP Elicitation Auto-Approve & requestUserInput
+
+    @Test("Codex: command/file/external MCP approval cards, pitask_scoped auto-approve, and requestUserInput")
+    func codexApprovalCardsAndMCPElicitation() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Codex Approvals Test", launch: TaskLaunchOptions(runtime: .codexAppServer))
+        let mockCodex = try writeMockCodexScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+
+        let session = try await manager.session(for: task.id)
+        let uiTitles = CodexLockedBox<[String]>([])
+        let stream = await manager.subscribe()
+        let collector = Task { () -> String in
+            for await ev in stream {
+                switch ev {
+                case let .uiRequest(tid, req) where tid == task.id:
+                    let title = req.title ?? ""
+                    uiTitles.withLock { $0.append(title) }
+                    if title == "执行命令权限确认" {
+                        try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: "Allow once"))
+                    } else if title == "文件变更权限确认" {
+                        try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: ACPStreamSession.sessionAlwaysAllowOptionLabel))
+                    } else if title.contains("external_db") {
+                        try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: "Decline"))
+                    } else if title == "Codex 请求用户输入" {
+                        try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: "Option A"))
+                    }
+                case let .agentEnded(tid, _, finalText, _) where tid == task.id:
+                    return finalText
+                default:
+                    break
+                }
+            }
+            return ""
+        }
+
+        _ = try await session.prompt("TEST_APPROVALS run flow")
+        let finalText = await collector.value
+        #expect(finalText == "cmd=accept|fc=acceptForSession|pitask=accept|ext=decline|ans=['Option A']")
+
+        // Ensure pitask_scoped MCP elicitation NEVER emitted a confirmation card
+        let titles = uiTitles.withLock { $0 }
+        #expect(titles.contains("执行命令权限确认"))
+        #expect(titles.contains("文件变更权限确认"))
+        #expect(titles.contains("MCP 请求确认（external_db）"))
+        #expect(titles.contains("Codex 请求用户输入"))
+        #expect(!titles.contains { $0.contains("pitask_scoped") })
+
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 4. Thread Not Found Degradation, Multi-Engine Relay (Pi <-> Codex <-> ACP), Empty Switch & Doctor
+
+    @Test("Codex: stale resume fails honestly, Pi<->Codex<->ACP relay works, empty switch works, and Doctor checks codex")
+    func codexResumeNotFoundCrossEngineRelaySwitchAndDoctor() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let mockPi = try writeMockPiScript(in: root)
+        let mockACP = try writeMockACPScript(in: root)
+        let mockCodex = try writeMockCodexScript(in: root)
+
+        // 1. Stale threadId fails honestly while preserving local history, then direct fallback recovers
+        let staleTask = try env.tasks.createTask(title: "Stale Codex Thread", launch: TaskLaunchOptions(runtime: .codexAppServer))
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let staleSeg = try segStore.ensureActiveSegment(taskId: staleTask.id, runtime: .codexAppServer)
+        try segStore.updateExternalSessionId(segmentId: staleSeg.id, taskId: staleTask.id, externalSessionId: "missing-thread-xyz")
+        try segStore.appendACPEvent(
+            to: staleSeg,
+            kind: "user_message",
+            id: "keep-msg-1",
+            payload: ["text": .string("Local Codex history preserved")],
+            eventType: "pitask_codex_event"
+        )
+
+        let manager = PiRuntimeManager(
+            env: env,
+            launchOverride: PiLaunchOverride(executablePath: "/usr/bin/python3") { sessionPath, _ in [mockPi.path, "--session", sessionPath] },
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockACP.path] },
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+
+        let staleSess = try await manager.session(for: staleTask.id)
+        do {
+            try await staleSess.startIfNeeded()
+            Issue.record("Expected stale Codex thread/resume to fail")
+        } catch {
+            #expect(error.localizedDescription.contains("Thread not found"))
+        }
+
+        let recoveredSeg = try await manager.performFlushThenRelay(taskId: staleTask.id, reason: "manual_relay", skipFlushPrompt: true)
+        #expect(recoveredSeg.segmentIndex == 2)
+        #expect(recoveredSeg.runtimeKind == .codexAppServer)
+        #expect(recoveredSeg.externalSessionId.isEmpty)
+        let preserved = try segStore.loadSplicedTimeline(taskId: staleTask.id)
+        #expect(preserved.contains { if case let .message(_, _, _, text, _, _, _) = $0 { return text == "Local Codex history preserved" }; return false })
+
+        // 2. 3-Engine Cross-Engine Relay: Pi (Seg 1) -> Codex (Seg 2) -> Antigravity ACP (Seg 3)
+        let relayTask = try env.tasks.createTask(title: "Three Engine Relay Task")
+        _ = try env.tasks.addCheckpoint(taskId: relayTask.id, summary: "Relay anchor checkpoint", level: .ok, pct: 40)
+
+        let s1 = await manager.subscribe()
+        let w1 = Task { for await ev in s1 { if case let .agentEnded(tid, _, _, _) = ev, tid == relayTask.id { return } } }
+        _ = try await manager.prompt(taskId: relayTask.id, message: "Seg1-Pi-Term")
+        await w1.value
+        #expect(manager.segmentStore.runtimeKind(for: relayTask.id) == .pi)
+
+        let seg2 = try await manager.performFlushThenRelay(taskId: relayTask.id, reason: "manual_relay", skipFlushPrompt: true, targetRuntime: .codexAppServer)
+        #expect(seg2.segmentIndex == 2)
+        #expect(seg2.runtimeKind == .codexAppServer)
+        #expect(seg2.relayReason == "switch_runtime:pi->codex_app_server")
+
+        let s2 = await manager.subscribe()
+        let w2 = Task { for await ev in s2 { if case let .agentEnded(tid, _, _, _) = ev, tid == relayTask.id { return } } }
+        _ = try await manager.prompt(taskId: relayTask.id, message: "Seg2-Codex-Term")
+        await w2.value
+
+        let relayTaskDir = env.paths.resolveRelativeDataPath(relayTask.path)
+        let codexStart = try String(contentsOf: relayTaskDir.appendingPathComponent("codex_start_params.json"), encoding: .utf8)
+        #expect(codexStart.contains("Relay anchor checkpoint"))
+
+        let seg3 = try await manager.performFlushThenRelay(taskId: relayTask.id, reason: "manual_relay", skipFlushPrompt: true, targetRuntime: .agyACP)
+        #expect(seg3.segmentIndex == 3)
+        #expect(seg3.runtimeKind == .agyACP)
+        #expect(seg3.relayReason == "switch_runtime:codex_app_server->agy_acp")
+
+        let s3 = await manager.subscribe()
+        let w3 = Task { for await ev in s3 { if case let .agentEnded(tid, _, _, _) = ev, tid == relayTask.id { return } } }
+        _ = try await manager.prompt(taskId: relayTask.id, message: "Seg3-ACP-Term")
+        await w3.value
+
+        let hitPi = try manager.segmentStore.searchHistory(taskId: relayTask.id, query: "Seg1-Pi-Term")
+        let hitCodex = try manager.segmentStore.searchHistory(taskId: relayTask.id, query: "Seg2-Codex-Term")
+        #expect(hitPi.totalHits >= 1 && hitPi.hits.first?.segment == 1)
+        #expect(hitCodex.totalHits >= 1 && hitCodex.hits.first?.segment == 2)
+
+        let spliced = try manager.segmentStore.loadSplicedTimeline(taskId: relayTask.id)
+        let dividerCount = spliced.filter { if case .relayDivider = $0 { return true }; return false }.count
+        #expect(dividerCount == 2)
+
+        // 3. Empty runtime switch to/from .codexAppServer & Temp promotion preservation
+        let temp = try env.sessions.create()
+        _ = try await manager.session(for: temp.id).getAvailableModels()
+        let toCodex = try await manager.switchEmptySessionRuntime(taskId: temp.id, to: .codexAppServer)
+        #expect(toCodex.runtimeKind == .codexAppServer)
+        #expect(manager.segmentStore.runtimeKind(for: temp.id) == .codexAppServer)
+        _ = try await manager.session(for: temp.id).getAvailableModels()
+        let promoted = try env.sessions.promote(temp.id, title: "Promoted Codex Task", projectId: "", projectIds: [])
+        let promotedSeg = try #require(try segStore.activeSegment(taskId: promoted.id))
+        #expect(promotedSeg.runtimeKind == .codexAppServer)
+        #expect(promotedSeg.externalSessionId.isEmpty)
+
+        // 4. Sideband MCP relay works when active segment is Codex
+        await manager.ingestSidebandMCPToolResult(
+            taskId: relayTask.id,
+            callId: "sb-codex-1",
+            toolName: "mcp_pitask_scoped_pitask_add_checkpoint",
+            isError: false,
+            resultJson: "{\"ok\":true,\"id\":77}"
+        )
+
+        // 5. Doctor reports codexBinaryConfigured cleanly
+        let doctor = try PiTaskDoctor.run(env: env)
+        #expect(doctor.codexBinaryConfigured == "codex")
+
+        await manager.shutdownAll()
+    }
+}
+
+private final class CodexLockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ initial: Value) {
+        self.value = initial
+    }
+
+    func withLock<T>(_ body: (inout Value) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
+}

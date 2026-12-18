@@ -287,7 +287,7 @@ extension MCPServer {
             description: "Create and dispatch a persistent child task under the current task. Defaults to auto_start=true (starts immediately in background under 'auto' dispatch mode, or shows a native start-confirmation card under 'confirm' mode). Provide initial_prompt with clear kickoff instructions; pass auto_start=false only to park the subtask as todo without running it.",
             required: ["title"],
             properties: ["parent_id": "string", "title": "string", "goal": "string", "milestones": "array", "auto_start": "boolean", "initial_prompt": "string", "runtime": "string", "provider": "string", "model": "string", "thinking_level": "string"],
-            enums: ["runtime": ["pi", "agy_acp"]]
+            enums: ["runtime": ["pi", "agy_acp", "codex_app_server"]]
         ),
     ]
 

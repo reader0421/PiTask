@@ -125,7 +125,7 @@ struct TaskStreamCenterView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.bottom, max(120, floatingComposerTotalHeight))
+                            .padding(.bottom, max(180, floatingComposerTotalHeight + 60))
                         } else {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -255,9 +255,9 @@ struct TaskStreamCenterView: View {
                                     .padding(.top, 12)
                                 }
 
-                                // Reserve exact safe breathing room beneath the true-floating composer
+                                // Reserve generous safe breathing room beneath the true-floating composer
                                 Color.clear
-                                    .frame(height: max(120, floatingComposerTotalHeight + 24))
+                                    .frame(height: max(180, floatingComposerTotalHeight + 96))
                                     .id("stream-bottom-\(taskId)")
                             }
                             .frame(maxWidth: readingColumnMaxWidth, alignment: .leading)
@@ -544,7 +544,8 @@ struct TaskStreamCenterView: View {
             }
 
             let currentRuntime = appState.runtimeKind(for: taskId)
-            let isACPRuntime = currentRuntime == .agyACP
+            let isExternalRuntime = currentRuntime != .pi
+            let otherRuntimes = AgentRuntimeKind.allCases.filter { $0 != currentRuntime }
             let compactHeaderActions = streamPaneWidth < 660
             let isUnstartedEmpty = appState.timelineByTask.isLoaded(taskId)
                 && (appState.timelineByTask[taskId]?.isEmpty ?? true)
@@ -553,9 +554,9 @@ struct TaskStreamCenterView: View {
                 && brief.activeSegmentIndex <= 1
             let canSwitchInPlace = isUnstartedEmpty && !status.isBusy && !appState.switchingModelTasks.contains(taskId)
             let runtimeBadgeLabel = HStack(spacing: 4) {
-                Image(systemName: isACPRuntime ? "sparkles" : "bolt.fill")
+                Image(systemName: currentRuntime.iconName)
                     .font(.system(size: 9.5, weight: .semibold))
-                Text(isACPRuntime ? (compactHeaderActions ? "ACP" : "Antigravity") : "Pi")
+                Text(currentRuntime.badgeTitle(compact: compactHeaderActions))
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 if canSwitchInPlace {
                     Image(systemName: "chevron.down")
@@ -563,28 +564,25 @@ struct TaskStreamCenterView: View {
                         .opacity(0.75)
                 }
             }
-            .foregroundStyle(isACPRuntime ? PiTaskTheme.accent : Color.secondary)
+            .foregroundStyle(isExternalRuntime ? PiTaskTheme.accent : Color.secondary)
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
             .background(
-                (isACPRuntime ? PiTaskTheme.accent.opacity(0.12) : PiTaskTheme.surfaceElevated),
+                (isExternalRuntime ? PiTaskTheme.accent.opacity(0.12) : PiTaskTheme.surfaceElevated),
                 in: Capsule()
             )
             .overlay(
-                Capsule().stroke(isACPRuntime ? PiTaskTheme.accent.opacity(0.32) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                Capsule().stroke(isExternalRuntime ? PiTaskTheme.accent.opacity(0.32) : PiTaskTheme.subtleBorder, lineWidth: 1)
             )
 
             if canSwitchInPlace {
                 Menu {
-                    Button {
-                        appState.switchEmptyConversationRuntime(taskId: taskId, to: .pi)
-                    } label: {
-                        Label("Pi (pi --mode rpc)", systemImage: currentRuntime == .pi ? "checkmark" : "bolt.fill")
-                    }
-                    Button {
-                        appState.switchEmptyConversationRuntime(taskId: taskId, to: .agyACP)
-                    } label: {
-                        Label("Antigravity (agy acp)", systemImage: currentRuntime == .agyACP ? "checkmark" : "sparkles")
+                    ForEach(AgentRuntimeKind.allCases, id: \.rawValue) { kind in
+                        Button {
+                            appState.switchEmptyConversationRuntime(taskId: taskId, to: kind)
+                        } label: {
+                            Label(kind.cliCommandLabel, systemImage: currentRuntime == kind ? "checkmark" : kind.iconName)
+                        }
                     }
                 } label: {
                     runtimeBadgeLabel
@@ -604,12 +602,11 @@ struct TaskStreamCenterView: View {
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
                 .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
-                .help(L10n.t("调用 Pi compact 压缩当前上下文窗口", "Run Pi context compaction"))
+                .help(L10n.t("调用 \(currentRuntime.shortName) compact 压缩当前上下文窗口", "Run \(currentRuntime.shortName) context compaction"))
             }
 
             if !appState.isTemporarySession(taskId) {
                 let relayBusy = appState.switchingModelTasks.contains(taskId) || status.isBusy
-                let otherRuntime: AgentRuntimeKind = (currentRuntime == .pi) ? .agyACP : .pi
                 Menu {
                     Button {
                         appState.triggerStructuredRelay(taskId: taskId)
@@ -621,27 +618,31 @@ struct TaskStreamCenterView: View {
                     }
                     .disabled(relayBusy)
 
-                    Button {
-                        appState.triggerStructuredRelay(taskId: taskId, targetRuntime: otherRuntime, skipFlushPrompt: false)
-                    } label: {
-                        Label(
-                            L10n.t("接力并切换至 \(otherRuntime.displayName)", "Relay & Switch to \(otherRuntime.displayName)"),
-                            systemImage: "arrow.triangle.swap"
-                        )
+                    ForEach(otherRuntimes, id: \.rawValue) { targetRuntime in
+                        Button {
+                            appState.triggerStructuredRelay(taskId: taskId, targetRuntime: targetRuntime, skipFlushPrompt: false)
+                        } label: {
+                            Label(
+                                L10n.t("接力并切换至 \(targetRuntime.displayName)", "Relay & Switch to \(targetRuntime.displayName)"),
+                                systemImage: "arrow.triangle.swap"
+                            )
+                        }
+                        .disabled(relayBusy)
                     }
-                    .disabled(relayBusy)
 
                     Divider()
 
-                    Button {
-                        appState.triggerStructuredRelay(taskId: taskId, targetRuntime: otherRuntime, skipFlushPrompt: true)
-                    } label: {
-                        Label(
-                            L10n.t("限流/报错兜底直切 → \(otherRuntime.shortName)（跳过总结）", "Direct Fallback Switch → \(otherRuntime.shortName) (Skip Flush)"),
-                            systemImage: "bolt.slash"
-                        )
+                    ForEach(otherRuntimes, id: \.rawValue) { targetRuntime in
+                        Button {
+                            appState.triggerStructuredRelay(taskId: taskId, targetRuntime: targetRuntime, skipFlushPrompt: true)
+                        } label: {
+                            Label(
+                                L10n.t("限流/报错兜底直切 → \(targetRuntime.shortName)（跳过总结）", "Direct Fallback Switch → \(targetRuntime.shortName) (Skip Flush)"),
+                                systemImage: "bolt.slash"
+                            )
+                        }
+                        .disabled(relayBusy)
                     }
-                    .disabled(relayBusy)
 
                     Button {
                         appState.triggerStructuredRelay(taskId: taskId, targetRuntime: currentRuntime, skipFlushPrompt: true)
@@ -707,8 +708,8 @@ struct TaskStreamCenterView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help(L10n.t(
-                    "同引擎原地接力、跨引擎切换运行时（Pi ↔ Antigravity），或限流兜底直切新段",
-                    "Same-engine relay, cross-engine switch (Pi ↔ Antigravity), or direct fallback relay"
+                    "同引擎原地接力、跨引擎切换运行时（Pi / Antigravity / Codex），或限流兜底直切新段",
+                    "Same-engine relay, cross-engine switch (Pi / Antigravity / Codex), or direct fallback relay"
                 ))
             }
         }
@@ -903,10 +904,13 @@ struct TaskStreamCenterView: View {
                         PiThinkingPickerPopover(appState: appState, taskId: taskId, isPresented: $showThinkingPopover)
                     }
 
-                    // Official ACP Permission Mode Pill (Unified Capsule + Custom Popover)
-                    if appState.runtimeKind(for: taskId) == .agyACP {
+                    // Official Permission Mode Pill (Unified Capsule + Custom Popover)
+                    let activeRuntime = appState.runtimeKind(for: taskId)
+                    if activeRuntime.supportsPermissionModes {
                         let activeMode = appState.effectiveACPPermissionMode(for: taskId)
-                        let skipAll = appState.config.agyAutoApprovePermissions
+                        let skipAll = activeRuntime == .codexAppServer
+                            ? appState.config.codexAutoApprovePermissions
+                            : appState.config.agyAutoApprovePermissions
                         Button {
                             showPermissionModePopover.toggle()
                         } label: {
@@ -930,7 +934,7 @@ struct TaskStreamCenterView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help(L10n.t("切换 Antigravity (ACP) 审批模式", "Switch Antigravity (ACP) permission mode"))
+                        .help(L10n.t("切换 \(activeRuntime.displayName) 审批模式", "Switch \(activeRuntime.displayName) permission mode"))
                         .popover(isPresented: $showPermissionModePopover, arrowEdge: .top) {
                             ACPPermissionModePickerPopover(appState: appState, taskId: taskId, isPresented: $showPermissionModePopover)
                         }
@@ -985,9 +989,11 @@ struct TaskStreamCenterView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help(appState.runtimeKind(for: taskId) == .agyACP
-                          ? L10n.t("Antigravity (ACP) 会话控制（接力 / 刷新模型 / 重启）", "Antigravity (ACP) session controls")
-                          : L10n.t("Pi 会话控制（压缩 / 自动压缩 / 接力 / 重启）", "Pi session controls"))
+                    .help(
+                        appState.runtimeKind(for: taskId) == .pi
+                            ? L10n.t("Pi 会话控制（压缩 / 自动压缩 / 接力 / 重启）", "Pi session controls")
+                            : L10n.t("\(appState.runtimeKind(for: taskId).displayName) 会话控制（接力 / 刷新模型 / 重启）", "\(appState.runtimeKind(for: taskId).displayName) session controls")
+                    )
                     .popover(isPresented: $showSessionActionsPopover, arrowEdge: .top) {
                         PiSessionActionsPopover(
                             appState: appState,
@@ -1452,7 +1458,7 @@ private struct StreamEmptyPlaceholderView: View {
         if liveText.isEmpty && liveThinking.isEmpty {
             VStack(spacing: 14) {
                 PiTaskEmptyState(
-                    icon: activeRuntime == .agyACP ? "sparkles" : "bubble.left.and.text.bubble.right",
+                    icon: activeRuntime == .pi ? "bubble.left.and.text.bubble.right" : activeRuntime.iconName,
                     title: appState.isTemporarySession(taskId)
                         ? L10n.catalog("Temporary Session")
                         : L10n.t("开始推进「\(title)」", "Start \"\(title)\""),
@@ -1470,9 +1476,9 @@ private struct StreamEmptyPlaceholderView: View {
                                 appState.switchEmptyConversationRuntime(taskId: taskId, to: kind)
                             } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: kind == .agyACP ? "sparkles" : "bolt.fill")
+                                    Image(systemName: kind.iconName)
                                         .font(.system(size: 10.5, weight: .semibold))
-                                    Text(kind == .agyACP ? "Antigravity (ACP)" : "Pi RPC")
+                                    Text(kind.shortName)
                                         .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                                 }
                                 .foregroundStyle(selected ? .white : .secondary)

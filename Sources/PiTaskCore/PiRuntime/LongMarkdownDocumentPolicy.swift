@@ -17,10 +17,10 @@ public struct LongMarkdownSummary: Sendable, Equatable {
 }
 
 public enum LongMarkdownDocumentPolicy {
-    /// Collapse when UTF-8 size reaches 2,400 bytes (~800 CJK chars or ~2,400 ASCII chars)
-    /// or when the document reaches 45 lines.
-    public static let utf8ByteThreshold = 2_400
-    public static let lineCountThreshold = 45
+    /// Collapse when UTF-8 size reaches 6,000 bytes (~2,000 CJK chars or ~6,000 ASCII chars)
+    /// or when the document reaches 55 lines.
+    public static let utf8ByteThreshold = 6_000
+    public static let lineCountThreshold = 55
 
     /// Fast O(N) byte-level check without allocating line arrays or parsing Markdown.
     public static func shouldCollapse(_ text: String) -> Bool {

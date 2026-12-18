@@ -4,11 +4,13 @@ import Foundation
 public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable, Hashable {
     case pi = "pi"
     case agyACP = "agy_acp"
+    case codexAppServer = "codex_app_server"
 
     public var displayName: String {
         switch self {
         case .pi: return "Pi"
         case .agyACP: return "Antigravity (ACP)"
+        case .codexAppServer: return "Codex"
         }
     }
 
@@ -16,6 +18,7 @@ public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable
         switch self {
         case .pi: return "Pi"
         case .agyACP: return "Antigravity"
+        case .codexAppServer: return "Codex"
         }
     }
 
@@ -23,6 +26,7 @@ public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable
         switch self {
         case .pi: return true
         case .agyACP: return false
+        case .codexAppServer: return true
         }
     }
 
@@ -30,6 +34,7 @@ public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable
         switch self {
         case .pi: return true
         case .agyACP: return false
+        case .codexAppServer: return true
         }
     }
 
@@ -37,7 +42,16 @@ public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable
         switch self {
         case .pi: return true
         case .agyACP: return false
+        case .codexAppServer: return false
         }
+    }
+
+    public var usesExternalMCPServer: Bool {
+        self == .agyACP || self == .codexAppServer
+    }
+
+    public var supportsPermissionModes: Bool {
+        self == .agyACP || self == .codexAppServer
     }
 }
 

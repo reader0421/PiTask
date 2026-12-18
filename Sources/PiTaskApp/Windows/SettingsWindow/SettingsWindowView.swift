@@ -47,6 +47,12 @@ struct SettingsWindowView: View {
     @State private var agyProbeStatus: String? = nil
     @State private var agyProbeOK: Bool = false
     @State private var isProbingAgy: Bool = false
+    @State private var codexBinaryPath: String = "codex"
+    @State private var codexDefaultMode: ACPPermissionMode = .auto
+    @State private var codexAutoApprovePermissions: Bool = false
+    @State private var codexProbeStatus: String? = nil
+    @State private var codexProbeOK: Bool = false
+    @State private var isProbingCodex: Bool = false
     @State private var subtaskDispatchMode: SubtaskDispatchMode = .confirm
     @State private var defaultWakePolicy: WakePolicy = .onAttention
     @State private var wakeDebounceText: String = "3000"
@@ -397,6 +403,58 @@ struct SettingsWindowView: View {
             Toggle(
                 L10n.t("ACP 会话完全跳过所有权限询问（--dangerously-skip-permissions，谨慎开启）", "Skip all ACP permission prompts (--dangerously-skip-permissions)"),
                 isOn: $agyAutoApprovePermissions
+            )
+            .font(.system(size: 12.5))
+
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+            PiTaskFormField(
+                L10n.t("Codex CLI (App Server) 路径", "Codex CLI (App Server) Path"),
+                hint: L10n.t("默认 `codex`（复用 ~/.codex 登录态与配置，通过 codex app-server --stdio 通信）", "Defaults to `codex` using ~/.codex auth and config via codex app-server --stdio")
+            ) {
+                HStack(spacing: 8) {
+                    PiTaskTextField("codex", text: $codexBinaryPath, monospaced: true)
+                    Button {
+                        probeCodexBinary()
+                    } label: {
+                        if isProbingCodex {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(L10n.t("检测", "Test"), systemImage: "stethoscope")
+                        }
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .disabled(isProbingCodex)
+                }
+            }
+
+            if let codexProbeStatus {
+                HStack(spacing: 6) {
+                    Image(systemName: codexProbeOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(codexProbeOK ? PiTaskTheme.okColor : PiTaskTheme.errorColor)
+                    Text(codexProbeStatus)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(codexProbeOK ? .secondary : PiTaskTheme.errorColor)
+                        .textSelection(.enabled)
+                }
+            }
+
+            PiTaskFormField(
+                L10n.t("Codex 默认审批策略", "Default Codex Permission Mode"),
+                hint: L10n.t("推荐「智能自动 (Auto)」：开启 workspace-write 沙箱并对异常提权/危险命令弹窗确认", "Recommended Auto: uses workspace-write sandbox and asks on untrusted escalations")
+            ) {
+                PiTaskSelect(
+                    selection: $codexDefaultMode,
+                    options: ACPPermissionMode.allCases.map { mode in
+                        PiTaskSelectOption(mode, title: L10n.t(mode.descriptionZh, mode.descriptionEn))
+                    },
+                    compact: true
+                )
+            }
+
+            Toggle(
+                L10n.t("Codex 会话完全跳过所有权限询问（approvalPolicy=never，谨慎开启）", "Skip all Codex permission prompts (approvalPolicy=never)"),
+                isOn: $codexAutoApprovePermissions
             )
             .font(.system(size: 12.5))
         }
@@ -1044,6 +1102,9 @@ struct SettingsWindowView: View {
         agyBinaryPath = cfg.agyBinaryPath
         agyDefaultMode = cfg.agyDefaultMode
         agyAutoApprovePermissions = cfg.agyAutoApprovePermissions
+        codexBinaryPath = cfg.codexBinaryPath
+        codexDefaultMode = cfg.codexDefaultMode
+        codexAutoApprovePermissions = cfg.codexAutoApprovePermissions
         subtaskDispatchMode = cfg.subtaskDispatchMode
         defaultWakePolicy = cfg.defaultWakePolicy
         wakeDebounceText = "\(cfg.wakeDebounceMs)"
@@ -1130,6 +1191,10 @@ struct SettingsWindowView: View {
         cfg.agyBinaryPath = trimmedAgy.isEmpty ? "agy" : trimmedAgy
         cfg.agyDefaultMode = agyDefaultMode
         cfg.agyAutoApprovePermissions = agyAutoApprovePermissions
+        let trimmedCodex = codexBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.codexBinaryPath = trimmedCodex.isEmpty ? "codex" : trimmedCodex
+        cfg.codexDefaultMode = codexDefaultMode
+        cfg.codexAutoApprovePermissions = codexAutoApprovePermissions
         cfg.subtaskDispatchMode = subtaskDispatchMode
         cfg.defaultWakePolicy = defaultWakePolicy
         cfg.wakeDebounceMs = max(200, Int(wakeDebounceText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 3000)
@@ -1213,6 +1278,40 @@ struct SettingsWindowView: View {
                 agyProbeOK = true
                 agyProbeStatus = finalVersion.isEmpty ? resolved : "\(resolved) (\(finalVersion))"
                 isProbingAgy = false
+            }
+        }
+    }
+
+    private func probeCodexBinary() {
+        isProbingCodex = true
+        let target = codexBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "codex" : codexBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task.detached {
+            guard let resolved = ShellEnvironmentResolver.shared.resolveExecutable(target) else {
+                await MainActor.run {
+                    codexProbeOK = false
+                    codexProbeStatus = L10n.t("未在登录 Shell PATH 中找到 `\(target)`", "Could not locate `\(target)` in login shell PATH")
+                    isProbingCodex = false
+                }
+                return
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: resolved)
+            proc.arguments = ["--version"]
+            proc.environment = ShellEnvironmentResolver.shared.childEnvironment()
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            var version = ""
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                version = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            let finalVersion = version
+            await MainActor.run {
+                codexProbeOK = true
+                codexProbeStatus = finalVersion.isEmpty ? resolved : "\(resolved) (\(finalVersion))"
+                isProbingCodex = false
             }
         }
     }

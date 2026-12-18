@@ -136,7 +136,7 @@ enum TaskCommands {
             let runtime: AgentRuntimeKind?
             if let rawRuntime = parsed.option("runtime") {
                 guard let parsedRuntime = AgentRuntimeKind(rawValue: rawRuntime) else {
-                    throw PiTaskError.invalidInput("Invalid runtime '\(rawRuntime)'. Allowed values: pi, agy_acp.")
+                    throw PiTaskError.invalidInput("Invalid runtime '\(rawRuntime)'. Allowed values: pi, agy_acp, codex_app_server.")
                 }
                 runtime = parsedRuntime
             } else {
