@@ -106,7 +106,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private var sidebandHandledCallIds: [String: (isError: Bool, summary: String)] = [:]
     private var recentlyCompletedPiTaskCalls: [(callId: String, toolName: String, at: Date)] = []
     private var unmatchedSidebandResults: [(callId: String, toolName: String, isError: Bool, resultJson: String, at: Date)] = []
-    private var queuedFollowUps: [(message: String, images: [PiImageContent])] = []
+    private var queuedFollowUps: [QueuedFollowUp] = []
     private var isAutoWakeTurn = false
     private var toolCallsInCurrentTurn = 0
     private var autoWakeLimitCancelled = false
@@ -536,7 +536,11 @@ public actor CodexAppServerSession: AgentStreamDriver {
         pendingApprovals.removeAll()
         pendingUIRequests.removeAll()
         sessionApprovedMCPTools.removeAll()
+        let hadQueued = !queuedFollowUps.isEmpty
         queuedFollowUps.removeAll()
+        if hadQueued {
+            await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+        }
 
         if let child, child.isRunning {
             child.terminate()
@@ -611,15 +615,34 @@ public actor CodexAppServerSession: AgentStreamDriver {
         }
     }
 
+    public func queuedFollowUps() async -> [QueuedFollowUp] {
+        queuedFollowUps
+    }
+
+    @discardableResult
+    public func cancelQueuedFollowUp(id: String) async -> QueuedFollowUp? {
+        guard let idx = queuedFollowUps.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = queuedFollowUps.remove(at: idx)
+        await onEvent(.followUpQueueChanged(taskId: taskId, items: queuedFollowUps))
+        return removed
+    }
+
     public func followUp(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         if status == .running || status == .waitingInput {
-            queuedFollowUps.append((message: message, images: images))
-            return PiRPCResponse(id: nil, command: "follow_up", success: true)
+            let item = QueuedFollowUp(message: message, images: images)
+            queuedFollowUps.append(item)
+            await onEvent(.followUpQueueChanged(taskId: taskId, items: queuedFollowUps))
+            return PiRPCResponse(id: item.id, command: "follow_up", success: true)
         }
         return try await prompt(message, images: images)
     }
 
     public func abort() async throws -> PiRPCResponse {
+        let hadQueued = !queuedFollowUps.isEmpty
+        queuedFollowUps.removeAll()
+        if hadQueued {
+            await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+        }
         guard let tid = threadId else {
             return PiRPCResponse(id: nil, command: "abort", success: true)
         }
@@ -930,7 +953,11 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 await onEvent(.turnEnded(taskId: taskId, projectId: projectId))
 
                 if outcome.status == "interrupted" && !autoWakeLimitCancelled {
+                    let hadQueued = !queuedFollowUps.isEmpty
                     queuedFollowUps.removeAll()
+                    if hadQueued {
+                        await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+                    }
                     await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: nil))
                     await setStatus(.idle)
                     return
@@ -953,7 +980,11 @@ public actor CodexAppServerSession: AgentStreamDriver {
                         thinking: "",
                         usage: nil
                     ))
+                    let hadQueued = !queuedFollowUps.isEmpty
                     queuedFollowUps.removeAll()
+                    if hadQueued {
+                        await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+                    }
                     await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: failureText))
                     await setStatus(process?.isRunning == true ? .idle : .stopped)
                     return
@@ -961,6 +992,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
                 if !queuedFollowUps.isEmpty {
                     let queued = queuedFollowUps.removeFirst()
+                    await onEvent(.followUpQueueChanged(taskId: taskId, items: queuedFollowUps))
                     if let prepared = try? await prepareTurnInput(
                         message: queued.message,
                         images: queued.images,
@@ -980,6 +1012,11 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 }
                 await finalizePendingTools(segment: segment, isError: true)
                 _ = await flushTurnBuffersAsAssistantMessage(segment: segment)
+                let hadQueued = !queuedFollowUps.isEmpty
+                queuedFollowUps.removeAll()
+                if hadQueued {
+                    await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+                }
                 let msg = error.localizedDescription
                 try? segmentStore.appendACPEvent(
                     to: segment,

@@ -401,6 +401,27 @@ public struct PiUsageSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+// MARK: - Queued Follow-Up Message
+
+public struct QueuedFollowUp: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var message: String
+    public var images: [PiImageContent]
+    public var createdAt: String
+
+    public init(
+        id: String = UUID().uuidString,
+        message: String,
+        images: [PiImageContent] = [],
+        createdAt: String = ISO8601Clock.nowString()
+    ) {
+        self.id = id
+        self.message = message
+        self.images = images
+        self.createdAt = createdAt
+    }
+}
+
 // MARK: - Broadcast Runtime Events
 
 public enum PiRuntimeEvent: Sendable, Equatable {
@@ -413,6 +434,7 @@ public enum PiRuntimeEvent: Sendable, Equatable {
     case agentEnded(taskId: String, projectId: String, finalText: String, failure: String?)
     case compactionChanged(taskId: String, active: Bool)
     case retrying(taskId: String, attempt: Int, maximum: Int)
+    case followUpQueueChanged(taskId: String, items: [QueuedFollowUp])
     case uiRequest(taskId: String, request: ExtensionUIRequest)
     case uiRequestResolved(taskId: String, requestId: String)
     case relayCompleted(taskId: String, newSegment: StreamSegmentRecord)

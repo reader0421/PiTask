@@ -168,6 +168,8 @@ public final class PiTaskAppState {
     public var usageByTask: [String: PiUsageSnapshot] = [:]
     public var sessionStatsByTask: [String: PiSessionStats] = [:]
     public var pendingUIRequestsByTask: [String: [ExtensionUIRequest]] = [:]
+    public var queuedFollowUpsByTask: [String: [QueuedFollowUp]] = [:]
+    @ObservationIgnored private var piQueuedFollowUpsByTask: [String: [QueuedFollowUp]] = [:]
     private var pendingSubtaskStartsByRequestId: [String: (subtaskId: String, kickoffPrompt: String)] = [:]
     private var handledSubtaskDispatchIds = Set<String>()
     public var selectedThinkingLevel: ThinkingLevel = .medium
@@ -1057,18 +1059,53 @@ public final class PiTaskAppState {
             executeExtensionCommand(taskId: taskId, commandText: trimmed)
             return
         }
-        let echo = appendSubmission(taskId, trimmed, images)
+        let status = streamStatusByTask[taskId] ?? .stopped
+        guard status == .running || status == .waitingInput else {
+            sendPrompt(taskId: taskId, message: trimmed, images: images)
+            return
+        }
+        if runtimeKind(for: taskId) == .pi {
+            let item = QueuedFollowUp(message: trimmed, images: images)
+            piQueuedFollowUpsByTask[taskId, default: []].append(item)
+            queuedFollowUpsByTask[taskId] = piQueuedFollowUpsByTask[taskId]
+            return
+        }
         Task {
             do {
                 _ = try await runtime.followUp(taskId: taskId, message: trimmed, images: images)
             } catch {
-                timelineByTask.cancelEcho(taskId, id: echo)
                 self.errorBanner = error.localizedDescription
             }
         }
     }
 
+    public func cancelQueuedFollowUp(
+        taskId: String,
+        id: String,
+        onWithdrawn: (@MainActor (QueuedFollowUp) -> Void)? = nil
+    ) {
+        if runtimeKind(for: taskId) == .pi {
+            guard var list = piQueuedFollowUpsByTask[taskId],
+                  let idx = list.firstIndex(where: { $0.id == id })
+            else { return }
+            let removed = list.remove(at: idx)
+            piQueuedFollowUpsByTask[taskId] = list.isEmpty ? nil : list
+            queuedFollowUpsByTask[taskId] = list
+            onWithdrawn?(removed)
+            return
+        }
+        Task {
+            if let removed = await runtime.cancelQueuedFollowUp(taskId: taskId, id: id) {
+                onWithdrawn?(removed)
+            }
+        }
+    }
+
     public func abortStream(taskId: String) {
+        if runtimeKind(for: taskId) == .pi {
+            piQueuedFollowUpsByTask.removeValue(forKey: taskId)
+            queuedFollowUpsByTask[taskId] = []
+        }
         Task {
             if let sess = await runtime.existingSession(for: taskId) {
                 _ = try? await sess.abort()
@@ -1466,6 +1503,9 @@ public final class PiTaskAppState {
         case let .retrying(taskId, attempt, maximum):
             retryProgressByTask[taskId] = "\(attempt)/\(maximum)"
 
+        case let .followUpQueueChanged(taskId, items):
+            queuedFollowUpsByTask[taskId] = items
+
         case let .messageCompleted(taskId, role, text, thinking, usage):
             guard role == "user" || role == "assistant" || role == "error" else { return }
             if role == "assistant" {
@@ -1617,6 +1657,17 @@ public final class PiTaskAppState {
                 }
             } else {
                 refreshSessionStats(for: taskId)
+            }
+            if runtimeKind(for: taskId) == .pi {
+                if failure != nil {
+                    piQueuedFollowUpsByTask.removeValue(forKey: taskId)
+                    queuedFollowUpsByTask[taskId] = []
+                } else if var pending = piQueuedFollowUpsByTask[taskId], !pending.isEmpty {
+                    let next = pending.removeFirst()
+                    piQueuedFollowUpsByTask[taskId] = pending.isEmpty ? nil : pending
+                    queuedFollowUpsByTask[taskId] = pending
+                    sendPrompt(taskId: taskId, message: next.message, images: next.images)
+                }
             }
 
         case let .wakeDispatched(taskId, _, _):

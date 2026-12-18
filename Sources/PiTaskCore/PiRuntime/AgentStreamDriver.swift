@@ -92,6 +92,9 @@ public protocol AgentStreamDriver: Actor, Sendable {
     ) async
     func getPermissionMode() async -> ACPPermissionMode?
     func setPermissionMode(_ mode: ACPPermissionMode) async throws
+    func queuedFollowUps() async -> [QueuedFollowUp]
+    @discardableResult
+    func cancelQueuedFollowUp(id: String) async -> QueuedFollowUp?
 }
 
 public extension AgentStreamDriver {
@@ -131,4 +134,9 @@ public extension AgentStreamDriver {
     func getPermissionMode() async -> ACPPermissionMode? { nil }
 
     func setPermissionMode(_ mode: ACPPermissionMode) async throws {}
+
+    func queuedFollowUps() async -> [QueuedFollowUp] { [] }
+
+    @discardableResult
+    func cancelQueuedFollowUp(id: String) async -> QueuedFollowUp? { nil }
 }

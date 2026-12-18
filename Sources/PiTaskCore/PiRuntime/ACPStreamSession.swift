@@ -94,7 +94,7 @@ public actor ACPStreamSession: AgentStreamDriver {
     private var sidebandHandledCallIds: [String: (isError: Bool, summary: String)] = [:]
     private var recentlyCompletedPlaceholderCalls: [(callId: String, toolName: String, at: Date)] = []
     private var unmatchedSidebandResults: [(callId: String, toolName: String, isError: Bool, resultJson: String, at: Date)] = []
-    private var queuedFollowUps: [(message: String, images: [PiImageContent])] = []
+    private var queuedFollowUps: [QueuedFollowUp] = []
     private var isAutoWakeTurn = false
     private var toolCallsInCurrentTurn = 0
     private var autoWakeLimitCancelled = false
@@ -622,7 +622,11 @@ public actor ACPStreamSession: AgentStreamDriver {
         pendingPermissions.removeAll()
         pendingUIRequests.removeAll()
         sessionApprovedMCPTools.removeAll()
+        let hadQueued = !queuedFollowUps.isEmpty
         queuedFollowUps.removeAll()
+        if hadQueued {
+            await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+        }
 
         if let child, child.isRunning {
             child.terminate()
@@ -758,7 +762,11 @@ public actor ACPStreamSession: AgentStreamDriver {
                 await onEvent(.turnEnded(taskId: taskId, projectId: projectId))
 
                 if stopReason == "cancelled" && !autoWakeLimitCancelled {
+                    let hadQueued = !queuedFollowUps.isEmpty
                     queuedFollowUps.removeAll()
+                    if hadQueued {
+                        await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+                    }
                     await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: nil))
                     await setStatus(.idle)
                     return
@@ -766,6 +774,7 @@ public actor ACPStreamSession: AgentStreamDriver {
 
                 if !queuedFollowUps.isEmpty {
                     let queued = queuedFollowUps.removeFirst()
+                    await onEvent(.followUpQueueChanged(taskId: taskId, items: queuedFollowUps))
                     if let prepared = try? await prepareTurnInput(
                         message: queued.message,
                         images: queued.images,
@@ -785,6 +794,11 @@ public actor ACPStreamSession: AgentStreamDriver {
                 }
                 await finalizePendingTools(segment: segment, isError: true)
                 _ = await flushTurnBuffersAsAssistantMessage(segment: segment)
+                let hadQueued = !queuedFollowUps.isEmpty
+                queuedFollowUps.removeAll()
+                if hadQueued {
+                    await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+                }
                 let msg = error.localizedDescription
                 let entryId = "err-\(UUID().uuidString.prefix(8))"
                 let ts = ISO8601Clock.nowString()
@@ -814,10 +828,24 @@ public actor ACPStreamSession: AgentStreamDriver {
         throw PiTaskError.invalidInput("Antigravity (ACP) does not support mid-turn live steering; abort or queue a follow-up instead.")
     }
 
+    public func queuedFollowUps() async -> [QueuedFollowUp] {
+        queuedFollowUps
+    }
+
+    @discardableResult
+    public func cancelQueuedFollowUp(id: String) async -> QueuedFollowUp? {
+        guard let idx = queuedFollowUps.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = queuedFollowUps.remove(at: idx)
+        await onEvent(.followUpQueueChanged(taskId: taskId, items: queuedFollowUps))
+        return removed
+    }
+
     public func followUp(_ message: String, images: [PiImageContent] = []) async throws -> PiRPCResponse {
         if status.isBusy {
-            queuedFollowUps.append((message, images))
-            return PiRPCResponse(id: nil, command: "follow_up", success: true)
+            let item = QueuedFollowUp(message: message, images: images)
+            queuedFollowUps.append(item)
+            await onEvent(.followUpQueueChanged(taskId: taskId, items: queuedFollowUps))
+            return PiRPCResponse(id: item.id, command: "follow_up", success: true)
         }
         return try await prompt(message, images: images)
     }
@@ -826,7 +854,11 @@ public actor ACPStreamSession: AgentStreamDriver {
         guard let sessionId = acpSessionId else {
             return PiRPCResponse(id: nil, command: "abort", success: true)
         }
+        let hadQueued = !queuedFollowUps.isEmpty
         queuedFollowUps.removeAll()
+        if hadQueued {
+            await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
+        }
         try sendJSONLine(.object([
             "jsonrpc": .string("2.0"),
             "method": .string("session/cancel"),

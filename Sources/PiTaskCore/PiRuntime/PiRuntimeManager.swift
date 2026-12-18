@@ -427,6 +427,17 @@ public actor PiRuntimeManager {
         return try await session.followUp(message, images: images)
     }
 
+    public func queuedFollowUps(for taskId: String) async -> [QueuedFollowUp] {
+        guard let session = sessions[taskId] else { return [] }
+        return await session.queuedFollowUps()
+    }
+
+    @discardableResult
+    public func cancelQueuedFollowUp(taskId: String, id: String) async -> QueuedFollowUp? {
+        guard let session = sessions[taskId] else { return nil }
+        return await session.cancelQueuedFollowUp(id: id)
+    }
+
     @discardableResult
     public func performFlushThenRelay(
         taskId: String,

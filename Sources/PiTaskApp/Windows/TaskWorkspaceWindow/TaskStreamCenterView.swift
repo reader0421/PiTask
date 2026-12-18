@@ -776,6 +776,100 @@ struct TaskStreamCenterView: View {
                 .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                 .padding(.bottom, 8)
             }
+            let queuedItems = appState.queuedFollowUpsByTask[taskId] ?? []
+            if !queuedItems.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(PiTaskTheme.accent)
+                        Text(L10n.t("待发送队列（\(queuedItems.count)）· 本轮结束后自动发送", "Queued (\(queuedItems.count)) · Sends after current turn"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    ForEach(queuedItems) { item in
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(item.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                 ? L10n.t("（附件消息）", "(Attachment)")
+                                 : item.message.replacingOccurrences(of: "\n", with: " "))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if !item.images.isEmpty {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "photo")
+                                        .font(.system(size: 9.5))
+                                    Text("\(item.images.count)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(PiTaskTheme.surfaceElevated, in: Capsule())
+                            }
+
+                            Button {
+                                appState.cancelQueuedFollowUp(taskId: taskId, id: item.id) { withdrawn in
+                                    let existing = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let recalled = withdrawn.message
+                                    if !recalled.isEmpty {
+                                        if existing.isEmpty {
+                                            composerText = recalled
+                                        } else {
+                                            composerText = "\(recalled)\n\(composerText)"
+                                        }
+                                    }
+                                    for img in withdrawn.images {
+                                        if let path = img.filePath, !path.isEmpty, !attachedPaths.contains(path) {
+                                            attachedPaths.append(path)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(L10n.t("撤回", "Recall"))
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(PiTaskTheme.accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(PiTaskTheme.accent.opacity(0.1), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.t("撤回排队并放回输入框继续编辑", "Withdraw from queue and restore to composer"))
+
+                            Button {
+                                appState.cancelQueuedFollowUp(taskId: taskId, id: item.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.t("移除此条排队消息", "Remove from queue"))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(PiTaskTheme.surfaceElevated.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+                .padding(10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(PiTaskTheme.accent.opacity(0.28), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+                .padding(.bottom, 7)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 if !attachedPaths.isEmpty {
                     ComposerAttachmentStrip(
@@ -793,8 +887,11 @@ struct TaskStreamCenterView: View {
 
                 ZStack(alignment: .topLeading) {
                     if composerText.isEmpty && !isComposerIMEComposing {
+                        let supportsSteer = appState.runtimeKind(for: taskId).supportsMidTurnSteer
                         Text(status == .running
-                             ? L10n.t("输入插话纠偏指令（Enter 实时纠偏，Shift+Enter 换行，支持粘贴/拖入图片与文件）…", "Type to steer or queue follow-up…")
+                             ? (supportsSteer
+                                ? L10n.t("输入插话纠偏指令（Enter 实时纠偏，Shift+Enter 换行，支持粘贴/拖入图片与文件）…", "Type to steer mid-turn or queue follow-up…")
+                                : L10n.t("输入下一轮待发送消息（Enter 排入待发队列，本轮结束后发送，等待期间可随时撤回）…", "Queue follow-up message (Enter to queue after current turn, recall anytime)…"))
                              : L10n.t("输入 @ 引用项目或任务，Enter 发送，Shift+Enter 换行…", "Type @ to mention a project or task. Enter sends, Shift+Enter adds a line…"))
                             .font(.system(size: 13.5))
                             .foregroundStyle(.secondary.opacity(0.7))

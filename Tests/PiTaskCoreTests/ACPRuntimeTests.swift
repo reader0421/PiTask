@@ -1414,6 +1414,84 @@ struct ACPRuntimeTests {
 
         await manager.shutdownAll()
     }
+
+    @Test("ACP queued follow-ups wait outside timeline, allow withdrawal/cancel, and append chronologically")
+    func acpQueuedFollowUpRecallAndChronologicalOrder() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(
+            title: "ACP Queue Recall Test",
+            launch: TaskLaunchOptions(runtime: .agyACP)
+        )
+        let mockACP = try writeMockACPScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockACP.path] }
+        )
+
+        let queueCounts = LockedBox<[Int]>([])
+        let orderedMessages = LockedBox<[(role: String, text: String)]>([])
+        let stream = await manager.subscribe()
+        let collector = Task {
+            for await ev in stream {
+                switch ev {
+                case let .followUpQueueChanged(tid, items) where tid == task.id:
+                    queueCounts.withLock { $0.append(items.count) }
+                case let .messageCompleted(tid, role, text, _, _) where tid == task.id:
+                    orderedMessages.withLock { $0.append((role: role, text: text)) }
+                case let .agentEnded(tid, _, _, _) where tid == task.id:
+                    return
+                default:
+                    break
+                }
+            }
+        }
+
+        _ = try await manager.prompt(taskId: task.id, message: "DELAY_TURN first active turn")
+        for _ in 0..<40 {
+            if await manager.status(for: task.id) == .running { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        // Queue two follow-ups while running: neither should enter the timeline yet!
+        let q1Resp = try await manager.followUp(taskId: task.id, message: "Queued-One-Withdraw")
+        let q2Resp = try await manager.followUp(taskId: task.id, message: "Queued-Two-Deliver")
+        let q1Id = try #require(q1Resp.id)
+        let q2Id = try #require(q2Resp.id)
+
+        let queuedBeforeWithdraw = await manager.queuedFollowUps(for: task.id)
+        #expect(queuedBeforeWithdraw.map(\.id) == [q1Id, q2Id])
+        #expect(orderedMessages.withLock { $0.contains { $0.text.contains("Queued-") } } == false)
+
+        // Recall / cancel the first queued item while waiting
+        let recalled = try #require(await manager.cancelQueuedFollowUp(taskId: task.id, id: q1Id))
+        #expect(recalled.message == "Queued-One-Withdraw")
+        let queuedAfterWithdraw = await manager.queuedFollowUps(for: task.id)
+        #expect(queuedAfterWithdraw.map(\.id) == [q2Id])
+
+        await collector.value
+
+        #expect(queueCounts.withLock { $0 } == [1, 2, 1, 0])
+
+        let msgs = orderedMessages.withLock { $0 }
+        #expect(msgs.count == 4)
+        #expect(msgs[0].role == "user" && msgs[0].text.contains("DELAY_TURN first active turn"))
+        #expect(msgs[1].role == "assistant")
+        #expect(msgs[2].role == "user" && msgs[2].text == "Queued-Two-Deliver")
+        #expect(msgs[3].role == "assistant" && msgs[3].text.contains("Queued-Two-Deliver"))
+        #expect(!msgs.contains { $0.text.contains("Queued-One-Withdraw") })
+
+        let spliced = try manager.segmentStore.loadSplicedTimeline(taskId: task.id)
+        let timelineTexts = spliced.compactMap { entry -> String? in
+            if case let .message(_, _, role, text, _, _, _) = entry { return "\(role):\(text)" }
+            return nil
+        }
+        #expect(timelineTexts.count == 4)
+        #expect(timelineTexts[2] == "user:Queued-Two-Deliver")
+
+        await manager.shutdownAll()
+    }
 }
 
 private final class LockedBox<Value>: @unchecked Sendable {
