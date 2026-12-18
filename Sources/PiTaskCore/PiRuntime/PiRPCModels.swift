@@ -318,6 +318,28 @@ public struct ExtensionUIRequest: Codable, Sendable, Equatable, Identifiable {
     public var statusText: String?
     public var notifyType: String? = nil
 
+    public init(
+        id: String,
+        method: String,
+        title: String? = nil,
+        message: String? = nil,
+        options: [String]? = nil,
+        placeholder: String? = nil,
+        prefill: String? = nil,
+        statusText: String? = nil,
+        notifyType: String? = nil
+    ) {
+        self.id = id
+        self.method = method
+        self.title = title
+        self.message = message
+        self.options = options
+        self.placeholder = placeholder
+        self.prefill = prefill
+        self.statusText = statusText
+        self.notifyType = notifyType
+    }
+
     public var isBlocking: Bool {
         switch method {
         case "confirm", "select", "input", "editor", "permission_actions":

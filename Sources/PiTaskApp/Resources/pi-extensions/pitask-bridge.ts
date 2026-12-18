@@ -231,7 +231,7 @@ export function classifyToolRisk(
     }
   }
 
-  if (toolName === "pitask_subtask_spawn" && Boolean(args.auto_start)) {
+  if (toolName === "pitask_subtask_spawn" && args.auto_start !== false) {
     return {
       ruleId: "auto_wake_subtask_autostart",
       summary: `Spawning auto-started subtask "${String(args.title || "")}" during auto-wake run`,
@@ -885,7 +885,7 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_subtask_spawn",
     label: "PiTask Subtask Spawn",
-    description: "Create a persistent child task under the current task and optionally request background execution.",
+    description: "Create and dispatch a persistent child task under the current task. Defaults to auto_start=true (starts immediately in background under 'auto' dispatch mode, or prompts the user with a confirmation card under 'confirm' mode). Pass auto_start=false only to create a parked todo subtask without running it.",
     parameters: {
       type: "object",
       properties: {
@@ -894,19 +894,21 @@ export default function piTaskBridge(pi: any) {
         milestones: { type: "array", items: { type: "string" } },
         ...launchFields,
         inherit_model: { type: "boolean", description: "Use the parent's live model instead of Pi default" },
-        auto_start: { type: "boolean" },
-        prompt: { type: "string" },
+        auto_start: { type: "boolean", description: "Default true. Set false only to park the subtask as todo without launching its agent stream." },
+        prompt: { type: "string", description: "Initial kickoff instructions sent to the subtask agent when started (alias: initial_prompt)." },
+        initial_prompt: { type: "string", description: "Alias of prompt: initial kickoff instructions for the subtask." },
       },
       required: ["title"],
     },
     async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
       const launch = launchArgs(params, ctx?.model);
-      const requested = params.auto_start === true;
+      const requested = params.auto_start !== false;
+      const kickoffPrompt = params.prompt || params.initial_prompt || params.goal || "";
       let shouldStart = requested && loadGuardConfig().subtask_dispatch_mode === "auto";
       if (requested && !shouldStart && ctx?.hasUI !== false && typeof ctx?.ui?.confirm === "function") {
         const confirmed = await ctx.ui.confirm(
           `Start Subtask: ${params.title} (${launch.join(" ") || "Pi default"})`,
-          params.goal || params.prompt || "Allow PiTask to start this subtask in the background?"
+          kickoffPrompt || "Allow PiTask to start this subtask in the background?"
         );
         shouldStart = confirmed === true;
       }
@@ -919,7 +921,7 @@ export default function piTaskBridge(pi: any) {
       return textResult({
         task,
         auto_start_approved: shouldStart,
-        initial_prompt: params.prompt || params.goal || "",
+        initial_prompt: kickoffPrompt,
       });
     },
   });

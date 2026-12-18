@@ -1495,6 +1495,7 @@ public struct InlineExtensionUICard: View {
         case "allow": return L10n.t("允许", "Allow")
         case "allow once": return L10n.t("允许一次", "Allow Once")
         case "allow always": return L10n.t("始终允许", "Allow Always")
+        case "allow always (session)": return L10n.t("本会话始终允许", "Allow in Session")
         case "deny": return L10n.t("拒绝", "Deny")
         case "reject", "reject once": return L10n.t("拒绝", "Reject")
         default: return opt
@@ -1511,7 +1512,12 @@ public struct InlineSecretRequestCard: View {
 
     @State private var fieldValues: [String: String]
     @State private var fileText: String
-    @State private var ttlHours: Int
+    @State private var ttlSeconds: Int
+
+    private var ttlChoices: [Int] {
+        let base = [300, 1800, 3600, 14400, 86400, 604800]
+        return Array(Set(base + [max(60, slot.ttlSeconds)])).sorted()
+    }
 
     public init(
         slot: EphemeralConfigSlot,
@@ -1527,7 +1533,7 @@ public struct InlineSecretRequestCard: View {
         }
         self._fieldValues = State(initialValue: initial)
         self._fileText = State(initialValue: slot.fileContent)
-        self._ttlHours = State(initialValue: max(1, slot.ttlSeconds / 3600))
+        self._ttlSeconds = State(initialValue: max(60, slot.ttlSeconds))
     }
 
     public var body: some View {
@@ -1606,19 +1612,18 @@ public struct InlineSecretRequestCard: View {
             }
 
             HStack {
-                Picker(L10n.t("有效期", "TTL"), selection: $ttlHours) {
-                    Text(L10n.t("1 小时", "1h")).tag(1)
-                    Text(L10n.t("4 小时", "4h")).tag(4)
-                    Text(L10n.t("24 小时", "24h")).tag(24)
-                    Text(L10n.t("7 天", "7d")).tag(168)
+                Picker(L10n.t("有效期", "TTL"), selection: $ttlSeconds) {
+                    ForEach(ttlChoices, id: \.self) { sec in
+                        Text(Self.formatTTL(sec)).tag(sec)
+                    }
                 }
-                .frame(width: 120)
+                .frame(width: 130)
 
                 Spacer()
 
                 Button(L10n.t("暂不填写", "Dismiss"), role: .cancel, action: onCancel)
                 Button(L10n.t("保存并继续执行", "Save & Resume")) {
-                    onSave(fieldValues, fileText, ttlHours * 3600)
+                    onSave(fieldValues, fileText, ttlSeconds)
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -1630,5 +1635,24 @@ public struct InlineSecretRequestCard: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.blue.opacity(0.35), lineWidth: 1)
         )
+    }
+
+    private static func formatTTL(_ seconds: Int) -> String {
+        if seconds < 60 {
+            return L10n.t("\(seconds) 秒", "\(seconds)s")
+        }
+        if seconds < 3600, seconds % 60 == 0 {
+            let mins = seconds / 60
+            return L10n.t("\(mins) 分钟", "\(mins)m")
+        }
+        if seconds < 86400, seconds % 3600 == 0 {
+            let hrs = seconds / 3600
+            return L10n.t("\(hrs) 小时", "\(hrs)h")
+        }
+        if seconds % 86400 == 0 {
+            let days = seconds / 86400
+            return L10n.t("\(days) 天", "\(days)d")
+        }
+        return L10n.t("\(seconds) 秒", "\(seconds)s")
     }
 }

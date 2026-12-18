@@ -44,9 +44,18 @@ public actor ACPStreamSession: AgentStreamDriver {
     private var stderrTail = ""
     private var deltaCoalescer: DeltaCoalescer?
 
+    public static let sessionAlwaysAllowOptionLabel = "Allow always (session)"
+
     private var nextRequestId: Int = 1
     private var pendingRPCRequests: [Int: CheckedContinuation<JSONValue, Error>] = [:]
-    private var pendingPermissions: [String: (rpcId: JSONValue, optionIdsByLabel: [String: String], fallbackCancel: Bool)] = [:]
+    private var pendingPermissions: [String: (
+        rpcId: JSONValue,
+        optionIdsByLabel: [String: String],
+        fallbackCancel: Bool,
+        rememberMCPToolKey: String?,
+        allowOptionId: String?
+    )] = [:]
+    private var sessionApprovedMCPTools = Set<String>()
 
     public private(set) var status: TaskStreamStatus = .stopped
     public private(set) var currentSegment: StreamSegmentRecord?
@@ -611,6 +620,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         failAllPendingRequests(PiTaskError.processError("ACP process stopped."))
         pendingPermissions.removeAll()
         pendingUIRequests.removeAll()
+        sessionApprovedMCPTools.removeAll()
         queuedFollowUps.removeAll()
 
         if let child, child.isRunning {
@@ -942,6 +952,15 @@ public actor ACPStreamSession: AgentStreamDriver {
         let outcomeObj: [String: JSONValue]
         if response.cancelled == true || response.confirmed == false {
             outcomeObj = ["outcome": .string("cancelled")]
+        } else if response.value == Self.sessionAlwaysAllowOptionLabel {
+            if let key = pending.rememberMCPToolKey {
+                sessionApprovedMCPTools.insert(key)
+            }
+            if let optionId = pending.allowOptionId ?? pending.optionIdsByLabel.values.first {
+                outcomeObj = ["outcome": .string("selected"), "optionId": .string(optionId)]
+            } else {
+                outcomeObj = ["outcome": .string("cancelled")]
+            }
         } else if let selectedLabel = response.value, let optionId = pending.optionIdsByLabel[selectedLabel] {
             outcomeObj = ["outcome": .string("selected"), "optionId": .string(optionId)]
         } else if response.confirmed == true, let firstId = pending.optionIdsByLabel.values.first {
@@ -956,6 +975,28 @@ public actor ACPStreamSession: AgentStreamDriver {
             "result": .object(["outcome": .object(outcomeObj)]),
         ]))
         await onEvent(.uiRequestResolved(taskId: taskId, requestId: response.id))
+
+        if response.value == Self.sessionAlwaysAllowOptionLabel, let key = pending.rememberMCPToolKey {
+            let matchingIds = pendingPermissions.compactMap { entry in
+                entry.value.rememberMCPToolKey == key ? entry.key : nil
+            }
+            for otherReqId in matchingIds {
+                guard let queued = pendingPermissions.removeValue(forKey: otherReqId) else { continue }
+                pendingUIRequests.removeValue(forKey: otherReqId)
+                if let optionId = queued.allowOptionId ?? queued.optionIdsByLabel.values.first {
+                    try? sendJSONLine(.object([
+                        "jsonrpc": .string("2.0"),
+                        "id": queued.rpcId,
+                        "result": .object(["outcome": .object([
+                            "outcome": .string("selected"),
+                            "optionId": .string(optionId),
+                        ])]),
+                    ]))
+                    await onEvent(.uiRequestResolved(taskId: taskId, requestId: otherReqId))
+                }
+            }
+        }
+
         if pendingPermissions.isEmpty && status == .waitingInput {
             await setStatus(.running)
         }
@@ -1361,6 +1402,42 @@ public actor ACPStreamSession: AgentStreamDriver {
             return ""
         }()
 
+        let rawOpts: [JSONValue] = {
+            if case let .array(opts) = params["options"] { return opts }
+            return []
+        }()
+        let allowOptionId = Self.extractAllowOptionId(from: rawOpts)
+
+        // First-party PiTask MCP tools (`pitask_scoped` / `pitask`) only manipulate PiTask state
+        // (todos, checkpoints, lists, inbox, logs) and already have dedicated confirmation cards
+        // where needed (secret slots, subtask dispatch). Auto-approve their ACP permission prompts
+        // so `agy` does not block every bookkeeping step behind `Step_Generic`.
+        let isFirstPartyPiTaskTool = rawTitle.map { Self.normalizeToolName($0).isPiTaskTool } ?? false
+        if isFirstPartyPiTaskTool, let allowOptionId {
+            try? sendJSONLine(.object([
+                "jsonrpc": .string("2.0"),
+                "id": rpcId,
+                "result": .object(["outcome": .object([
+                    "outcome": .string("selected"),
+                    "optionId": .string(allowOptionId),
+                ])]),
+            ]))
+            return
+        }
+
+        let externalMCPKey = Self.extractExternalMCPToolKey(rawTitle: rawTitle, rawKind: rawKind)
+        if let externalMCPKey, sessionApprovedMCPTools.contains(externalMCPKey), let allowOptionId {
+            try? sendJSONLine(.object([
+                "jsonrpc": .string("2.0"),
+                "id": rpcId,
+                "result": .object(["outcome": .object([
+                    "outcome": .string("selected"),
+                    "optionId": .string(allowOptionId),
+                ])]),
+            ]))
+            return
+        }
+
         let title: String
         let message: String
         if let formattedInput, !formattedInput.isEmpty {
@@ -1384,15 +1461,16 @@ public actor ACPStreamSession: AgentStreamDriver {
 
         var labels: [String] = []
         var optionMap: [String: String] = [:]
-        if case let .array(opts) = params["options"] {
-            for opt in opts {
-                guard case let .object(o) = opt,
-                      let optId = stringField(o, "optionId")
-                else { continue }
-                let label = stringField(o, "name") ?? optId
-                labels.append(label)
-                optionMap[label] = optId
-            }
+        for opt in rawOpts {
+            guard case let .object(o) = opt,
+                  let optId = stringField(o, "optionId")
+            else { continue }
+            let label = stringField(o, "name") ?? optId
+            labels.append(label)
+            optionMap[label] = optId
+        }
+        if externalMCPKey != nil, allowOptionId != nil, !Self.hasServerAllowAlwaysOption(in: rawOpts) {
+            labels.append(Self.sessionAlwaysAllowOptionLabel)
         }
 
         let reqId = "acp-perm-\(UUID().uuidString.prefix(8))"
@@ -1403,7 +1481,13 @@ public actor ACPStreamSession: AgentStreamDriver {
             message: message,
             options: labels.isEmpty ? nil : labels
         )
-        pendingPermissions[reqId] = (rpcId: rpcId, optionIdsByLabel: optionMap, fallbackCancel: true)
+        pendingPermissions[reqId] = (
+            rpcId: rpcId,
+            optionIdsByLabel: optionMap,
+            fallbackCancel: true,
+            rememberMCPToolKey: externalMCPKey,
+            allowOptionId: allowOptionId
+        )
         pendingUIRequests[reqId] = uiReq
         await setStatus(.waitingInput)
         await onEvent(.uiRequest(taskId: taskId, request: uiReq))
@@ -1642,6 +1726,77 @@ public actor ACPStreamSession: AgentStreamDriver {
 
     private static func isErrorToolStatus(_ status: String) -> Bool {
         ["failed", "error", "cancelled", "rejected"].contains(status)
+    }
+
+    private static func extractAllowOptionId(from options: [JSONValue]) -> String? {
+        var allowAlwaysId: String?
+        var allowOnceId: String?
+        var allowNameId: String?
+        var firstNonRejectId: String?
+
+        for opt in options {
+            guard case let .object(o) = opt,
+                  case let .string(optId) = o["optionId"]
+            else { continue }
+            let kind: String = {
+                if case let .string(k) = o["kind"] { return k.lowercased() }
+                return ""
+            }()
+            let name: String = {
+                if case let .string(n) = o["name"] { return n.lowercased() }
+                return optId.lowercased()
+            }()
+            let isNegative = name.contains("deny") || name.contains("reject") || name.contains("cancel")
+                || kind == "reject_once" || kind == "reject_always"
+
+            if kind == "allow_always", allowAlwaysId == nil {
+                allowAlwaysId = optId
+            } else if kind == "allow_once", allowOnceId == nil {
+                allowOnceId = optId
+            } else if !isNegative && (name.contains("allow") || optId.lowercased().contains("allow")), allowNameId == nil {
+                allowNameId = optId
+            } else if !isNegative, firstNonRejectId == nil {
+                firstNonRejectId = optId
+            }
+        }
+        return allowAlwaysId ?? allowOnceId ?? allowNameId ?? firstNonRejectId
+    }
+
+    private static func hasServerAllowAlwaysOption(in options: [JSONValue]) -> Bool {
+        for opt in options {
+            if case let .object(o) = opt,
+               case let .string(kind) = o["kind"],
+               kind.lowercased() == "allow_always"
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func extractExternalMCPToolKey(rawTitle: String?, rawKind: String) -> String? {
+        guard let rawTitle = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawTitle.isEmpty,
+              !Self.normalizeToolName(rawTitle).isPiTaskTool
+        else { return nil }
+
+        let stripped: String
+        if rawTitle.lowercased().hasPrefix("run ") {
+            stripped = String(rawTitle.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            stripped = rawTitle
+        }
+        let lower = stripped.lowercased()
+        if lower.hasPrefix("mcp tool ") {
+            let rest = stripped.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = rest.prefix { !$0.isWhitespace && $0 != "(" && $0 != ":" }
+            return token.isEmpty ? nil : "mcp_tool:\(token.lowercased())"
+        }
+        if lower.hasPrefix("mcp_") || lower.hasPrefix("mcp__") {
+            let token = stripped.prefix { !$0.isWhitespace && $0 != "(" && $0 != ":" }
+            return token.isEmpty ? nil : token.lowercased()
+        }
+        return nil
     }
 
     private static func formatPermissionInput(_ rawInput: JSONValue?) -> String? {

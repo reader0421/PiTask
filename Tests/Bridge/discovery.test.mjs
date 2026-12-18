@@ -321,6 +321,7 @@ test('subtask dispatch requires explicit consent by default and follows the live
   writeFileSync(config, JSON.stringify({ subtask_dispatch_mode: 'auto' }));
   await spawn(undefined, true);
   await spawn(decision(false), true);
+  await spawn(undefined, true, undefined);
   await spawn(undefined, false, false);
   writeFileSync(config, '{');
   await spawn(undefined, false);

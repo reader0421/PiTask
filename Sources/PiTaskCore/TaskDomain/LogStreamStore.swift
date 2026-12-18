@@ -75,7 +75,8 @@ public struct LogStreamRecord: Codable, Sendable, Equatable, Identifiable {
 
     /// Zero-overhead POSIX probe to check whether the associated background process is still alive.
     public var isProcessAlive: Bool {
-        Self.probeProcessAlive(pid) ?? false
+        guard status == .active else { return false }
+        return Self.probeProcessAlive(pid) ?? false
     }
 
     public static func probeProcessAlive(_ pid: Int32?) -> Bool? {
@@ -162,7 +163,7 @@ public final class LogStreamStore: Sendable {
 
         let streamId: String
         if let customId, !customId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            streamId = sanitizeFileSegment(customId.trimmingCharacters(in: .whitespacesAndNewlines))
+            streamId = Self.sanitizeFileSegment(customId.trimmingCharacters(in: .whitespacesAndNewlines))
         } else {
             streamId = "L-\(UUID().uuidString.prefix(8).uppercased())"
         }
@@ -171,8 +172,7 @@ public final class LogStreamStore: Sendable {
             throw PiTaskError.conflict("Log stream '\(streamId)' already exists.")
         }
 
-        let safeTaskFolder = sanitizeFileSegment(taskId)
-        let dirURL = paths.logsDir.appendingPathComponent(safeTaskFolder, isDirectory: true)
+        let dirURL = Self.taskLogsDirectory(for: taskId, paths: paths)
         try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
 
         let fileURL = dirURL.appendingPathComponent("\(streamId).log", isDirectory: false)
@@ -478,6 +478,7 @@ public final class LogStreamStore: Sendable {
 
     private func decode(_ row: SQLiteRow) throws -> LogStreamRecord {
         let rawStatus = try row.string("status")
+        let status = LogStreamStatus(rawValue: rawStatus) ?? .active
         let filePath = try row.string("file_path")
         let pid = try row.optionalInt64("pid").map(Int32.init)
         let fileSize: UInt64? = {
@@ -492,18 +493,22 @@ public final class LogStreamStore: Sendable {
             title: try row.string("title"),
             command: try row.string("command"),
             filePath: filePath,
-            status: LogStreamStatus(rawValue: rawStatus) ?? .active,
+            status: status,
             pid: pid,
             note: try row.string("note"),
             createdAt: try row.string("created_at"),
             updatedAt: try row.string("updated_at"),
             finishedAt: try row.optionalString("finished_at"),
-            processAlive: LogStreamRecord.probeProcessAlive(pid),
+            processAlive: status == .active ? LogStreamRecord.probeProcessAlive(pid) : false,
             fileSizeBytes: fileSize
         )
     }
 
-    private func sanitizeFileSegment(_ raw: String) -> String {
+    public static func taskLogsDirectory(for taskId: String, paths: PiTaskPaths) -> URL {
+        paths.logsDir.appendingPathComponent(sanitizeFileSegment(taskId), isDirectory: true)
+    }
+
+    public static func sanitizeFileSegment(_ raw: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
         let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" }
         let str = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "-"))

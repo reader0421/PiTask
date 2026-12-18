@@ -250,7 +250,7 @@ public final class MCPServer: Sendable {
                 let goal = stringArg(args, "goal") ?? ""
                 let milestones = try stringArrayArg(args, "milestones") ?? []
                 let autoStart = boolArg(args, "auto_start") ?? true
-                let initialPrompt = stringArg(args, "initial_prompt") ?? ""
+                let initialPrompt = stringArg(args, "initial_prompt") ?? stringArg(args, "prompt") ?? ""
                 let requestedRuntime = try optionalEnumArg(args, "runtime", AgentRuntimeKind.self)
 
                 let parent = try env.tasks.requireTask(parentId)
@@ -283,11 +283,13 @@ public final class MCPServer: Sendable {
                 struct SubtaskSpawnPayload: Codable {
                     let task: TaskRecord
                     let milestones: [MilestoneRecord]
+                    let autoStartRequested: Bool
                     let autoStartApproved: Bool
                     let initialPrompt: String
                     let runtimeKind: String
                     enum CodingKeys: String, CodingKey {
                         case task, milestones
+                        case autoStartRequested = "auto_start_requested"
                         case autoStartApproved = "auto_start_approved"
                         case initialPrompt = "initial_prompt"
                         case runtimeKind = "runtime_kind"
@@ -296,6 +298,7 @@ public final class MCPServer: Sendable {
                 jsonText = try CanonicalJSON.encodeCompact(SubtaskSpawnPayload(
                     task: subtask,
                     milestones: createdMilestones,
+                    autoStartRequested: autoStart,
                     autoStartApproved: autoStartApproved,
                     initialPrompt: initialPrompt,
                     runtimeKind: effectiveRuntime.rawValue

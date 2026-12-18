@@ -155,9 +155,11 @@ public actor PiRuntimeManager {
     }
 
     private func resolveAdditionalDirectories(for owner: StreamOwner) -> [String] {
+        let ownerId: String
         var projectIds: [String] = []
         switch owner {
         case let .task(task):
+            ownerId = task.id
             if !task.projectId.isEmpty {
                 projectIds.append(task.projectId)
             }
@@ -165,6 +167,7 @@ public actor PiRuntimeManager {
                 projectIds.append(contentsOf: refs)
             }
         case let .temporary(session):
+            ownerId = session.id
             projectIds.append(contentsOf: session.projectIds)
             if let refs = try? env.sessions.projectIds(for: session.id) {
                 projectIds.append(contentsOf: refs)
@@ -182,6 +185,12 @@ public actor PiRuntimeManager {
                     resolved.append(path)
                 }
             }
+        }
+        let logDir = LogStreamStore.taskLogsDirectory(for: ownerId, paths: env.paths)
+        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+        let logPath = logDir.standardizedFileURL.path
+        if FileManager.default.fileExists(atPath: logPath), seenPaths.insert(logPath).inserted {
+            resolved.append(logPath)
         }
         return resolved
     }

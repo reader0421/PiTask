@@ -232,6 +232,78 @@ struct ACPRuntimeTests {
                     send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
                     continue
 
+                if "AUTO_APPROVE_PITASK_MCP" in prompt_text:
+                    send({
+                        "jsonrpc": "2.0",
+                        "id": "perm-pitask-1",
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": session_id,
+                            "toolCall": {
+                                "toolCallId": "tc-pitask-1",
+                                "title": "Run mcp_pitask_scoped_pitask_update_todo",
+                                "kind": "other"
+                            },
+                            "options": [
+                                {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+                                {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
+                            ]
+                        }
+                    })
+                    perm_raw = sys.stdin.readline()
+                    perm_resp = json.loads(perm_raw)
+                    outcome = ((perm_resp.get("result") or {}).get("outcome") or {}).get("optionId", "cancelled")
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": f"PITASK_MCP_OUTCOME={outcome}"}
+                            }
+                        }
+                    })
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                    continue
+
+                if "SESSION_REMEMBER_EXT_MCP" in prompt_text:
+                    outcomes = []
+                    for idx in (1, 2):
+                        send({
+                            "jsonrpc": "2.0",
+                            "id": f"perm-ext-{idx}",
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": session_id,
+                                "toolCall": {
+                                    "toolCallId": f"tc-ext-{idx}",
+                                    "title": "Run mcp_dbx_dbx_query",
+                                    "kind": "other"
+                                },
+                                "options": [
+                                    {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+                                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
+                                ]
+                            }
+                        })
+                        perm_raw = sys.stdin.readline()
+                        perm_resp = json.loads(perm_raw)
+                        outcomes.append(((perm_resp.get("result") or {}).get("outcome") or {}).get("optionId", "cancelled"))
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": f"EXT_MCP_OUTCOMES={','.join(outcomes)}"}
+                            }
+                        }
+                    })
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                    continue
+
                 if "DELAY_TURN" in prompt_text:
                     send({
                         "jsonrpc": "2.0",
@@ -1246,6 +1318,99 @@ struct ACPRuntimeTests {
 
         #expect(startedCount.withLock { $0 } == 1)
         #expect(completedCount.withLock { $0 } == 1)
+
+        await manager.shutdownAll()
+    }
+
+    @Test("ACP auto-approves first-party pitask MCPs, remembers external MCP per session, and mounts task logs dir")
+    func acpAutoApprovesPiTaskMCPAndRemembersExternalMCPInSession() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "ACP MCP Permission & Log Dir")
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        _ = try segStore.ensureActiveSegment(taskId: task.id, runtime: .agyACP)
+
+        let mockACP = try writeMockACPScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, addDirs in
+                [mockACP.path] + addDirs.flatMap { ["--add-dir", $0] }
+            }
+        )
+
+        let firstTurnReqCount = LockedBox(0)
+        let secondTurnRequests = LockedBox<[ExtensionUIRequest]>([])
+        let phase = LockedBox(1)
+        let endedTexts = LockedBox<[String]>([])
+
+        let stream = await manager.subscribe()
+        let collectTask = Task {
+            for await ev in stream {
+                switch ev {
+                case let .uiRequest(tid, req) where tid == task.id:
+                    if phase.withLock({ $0 }) == 1 {
+                        firstTurnReqCount.withLock { $0 += 1 }
+                    } else {
+                        secondTurnRequests.withLock { $0.append(req) }
+                        if req.options?.contains(ACPStreamSession.sessionAlwaysAllowOptionLabel) == true {
+                            try? await manager.session(for: task.id).respondToUIRequest(
+                                ExtensionUIResponse(id: req.id, value: ACPStreamSession.sessionAlwaysAllowOptionLabel)
+                            )
+                        }
+                    }
+                case let .agentEnded(tid, _, finalText, _) where tid == task.id:
+                    endedTexts.withLock { $0.append(finalText) }
+                    if endedTexts.withLock({ $0.count }) >= 2 {
+                        return
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        // Turn 1: first-party pitask_scoped MCP call auto-approves without UI prompt
+        _ = try await manager.prompt(taskId: task.id, message: "AUTO_APPROVE_PITASK_MCP")
+
+        // Wait briefly for Turn 1 agentEnded to be recorded
+        for _ in 0..<40 {
+            if endedTexts.withLock({ $0.count }) >= 1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        // Turn 2: external MCP prompts once with "Allow always (session)", then auto-approves second call
+        phase.withLock { $0 = 2 }
+        _ = try await manager.prompt(taskId: task.id, message: "SESSION_REMEMBER_EXT_MCP")
+        await collectTask.value
+
+        #expect(firstTurnReqCount.withLock { $0 } == 0)
+        let extReqs = secondTurnRequests.withLock { $0 }
+        #expect(extReqs.count == 1)
+        #expect(extReqs.first?.options?.contains(ACPStreamSession.sessionAlwaysAllowOptionLabel) == true)
+
+        let texts = endedTexts.withLock { $0 }
+        #expect(texts.contains("PITASK_MCP_OUTCOME=allow_once"))
+        #expect(texts.contains("EXT_MCP_OUTCOMES=allow_once,allow_once"))
+
+        // Verify per-task managed logs directory is mounted into ACP additionalDirectories and --add-dir
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let paramsText = try String(contentsOf: taskDir.appendingPathComponent("acp_new_params.json"), encoding: .utf8)
+        let expectedLogDir = LogStreamStore.taskLogsDirectory(for: task.id, paths: env.paths).standardizedFileURL.path
+        #expect(paramsText.contains(expectedLogDir))
+
+        // Verify pitask_create_list description documents the 6 allowed field types & pitask_subtask_spawn reports auto_start_requested
+        let scopedServer = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: task.id))
+        let toolsListResp = try #require(scopedServer.handleRequestData(Data(#"{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{}}"#.utf8)))
+        let toolsListText = String(data: toolsListResp, encoding: .utf8) ?? ""
+        #expect(toolsListText.contains("text, number, select, date, link, bool"))
+        #expect(toolsListText.contains("Defaults to auto_start=true"))
+
+        let spawnReq = #"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"pitask_subtask_spawn","arguments":{"title":"Confirm Mode Subtask","goal":"Run background check"}}}"#
+        let spawnResp = try #require(scopedServer.handleRequestData(Data(spawnReq.utf8)))
+        let spawnText = String(data: spawnResp, encoding: .utf8) ?? ""
+        #expect(spawnText.contains(#"auto_start_requested\":true"#))
+        #expect(spawnText.contains(#"auto_start_approved\":false"#))
 
         await manager.shutdownAll()
     }

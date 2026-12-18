@@ -168,6 +168,8 @@ public final class PiTaskAppState {
     public var usageByTask: [String: PiUsageSnapshot] = [:]
     public var sessionStatsByTask: [String: PiSessionStats] = [:]
     public var pendingUIRequestsByTask: [String: [ExtensionUIRequest]] = [:]
+    private var pendingSubtaskStartsByRequestId: [String: (subtaskId: String, kickoffPrompt: String)] = [:]
+    private var handledSubtaskDispatchIds = Set<String>()
     public var selectedThinkingLevel: ThinkingLevel = .medium
     public var currentModelLabel: String = "pi default"
     public var currentProvider: String = ""
@@ -1154,6 +1156,18 @@ public final class PiTaskAppState {
     }
 
     public func respondToUIRequest(taskId: String, response: ExtensionUIResponse) {
+        if let pendingSubtask = pendingSubtaskStartsByRequestId.removeValue(forKey: response.id) {
+            pendingUIRequestsByTask[taskId]?.removeAll { $0.id == response.id }
+            if pendingUIRequestsByTask[taskId]?.isEmpty == true && taskAttentionByTask[taskId] == .needsInput {
+                taskAttentionByTask[taskId] = .none
+            }
+            if response.confirmed == true && response.cancelled != true {
+                _ = try? env.tasks.updateTask(pendingSubtask.subtaskId, status: .active)
+                reloadAll()
+                sendPrompt(taskId: pendingSubtask.subtaskId, message: pendingSubtask.kickoffPrompt)
+            }
+            return
+        }
         Task {
             do {
                 if let sess = await runtime.existingSession(for: taskId) {
@@ -1465,7 +1479,7 @@ public final class PiTaskAppState {
             if isPiTaskTool {
                 reloadAll()
                 if toolName == "pitask_subtask_spawn", !isError {
-                    handleAutoStartSubtaskIfApproved(resultText: resultText)
+                    handleAutoStartSubtaskIfApproved(parentTaskId: taskId, resultText: resultText)
                 }
             }
 
@@ -1691,27 +1705,51 @@ public final class PiTaskAppState {
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func handleAutoStartSubtaskIfApproved(resultText: String) {
+    private func handleAutoStartSubtaskIfApproved(parentTaskId: String, resultText: String) {
         let trimmed = resultText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data = trimmed.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let approved = json["auto_start_approved"] as? Bool,
-              approved,
               let taskObj = json["task"] as? [String: Any],
               let subtaskId = taskObj["id"] as? String,
               !subtaskId.isEmpty
         else {
             return
         }
+        guard handledSubtaskDispatchIds.insert(subtaskId).inserted else {
+            return
+        }
 
+        let approved = (json["auto_start_approved"] as? Bool) ?? false
+        let requested = (json["auto_start_requested"] as? Bool) ?? false
         let rawPrompt = (json["initial_prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subtaskTitle = (taskObj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subtaskGoal = (taskObj["goal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let kickoffPrompt: String
         if !rawPrompt.isEmpty {
             kickoffPrompt = rawPrompt
         } else {
             kickoffPrompt = "请结合系统上下文中的 TaskBrief 开始推进本子任务里程碑，并在完成后通过 pitask_inbox(action: \"send\", ...) 向父任务汇报结果。"
         }
-        sendPrompt(taskId: subtaskId, message: kickoffPrompt)
+
+        if approved {
+            sendPrompt(taskId: subtaskId, message: kickoffPrompt)
+            return
+        }
+
+        if requested {
+            let reqId = "subtask-start-\(subtaskId)"
+            let title = L10n.t(
+                "启动子任务：\(subtaskTitle.isEmpty ? subtaskId : subtaskTitle) (\(subtaskId))",
+                "Start Subtask: \(subtaskTitle.isEmpty ? subtaskId : subtaskTitle) (\(subtaskId))"
+            )
+            let message = !rawPrompt.isEmpty
+                ? rawPrompt
+                : (!subtaskGoal.isEmpty ? subtaskGoal : L10n.t("允许 PiTask 在后台自动启动该子任务流？", "Allow PiTask to start this subtask stream in the background?"))
+            let uiReq = ExtensionUIRequest(id: reqId, method: "confirm", title: title, message: message, options: nil)
+            pendingSubtaskStartsByRequestId[reqId] = (subtaskId: subtaskId, kickoffPrompt: kickoffPrompt)
+            pendingUIRequestsByTask[parentTaskId, default: []].append(uiReq)
+            taskAttentionByTask[parentTaskId] = .needsInput
+        }
     }
 }
 

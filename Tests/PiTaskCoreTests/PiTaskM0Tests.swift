@@ -420,6 +420,8 @@ struct PiTaskM0Tests {
         let finished = try env.logs.update(id: stream.id, status: .finished)
         #expect(finished.status == .finished)
         #expect(finished.finishedAt != nil)
+        #expect(finished.processAlive == false)
+        #expect(!finished.isProcessAlive)
 
         try env.logs.delete(id: stream.id, removeFile: true)
         #expect(try env.logs.get(id: stream.id) == nil)

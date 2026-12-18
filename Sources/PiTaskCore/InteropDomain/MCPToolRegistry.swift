@@ -51,7 +51,7 @@ extension MCPServer {
         toolSpec(name: "pitask_task_brief", description: "Build deterministic TaskBrief for a task.", required: ["task_id"], properties: ["task_id": "string"]),
         toolSpec(
             name: "pitask_create_task",
-            description: "Create a root task or subtask.",
+            description: "Create a task record in the database only (does NOT launch an agent stream; to create and run a persistent child subagent under the current task, call pitask_subtask_spawn instead).",
             required: ["title"],
             properties: ["title": "string", "parent_id": "string", "project_id": "string", "status": "string", "wake_policy": "string", "goal": "string", "provider": "string", "model": "string", "thinking_level": "string"],
             enums: ["status": ["todo", "active", "done", "archived"], "wake_policy": ["manual", "on_attention", "always"]]
@@ -140,7 +140,7 @@ extension MCPServer {
         // Structured Lists
         toolSpec(
             name: "pitask_create_list",
-            description: "Create a typed wide-table structured list for a task. `fields` maps column names to `{type, required?, options?}`.",
+            description: "Create a typed wide-table structured list for a task. `fields` maps column names to `{type, required?, options?}`. Allowed `type` values: text, number, select, date, link, bool (use `select` with `options: [...]` for enums).",
             required: ["task_id", "key", "title", "fields"],
             properties: ["task_id": "string", "key": "string", "title": "string", "description": "string", "fields": "object"]
         ),
@@ -284,7 +284,7 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_subtask_spawn",
-            description: "Create a persistent subtask under the current task (honors global confirm/auto dispatch mode).",
+            description: "Create and dispatch a persistent child task under the current task. Defaults to auto_start=true (starts immediately in background under 'auto' dispatch mode, or shows a native start-confirmation card under 'confirm' mode). Provide initial_prompt with clear kickoff instructions; pass auto_start=false only to park the subtask as todo without running it.",
             required: ["title"],
             properties: ["parent_id": "string", "title": "string", "goal": "string", "milestones": "array", "auto_start": "boolean", "initial_prompt": "string", "runtime": "string", "provider": "string", "model": "string", "thinking_level": "string"],
             enums: ["runtime": ["pi", "agy_acp"]]
