@@ -983,7 +983,7 @@ struct ACPRuntimeTests {
                 switch event {
                 case let .wakeDispatched(tid, mode, _) where tid == task.id:
                     modes.append(mode)
-                case let .messageCompleted(tid, role, text, _, _) where tid == task.id && role == "assistant":
+                case let .messageCompleted(tid, role, text, _, _, _) where tid == task.id && role == "assistant":
                     replies.append(text)
                 case let .agentEnded(tid, _, _, _) where tid == task.id:
                     agentEndCount += 1
@@ -1431,15 +1431,15 @@ struct ACPRuntimeTests {
         )
 
         let queueCounts = LockedBox<[Int]>([])
-        let orderedMessages = LockedBox<[(role: String, text: String)]>([])
+        let orderedMessages = LockedBox<[(role: String, text: String, images: [PiImageContent])]>([])
         let stream = await manager.subscribe()
         let collector = Task {
             for await ev in stream {
                 switch ev {
                 case let .followUpQueueChanged(tid, items) where tid == task.id:
                     queueCounts.withLock { $0.append(items.count) }
-                case let .messageCompleted(tid, role, text, _, _) where tid == task.id:
-                    orderedMessages.withLock { $0.append((role: role, text: text)) }
+                case let .messageCompleted(tid, role, text, _, images, _) where tid == task.id:
+                    orderedMessages.withLock { $0.append((role: role, text: text, images: images)) }
                 case let .agentEnded(tid, _, _, _) where tid == task.id:
                     return
                 default:
@@ -1454,41 +1454,64 @@ struct ACPRuntimeTests {
             try await Task.sleep(for: .milliseconds(20))
         }
 
-        // Queue two follow-ups while running: neither should enter the timeline yet!
+        let attachedFileImg = PiImageContent(
+            id: "img-file-1",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            mimeType: "image/png",
+            filePath: root.appendingPathComponent("queued-shot.png").path,
+            fileName: "queued-shot.png"
+        )
+        let imageOnlyPayload = PiImageContent(
+            id: "img-inline-2",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            mimeType: "image/png"
+        )
+
+        // Queue three follow-ups while running: none should enter the timeline yet!
         let q1Resp = try await manager.followUp(taskId: task.id, message: "Queued-One-Withdraw")
-        let q2Resp = try await manager.followUp(taskId: task.id, message: "Queued-Two-Deliver")
+        let q2Resp = try await manager.followUp(taskId: task.id, message: "Queued-Two-Deliver", images: [attachedFileImg])
+        let q3Resp = try await manager.followUp(taskId: task.id, message: "", images: [imageOnlyPayload])
         let q1Id = try #require(q1Resp.id)
         let q2Id = try #require(q2Resp.id)
+        let q3Id = try #require(q3Resp.id)
 
         let queuedBeforeWithdraw = await manager.queuedFollowUps(for: task.id)
-        #expect(queuedBeforeWithdraw.map(\.id) == [q1Id, q2Id])
+        #expect(queuedBeforeWithdraw.map(\.id) == [q1Id, q2Id, q3Id])
         #expect(orderedMessages.withLock { $0.contains { $0.text.contains("Queued-") } } == false)
 
         // Recall / cancel the first queued item while waiting
         let recalled = try #require(await manager.cancelQueuedFollowUp(taskId: task.id, id: q1Id))
         #expect(recalled.message == "Queued-One-Withdraw")
         let queuedAfterWithdraw = await manager.queuedFollowUps(for: task.id)
-        #expect(queuedAfterWithdraw.map(\.id) == [q2Id])
+        #expect(queuedAfterWithdraw.map(\.id) == [q2Id, q3Id])
 
         await collector.value
 
-        #expect(queueCounts.withLock { $0 } == [1, 2, 1, 0])
+        #expect(queueCounts.withLock { $0 } == [1, 2, 3, 2, 1, 0])
 
         let msgs = orderedMessages.withLock { $0 }
-        #expect(msgs.count == 4)
+        #expect(msgs.count == 6)
         #expect(msgs[0].role == "user" && msgs[0].text.contains("DELAY_TURN first active turn"))
         #expect(msgs[1].role == "assistant")
-        #expect(msgs[2].role == "user" && msgs[2].text == "Queued-Two-Deliver")
+        #expect(msgs[2].role == "user" && msgs[2].text == "Queued-Two-Deliver" && msgs[2].images == [attachedFileImg])
         #expect(msgs[3].role == "assistant" && msgs[3].text.contains("Queued-Two-Deliver"))
+        #expect(msgs[4].role == "user" && msgs[4].text.isEmpty && msgs[4].images == [imageOnlyPayload])
+        #expect(msgs[5].role == "assistant")
         #expect(!msgs.contains { $0.text.contains("Queued-One-Withdraw") })
 
         let spliced = try manager.segmentStore.loadSplicedTimeline(taskId: task.id)
-        let timelineTexts = spliced.compactMap { entry -> String? in
-            if case let .message(_, _, role, text, _, _, _) = entry { return "\(role):\(text)" }
+        let userEntries = spliced.compactMap { entry -> (text: String, images: [PiImageContent])? in
+            if case let .message(_, _, "user", text, _, images, _) = entry {
+                return (text, images)
+            }
             return nil
         }
-        #expect(timelineTexts.count == 4)
-        #expect(timelineTexts[2] == "user:Queued-Two-Deliver")
+        #expect(userEntries.count == 3)
+        #expect(userEntries[1].text == "Queued-Two-Deliver")
+        #expect(userEntries[1].images.first?.filePath == attachedFileImg.filePath)
+        #expect(userEntries[1].images.first?.fileName == "queued-shot.png")
+        #expect(userEntries[2].text.isEmpty)
+        #expect(userEntries[2].images.first?.data == imageOnlyPayload.data)
 
         await manager.shutdownAll()
     }

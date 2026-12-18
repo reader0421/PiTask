@@ -427,7 +427,7 @@ public struct QueuedFollowUp: Codable, Sendable, Equatable, Identifiable {
 public enum PiRuntimeEvent: Sendable, Equatable {
     case statusChanged(taskId: String, status: TaskStreamStatus)
     case deltaBatch(taskId: String, batch: CoalescedDeltaBatch)
-    case messageCompleted(taskId: String, role: String, text: String, thinking: String, usage: PiUsageSnapshot?)
+    case messageCompleted(taskId: String, role: String, text: String, thinking: String, images: [PiImageContent] = [], usage: PiUsageSnapshot?)
     case toolStarted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool)
     case toolCompleted(taskId: String, toolCallId: String, toolName: String, isPiTaskTool: Bool, isError: Bool, resultText: String, images: [PiImageContent])
     case turnEnded(taskId: String, projectId: String)

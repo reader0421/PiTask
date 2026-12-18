@@ -1126,7 +1126,7 @@ struct CodexRuntimeTests {
                 switch ev {
                 case let .toolCompleted(tid, _, name, _, _, resultText, _) where tid == task.id:
                     toolEvents.withLock { $0.append((name: name, summary: resultText)) }
-                case let .messageCompleted(tid, role, text, _, _) where tid == task.id && role == "assistant":
+                case let .messageCompleted(tid, role, text, _, _, _) where tid == task.id && role == "assistant":
                     messageTexts.withLock { $0.append(text) }
                 case let .agentEnded(tid, _, _, _) where tid == task.id:
                     ended.withLock { $0 = true }

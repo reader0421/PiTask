@@ -503,8 +503,10 @@ public final class StreamSegmentStore: Sendable {
             }()
             switch kind {
             case "user_message":
-                guard case let .string(text) = obj["text"] else { return nil }
-                return .message(id: entryId, segmentIndex: segmentIndex, role: "user", text: text, thinking: "", images: [], timestamp: ts)
+                let text = (obj["text"].flatMap { if case let .string(s) = $0 { return s }; return nil }) ?? ""
+                let images = Self.decodeUserImages(obj["images"], idPrefix: "\(entryId)-img")
+                guard !text.isEmpty || !images.isEmpty else { return nil }
+                return .message(id: entryId, segmentIndex: segmentIndex, role: "user", text: text, thinking: "", images: images, timestamp: ts)
             case "assistant_message":
                 let text: String = { if case let .string(s) = obj["text"] { return s }; return "" }()
                 let thinking: String = { if case let .string(s) = obj["thinking"] { return s }; return "" }()
@@ -1110,5 +1112,60 @@ public final class StreamSegmentStore: Sendable {
         }
 
         return text
+    }
+
+    public static func encodeUserImages(_ images: [PiImageContent]) -> JSONValue {
+        .array(images.map { img in
+            var obj: [String: JSONValue] = [
+                "id": .string(img.id),
+                "mimeType": .string(img.mimeType),
+            ]
+            if let filePath = img.filePath, !filePath.isEmpty {
+                obj["filePath"] = .string(filePath)
+            } else if !img.data.isEmpty {
+                obj["data"] = .string(img.data)
+            }
+            if let fileName = img.fileName, !fileName.isEmpty {
+                obj["fileName"] = .string(fileName)
+            }
+            return .object(obj)
+        })
+    }
+
+    public static func decodeUserImages(_ value: JSONValue?, idPrefix: String = "img") -> [PiImageContent] {
+        guard case let .array(items) = value else { return [] }
+        var decoded: [PiImageContent] = []
+        for (idx, item) in items.enumerated() {
+            guard case let .object(obj) = item else { continue }
+            let filePath: String? = {
+                if case let .string(s) = obj["filePath"], !s.isEmpty { return s }
+                return nil
+            }()
+            let data: String = {
+                if case let .string(s) = obj["data"] { return s }
+                return ""
+            }()
+            guard filePath != nil || !data.isEmpty else { continue }
+            let id: String = {
+                if case let .string(s) = obj["id"], !s.isEmpty { return s }
+                return "\(idPrefix)-\(idx)"
+            }()
+            let mimeType: String = {
+                if case let .string(s) = obj["mimeType"], !s.isEmpty { return s }
+                return "image/png"
+            }()
+            let fileName: String? = {
+                if case let .string(s) = obj["fileName"], !s.isEmpty { return s }
+                return nil
+            }()
+            decoded.append(PiImageContent(
+                id: id,
+                data: data,
+                mimeType: mimeType,
+                filePath: filePath,
+                fileName: fileName
+            ))
+        }
+        return decoded
     }
 }

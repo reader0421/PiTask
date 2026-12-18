@@ -669,11 +669,15 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 "expectedTurnId": .string(turnId),
                 "input": .array(inputs),
             ]))
+            var userPayload: [String: JSONValue] = ["text": .string(message)]
+            if !images.isEmpty {
+                userPayload["images"] = StreamSegmentStore.encodeUserImages(images)
+            }
             try? segmentStore.appendACPEvent(
                 to: segment,
                 kind: "user_message",
                 id: "usr-\(UUID().uuidString.prefix(8))",
-                payload: ["text": .string(message)],
+                payload: userPayload,
                 eventType: "pitask_codex_event"
             )
             await onEvent(.messageCompleted(
@@ -681,6 +685,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 role: "user",
                 text: message,
                 thinking: "",
+                images: images,
                 usage: nil
             ))
             return PiRPCResponse(id: nil, command: "steer", success: true)
@@ -939,11 +944,15 @@ public actor CodexAppServerSession: AgentStreamDriver {
     ) async throws -> [JSONValue] {
         let userEventId = "usr-\(UUID().uuidString.prefix(8))"
         let nowStr = ISO8601Clock.nowString()
+        var userPayload: [String: JSONValue] = ["text": .string(message)]
+        if !images.isEmpty {
+            userPayload["images"] = StreamSegmentStore.encodeUserImages(images)
+        }
         try? segmentStore.appendACPEvent(
             to: segment,
             kind: "user_message",
             id: userEventId,
-            payload: ["text": .string(message)],
+            payload: userPayload,
             timestamp: nowStr,
             eventType: "pitask_codex_event"
         )
@@ -952,6 +961,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
             role: "user",
             text: message,
             thinking: "",
+            images: images,
             usage: nil
         ))
 

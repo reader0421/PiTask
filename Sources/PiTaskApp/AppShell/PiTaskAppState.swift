@@ -1533,7 +1533,7 @@ public final class PiTaskAppState {
         case let .followUpQueueChanged(taskId, items):
             queuedFollowUpsByTask[taskId] = items
 
-        case let .messageCompleted(taskId, role, text, thinking, usage):
+        case let .messageCompleted(taskId, role, text, thinking, images, usage):
             guard role == "user" || role == "assistant" || role == "error" else { return }
             if role == "assistant" {
                 streamingTextByTask[taskId] = ""
@@ -1543,9 +1543,9 @@ public final class PiTaskAppState {
                 usageByTask[taskId] = usage
             }
             if role == "user", timelineByTask.consumeEcho(taskId, text: Self.stripPiImageDimensionNotes(text)) { return }
-            if !text.isEmpty || !thinking.isEmpty {
+            if !text.isEmpty || !thinking.isEmpty || !images.isEmpty {
                 timelineByTask.append(to: taskId, .message(id: "msg-\(UUID().uuidString)", segmentIndex: streamSegmentIndex(for: taskId),
-                    role: role, text: text, thinking: thinking, images: [], timestamp: ISO8601Clock.nowString()))
+                    role: role, text: text, thinking: thinking, images: images, timestamp: ISO8601Clock.nowString()))
             }
 
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):

@@ -923,17 +923,26 @@ public actor PiTaskStreamSession: AgentStreamDriver {
             await coalescer?.flushNow()
             var finalText = currentMessageText
             var finalThinking = currentMessageThinking
+            var finalImages: [PiImageContent] = []
             var usage: PiUsageSnapshot?
 
             if case let .object(msg) = obj["message"] {
                 if case let .string(role) = msg["role"] {
                     currentMessageRole = role
                 }
-                if finalText.isEmpty, case let .array(blocks) = msg["content"] {
+                let collectText = finalText.isEmpty
+                if case let .array(blocks) = msg["content"] {
                     for block in blocks {
                         guard case let .object(b) = block, case let .string(bType) = b["type"] else { continue }
-                        if bType == "text", case let .string(t) = b["text"] { finalText += t }
-                        if bType == "thinking", case let .string(th) = b["thinking"] { finalThinking += th }
+                        if collectText, bType == "text", case let .string(t) = b["text"] { finalText += t }
+                        if collectText, bType == "thinking", case let .string(th) = b["thinking"] { finalThinking += th }
+                        if bType == "image",
+                           case let .string(imgData) = b["data"],
+                           case let .string(mime) = b["mimeType"],
+                           !imgData.isEmpty
+                        {
+                            finalImages.append(PiImageContent(data: imgData, mimeType: mime))
+                        }
                     }
                 }
                 if case let .object(u) = msg["usage"] {
@@ -952,6 +961,7 @@ public actor PiTaskStreamSession: AgentStreamDriver {
                     role: currentMessageRole,
                     text: finalText,
                     thinking: finalThinking,
+                    images: finalImages,
                     usage: usage
                 ))
             }

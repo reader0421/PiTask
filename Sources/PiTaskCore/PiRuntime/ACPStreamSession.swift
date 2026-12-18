@@ -678,11 +678,15 @@ public actor ACPStreamSession: AgentStreamDriver {
     ) async throws -> [JSONValue] {
         let userEventId = "usr-\(UUID().uuidString.prefix(8))"
         let nowStr = ISO8601Clock.nowString()
+        var userPayload: [String: JSONValue] = ["text": .string(message)]
+        if !images.isEmpty {
+            userPayload["images"] = StreamSegmentStore.encodeUserImages(images)
+        }
         try? segmentStore.appendACPEvent(
             to: segment,
             kind: "user_message",
             id: userEventId,
-            payload: ["text": .string(message)],
+            payload: userPayload,
             timestamp: nowStr
         )
         // Emit user message completion so background wakes / subtask kickoffs appear in timeline;
@@ -692,6 +696,7 @@ public actor ACPStreamSession: AgentStreamDriver {
             role: "user",
             text: message,
             thinking: "",
+            images: images,
             usage: nil
         ))
 
