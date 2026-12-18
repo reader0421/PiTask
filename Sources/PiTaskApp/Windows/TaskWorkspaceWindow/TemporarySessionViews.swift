@@ -95,6 +95,7 @@ struct TemporarySessionSidebar: View {
 
         return HStack(spacing: 5) {
             Button { appState.selectedTaskId = session.id } label: {
+                let sessRuntime = appState.runtimeKind(for: session.id)
                 HStack(spacing: 6) {
                     Color.clear.frame(width: 14)
                     StreamStatusDot(status: appState.streamStatusByTask[session.id] ?? .stopped)
@@ -103,6 +104,15 @@ struct TemporarySessionSidebar: View {
                         .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.9))
                         .lineLimit(1)
                     Spacer(minLength: 2)
+                    Text(sessRuntime == .agyACP ? "ACP" : "Pi")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            (sessRuntime == .agyACP ? PiTaskTheme.accent.opacity(0.14) : PiTaskTheme.inputBackground),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(sessRuntime == .agyACP ? PiTaskTheme.accent : Color.secondary.opacity(0.75))
                     if session.pinned && !isHovered {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9))

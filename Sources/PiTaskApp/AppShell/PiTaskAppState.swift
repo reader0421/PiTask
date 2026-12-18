@@ -176,6 +176,9 @@ public final class PiTaskAppState {
     public var availableModels: [PiModelInfo] = []
     public var availableModelsByRuntime: [AgentRuntimeKind: [PiModelInfo]] = [:]
     public var runtimeKindByTask: [String: AgentRuntimeKind] = [:]
+    public var preferredTemporaryRuntime: AgentRuntimeKind = UserDefaults.standard
+        .string(forKey: "PiTask.preferredTemporaryRuntime")
+        .flatMap(AgentRuntimeKind.init(rawValue:)) ?? .pi
 
     public func availableModels(for taskId: String) -> [PiModelInfo] {
         let kind = runtimeKind(for: taskId)
@@ -186,6 +189,7 @@ public final class PiTaskAppState {
     }
     public var availableCommands: [PiCommandInfo] = []
     public var isLoadingPiCapabilities = false
+    private var loadingCapabilitiesTaskId: String?
     public var isCompactingByTask: [String: Bool] = [:]
     public var autoCompactionEnabledByTask: [String: Bool] = [:]
 
@@ -699,15 +703,8 @@ public final class PiTaskAppState {
     }
 
     public func loadPiCapabilities(for taskId: String, force: Bool = false) {
-        if isLoadingPiCapabilities { return }
         let kind = runtime.segmentStore.runtimeKind(for: taskId)
         runtimeKindByTask[taskId] = kind
-        let cachedModels = availableModels(for: taskId)
-        if !force && !cachedModels.isEmpty {
-            Task { await refreshLiveModelLabel(for: taskId) }
-            refreshSessionStats(for: taskId)
-            return
-        }
         if kind == .agyACP, selectedTaskId == taskId, currentProvider != "antigravity" {
             currentProvider = "antigravity"
             currentModelId = ""
@@ -719,9 +716,22 @@ public final class PiTaskAppState {
             currentModelLabel = "pi default"
             currentContextWindow = 0
         }
+        let cachedModels = availableModels(for: taskId)
+        if !force && !cachedModels.isEmpty {
+            Task { await refreshLiveModelLabel(for: taskId) }
+            refreshSessionStats(for: taskId)
+            return
+        }
+        if !force && loadingCapabilitiesTaskId == taskId { return }
+        loadingCapabilitiesTaskId = taskId
         isLoadingPiCapabilities = true
         Task {
-            defer { self.isLoadingPiCapabilities = false }
+            defer {
+                if self.loadingCapabilitiesTaskId == taskId {
+                    self.loadingCapabilitiesTaskId = nil
+                    self.isLoadingPiCapabilities = false
+                }
+            }
             do {
                 let sess = try await runtime.session(for: taskId)
                 async let stateSnap = sess.getStateSnapshot()
@@ -767,6 +777,48 @@ public final class PiTaskAppState {
                 self.refreshSessionStats(for: taskId)
             } catch {
                 self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func switchEmptyConversationRuntime(taskId: String, to targetRuntime: AgentRuntimeKind) {
+        guard runtimeKind(for: taskId) != targetRuntime,
+              !(streamStatusByTask[taskId]?.isBusy ?? false),
+              switchingModelTasks.insert(taskId).inserted
+        else { return }
+
+        if isTemporarySession(taskId) {
+            preferredTemporaryRuntime = targetRuntime
+            UserDefaults.standard.set(targetRuntime.rawValue, forKey: "PiTask.preferredTemporaryRuntime")
+        }
+        runtimeKindByTask[taskId] = targetRuntime
+        if selectedTaskId == taskId {
+            if targetRuntime == .agyACP {
+                currentProvider = "antigravity"
+                currentModelId = ""
+                currentModelLabel = "Antigravity (ACP)"
+            } else {
+                currentProvider = ""
+                currentModelId = ""
+                currentModelLabel = "pi default"
+            }
+            currentContextWindow = 0
+        }
+
+        Task {
+            defer { switchingModelTasks.remove(taskId) }
+            do {
+                _ = try await runtime.switchEmptySessionRuntime(taskId: taskId, to: targetRuntime)
+                if selectedTaskId == taskId {
+                    reloadSelectedTaskContext()
+                }
+                loadPiCapabilities(for: taskId, force: true)
+            } catch {
+                runtimeKindByTask[taskId] = runtime.segmentStore.runtimeKind(for: taskId)
+                if selectedTaskId == taskId {
+                    await refreshLiveModelLabel(for: taskId)
+                }
+                errorBanner = error.localizedDescription
             }
         }
     }

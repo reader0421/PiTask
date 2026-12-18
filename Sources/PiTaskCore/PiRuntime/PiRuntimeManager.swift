@@ -449,6 +449,20 @@ public actor PiRuntimeManager {
         return nil
     }
 
+    public func switchEmptySessionRuntime(
+        taskId: String,
+        to targetRuntime: AgentRuntimeKind
+    ) async throws -> StreamSegmentRecord {
+        if let existing = sessions[taskId] {
+            let st = await existing.status
+            guard !st.isBusy else {
+                throw PiTaskError.conflict("Session is busy.")
+            }
+            await stopSession(taskId: taskId)
+        }
+        return try segmentStore.switchUnstartedSegmentRuntime(taskId: taskId, to: targetRuntime)
+    }
+
     public func stopSession(taskId: String) async {
         guard let session = sessions[taskId] else { return }
         let ownsClose = closingSessions.insert(taskId).inserted

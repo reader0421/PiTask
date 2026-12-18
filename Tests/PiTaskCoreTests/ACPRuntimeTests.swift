@@ -1048,6 +1048,67 @@ struct ACPRuntimeTests {
 
         await manager.shutdownAll()
     }
+
+    @Test("In-place empty runtime switch updates temporary sessions and unstarted tasks and blocks once messages exist")
+    func inPlaceEmptyRuntimeSwitch() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let mockPi = try writeMockPiScript(in: root)
+        let mockACP = try writeMockACPScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            launchOverride: PiLaunchOverride(executablePath: "/usr/bin/python3") { sessionPath, _ in
+                [mockPi.path, "--session", sessionPath]
+            },
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in
+                [mockACP.path]
+            }
+        )
+
+        // 1. Unstarted temporary session switches Pi -> AGY ACP -> Pi cleanly (including after prewarm)
+        let temp = try env.sessions.create()
+        _ = try await manager.session(for: temp.id).getAvailableModels()
+        let switchedToACP = try await manager.switchEmptySessionRuntime(taskId: temp.id, to: .agyACP)
+        #expect(switchedToACP.runtimeKind == .agyACP)
+        #expect(switchedToACP.externalSessionId.isEmpty)
+        #expect(manager.segmentStore.runtimeKind(for: temp.id) == .agyACP)
+
+        _ = try await manager.session(for: temp.id).getAvailableModels()
+        let acpSeg = try #require(try manager.segmentStore.activeSegment(taskId: temp.id))
+        #expect(!acpSeg.externalSessionId.isEmpty)
+
+        let switchedBackToPi = try await manager.switchEmptySessionRuntime(taskId: temp.id, to: .pi)
+        #expect(switchedBackToPi.runtimeKind == .pi)
+        #expect(switchedBackToPi.externalSessionId.isEmpty)
+        #expect(manager.segmentStore.runtimeKind(for: temp.id) == .pi)
+
+        // 2. Unstarted task switches cleanly before first prompt, then rejects in-place switch after prompt
+        let emptyTask = try env.tasks.createTask(title: "Empty Switch Task")
+        let taskToACP = try await manager.switchEmptySessionRuntime(taskId: emptyTask.id, to: .agyACP)
+        #expect(taskToACP.runtimeKind == .agyACP)
+        #expect(!manager.segmentStore.hasConversationActivity(taskId: emptyTask.id))
+
+        let stream = await manager.subscribe()
+        let waitPi = Task {
+            for await ev in stream {
+                if case let .agentEnded(tid, _, _, _) = ev, tid == emptyTask.id { return }
+            }
+        }
+        _ = try await manager.switchEmptySessionRuntime(taskId: emptyTask.id, to: .pi)
+        _ = try await manager.prompt(taskId: emptyTask.id, message: "Hello first turn")
+        await waitPi.value
+
+        #expect(manager.segmentStore.hasConversationActivity(taskId: emptyTask.id))
+        do {
+            _ = try await manager.switchEmptySessionRuntime(taskId: emptyTask.id, to: .agyACP)
+            Issue.record("Expected switchEmptySessionRuntime to reject once messages exist")
+        } catch {
+            #expect(error.localizedDescription.contains("Structured Relay"))
+        }
+
+        await manager.shutdownAll()
+    }
 }
 
 private final class LockedBox<Value>: @unchecked Sendable {

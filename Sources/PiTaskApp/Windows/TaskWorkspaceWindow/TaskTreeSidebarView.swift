@@ -129,23 +129,31 @@ struct TaskTreeSidebarView: View {
                     Button {
                         appState.createTemporarySession(runtime: .pi)
                     } label: {
-                        Label(L10n.t("新建 Pi 临时会话 (⇧⌘N)", "New Pi Temporary Session (⇧⌘N)"), systemImage: "bubble.left")
+                        Label(
+                            L10n.t("新建 Pi 临时会话", "New Pi Temporary Session"),
+                            systemImage: appState.preferredTemporaryRuntime == .pi ? "checkmark" : "bolt.fill"
+                        )
                     }
                     Button {
                         appState.createTemporarySession(runtime: .agyACP)
                     } label: {
-                        Label(L10n.t("新建 Antigravity (ACP) 临时会话", "New Antigravity (ACP) Temporary Session"), systemImage: "sparkles")
+                        Label(
+                            L10n.t("新建 Antigravity (ACP) 临时会话", "New Antigravity (ACP) Temporary Session"),
+                            systemImage: appState.preferredTemporaryRuntime == .agyACP ? "checkmark" : "sparkles"
+                        )
                     }
                 } label: {
                     Image(systemName: "plus.bubble").frame(width: 16, height: 16)
                 } primaryAction: {
-                    appState.createTemporarySession(runtime: .pi)
+                    appState.createTemporarySession()
                 }
                 .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
                 .buttonStyle(PiTaskGhostButtonStyle())
                 .accessibilityLabel(L10n.catalog("New Temporary Session"))
-                .help(L10n.t("单击新建 Pi 临时会话 (⇧⌘N)，长按可选 Antigravity (ACP)", "Click for Pi Temporary Session (⇧⌘N), hold for Antigravity (ACP)"))
+                .help(L10n.t(
+                    "单击按默认引擎（\(appState.preferredTemporaryRuntime.shortName)）新建临时会话 (⇧⌘N)，点右侧箭头可切换 Pi / Antigravity",
+                    "Click for \(appState.preferredTemporaryRuntime.shortName) temporary session (⇧⌘N), or choose Pi / Antigravity"
+                ))
                 Button {
                     newTaskParentId = nil
                     showNewTaskSheet = true

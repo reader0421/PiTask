@@ -36,15 +36,19 @@ extension PiTaskAppState {
         return runtime.segmentStore.runtimeKind(for: taskId)
     }
 
-    func createTemporarySession(runtime runtimeKind: AgentRuntimeKind = .pi) {
+    func createTemporarySession(runtime runtimeKind: AgentRuntimeKind? = nil) {
+        let effectiveRuntime = runtimeKind ?? preferredTemporaryRuntime
+        if let explicitRuntime = runtimeKind {
+            preferredTemporaryRuntime = explicitRuntime
+            UserDefaults.standard.set(explicitRuntime.rawValue, forKey: "PiTask.preferredTemporaryRuntime")
+        }
         do {
             let session = try env.sessions.create()
-            if runtimeKind != .pi {
-                try runtime.segmentStore.ensureActiveSegment(taskId: session.id, runtime: runtimeKind)
-            }
-            runtimeKindByTask[session.id] = runtimeKind
+            try runtime.segmentStore.ensureActiveSegment(taskId: session.id, runtime: effectiveRuntime)
+            runtimeKindByTask[session.id] = effectiveRuntime
             temporarySessions = try env.sessions.list()
             selectedTaskId = session.id
+            loadPiCapabilities(for: session.id, force: true)
         } catch { errorBanner = error.localizedDescription }
     }
 

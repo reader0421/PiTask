@@ -357,6 +357,39 @@ public final class StreamSegmentStore: Sendable {
         return entries
     }
 
+    public func hasConversationActivity(taskId: String) -> Bool {
+        if ((try? listSegments(taskId: taskId).count) ?? 0) > 1 {
+            return true
+        }
+        let entries = (try? loadSplicedTimeline(taskId: taskId)) ?? []
+        return entries.contains { entry in
+            switch entry {
+            case .message, .toolActivity, .compactionDivider:
+                return true
+            case .relayDivider:
+                return false
+            }
+        }
+    }
+
+    @discardableResult
+    public func switchUnstartedSegmentRuntime(
+        taskId: String,
+        to targetRuntime: AgentRuntimeKind
+    ) throws -> StreamSegmentRecord {
+        guard !hasConversationActivity(taskId: taskId) else {
+            throw PiTaskError.conflict("Conversation already has messages; use Structured Relay to switch runtime.")
+        }
+        let seg = try ensureActiveSegment(taskId: taskId, runtime: targetRuntime)
+        try? FileManager.default.removeItem(at: absoluteURL(for: seg))
+        let tableName = try table(taskId)
+        try db.execute(
+            "UPDATE \(tableName) SET runtime_kind = ?, external_session_id = '', provider = '', model_id = '' WHERE id = ? AND task_id = ?;",
+            bindings: [.text(targetRuntime.rawValue), .integer(seg.id), .text(taskId)]
+        )
+        return try ensureActiveSegment(taskId: taskId, runtime: targetRuntime)
+    }
+
     /// Preserve JSONL frame numbers even when a partial or malformed record is skipped.
     func forEachSessionLine(in segment: StreamSegmentRecord, byteLimit: Int? = nil, _ visit: (Int, [String: JSONValue]) -> Void) throws {
         let decoder = JSONDecoder()

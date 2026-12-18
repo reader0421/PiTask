@@ -513,18 +513,56 @@ struct TaskStreamCenterView: View {
 
             let currentRuntime = appState.runtimeKind(for: taskId)
             let isACPRuntime = currentRuntime == .agyACP
-            if isACPRuntime {
-                Text("ACP")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(PiTaskTheme.surfaceElevated, in: Capsule())
-                    .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
-                    .help(L10n.t("当前分段运行在 Antigravity CLI (ACP) 引擎", "Active segment is running on Antigravity CLI (ACP)"))
-            }
-
             let compactHeaderActions = streamPaneWidth < 660
+            let isUnstartedEmpty = (appState.timelineByTask[taskId]?.isEmpty ?? true)
+                && (appState.streamingTextByTask[taskId]?.isEmpty ?? true)
+                && (appState.streamingThinkingByTask[taskId]?.isEmpty ?? true)
+                && !appState.runtime.segmentStore.hasConversationActivity(taskId: taskId)
+            let canSwitchInPlace = isUnstartedEmpty && !status.isBusy && !appState.switchingModelTasks.contains(taskId)
+            let runtimeBadgeLabel = HStack(spacing: 4) {
+                Image(systemName: isACPRuntime ? "sparkles" : "bolt.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(isACPRuntime ? (compactHeaderActions ? "ACP" : "Antigravity") : "Pi")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                if canSwitchInPlace {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .opacity(0.75)
+                }
+            }
+            .foregroundStyle(isACPRuntime ? PiTaskTheme.accent : Color.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                (isACPRuntime ? PiTaskTheme.accent.opacity(0.12) : PiTaskTheme.surfaceElevated),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(isACPRuntime ? PiTaskTheme.accent.opacity(0.32) : PiTaskTheme.subtleBorder, lineWidth: 1)
+            )
+
+            if canSwitchInPlace {
+                Menu {
+                    Button {
+                        appState.switchEmptyConversationRuntime(taskId: taskId, to: .pi)
+                    } label: {
+                        Label("Pi (pi --mode rpc)", systemImage: currentRuntime == .pi ? "checkmark" : "bolt.fill")
+                    }
+                    Button {
+                        appState.switchEmptyConversationRuntime(taskId: taskId, to: .agyACP)
+                    } label: {
+                        Label("Antigravity (agy acp)", systemImage: currentRuntime == .agyACP ? "checkmark" : "sparkles")
+                    }
+                } label: {
+                    runtimeBadgeLabel
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.t("当前运行引擎：\(currentRuntime.displayName)（首条消息前可直接点击切换）", "Active engine: \(currentRuntime.displayName) (click to switch before first message)"))
+            } else {
+                runtimeBadgeLabel
+                    .help(L10n.t("当前分段运行引擎：\(currentRuntime.displayName)", "Active segment engine: \(currentRuntime.displayName)"))
+            }
             if currentRuntime.supportsCompactionControls {
                 Button {
                     appState.compactSession(for: taskId)
@@ -881,7 +919,9 @@ struct TaskStreamCenterView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.t("Pi 会话控制（压缩 / 自动压缩 / 接力 / 重启）", "Pi session controls"))
+                    .help(appState.runtimeKind(for: taskId) == .agyACP
+                          ? L10n.t("Antigravity (ACP) 会话控制（接力 / 刷新模型 / 重启）", "Antigravity (ACP) session controls")
+                          : L10n.t("Pi 会话控制（压缩 / 自动压缩 / 接力 / 重启）", "Pi session controls"))
                     .popover(isPresented: $showSessionActionsPopover, arrowEdge: .top) {
                         PiSessionActionsPopover(
                             appState: appState,
@@ -1337,18 +1377,56 @@ private struct StreamEmptyPlaceholderView: View {
     var body: some View {
         let liveText = appState.streamingTextByTask[taskId] ?? ""
         let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
+        let activeRuntime = appState.runtimeKind(for: taskId)
+        let isBusy = (appState.streamStatusByTask[taskId]?.isBusy ?? false) || appState.switchingModelTasks.contains(taskId)
         if liveText.isEmpty && liveThinking.isEmpty {
-            PiTaskEmptyState(
-                icon: "sparkles",
-                title: appState.isTemporarySession(taskId)
-                    ? L10n.catalog("Temporary Session")
-                    : L10n.t("开始推进「\(title)」", "Start \"\(title)\""),
-                subtitle: appState.isTemporarySession(taskId)
-                    ? L10n.catalog("Ask a question or mention a project by name. Enter sends, Shift+Enter adds a line.")
-                    : L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
-                accent: PiTaskModuleAccent.task.color
-            )
-            .padding(.top, 56)
+            VStack(spacing: 14) {
+                PiTaskEmptyState(
+                    icon: activeRuntime == .agyACP ? "sparkles" : "bubble.left.and.text.bubble.right",
+                    title: appState.isTemporarySession(taskId)
+                        ? L10n.catalog("Temporary Session")
+                        : L10n.t("开始推进「\(title)」", "Start \"\(title)\""),
+                    subtitle: appState.isTemporarySession(taskId)
+                        ? L10n.catalog("Ask a question or mention a project by name. Enter sends, Shift+Enter adds a line.")
+                        : L10n.t("单任务单连续流 · 过程文件隔离在任务目录内，Enter 发送，Shift+Enter 换行。", "One Task, One Stream · Press Enter to send, Shift+Enter for newline."),
+                    accent: PiTaskModuleAccent.task.color
+                )
+
+                VStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        ForEach(AgentRuntimeKind.allCases, id: \.rawValue) { kind in
+                            let selected = (activeRuntime == kind)
+                            Button {
+                                appState.switchEmptyConversationRuntime(taskId: taskId, to: kind)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: kind == .agyACP ? "sparkles" : "bolt.fill")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(kind == .agyACP ? "Antigravity (ACP)" : "Pi RPC")
+                                        .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                                }
+                                .foregroundStyle(selected ? .white : .secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    selected ? PiTaskTheme.accent : Color.clear,
+                                    in: Capsule()
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isBusy)
+                        }
+                    }
+                    .padding(3)
+                    .background(PiTaskTheme.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+
+                    Text(L10n.t("发送首条消息前可点击直接切换引擎", "Click to switch runtime before sending the first message"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.top, 44)
         }
     }
 }

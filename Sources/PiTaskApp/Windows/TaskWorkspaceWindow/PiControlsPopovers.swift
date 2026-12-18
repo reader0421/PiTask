@@ -437,6 +437,20 @@ struct PiSessionActionsPopover: View {
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 3)
             }
 
+            if !appState.runtime.segmentStore.hasConversationActivity(taskId: taskId) {
+                actionRow(
+                    key: "switch-empty-runtime",
+                    icon: otherRuntime == .agyACP ? "sparkles" : "bolt.fill",
+                    iconColor: PiTaskTheme.accent,
+                    title: L10n.t("切换引擎至 \(otherRuntime.displayName)", "Switch Engine to \(otherRuntime.displayName)"),
+                    subtitle: L10n.t("当前对话尚无消息，原地更换启动引擎", "Switch runtime cleanly before the first message"),
+                    disabled: status.isBusy || appState.switchingModelTasks.contains(taskId)
+                ) {
+                    appState.switchEmptyConversationRuntime(taskId: taskId, to: otherRuntime)
+                    isPresented = false
+                }
+            }
+
             if !appState.isTemporarySession(taskId) {
                 let relayBusy = appState.switchingModelTasks.contains(taskId) || status.isBusy
                 actionRow(
@@ -817,7 +831,7 @@ struct PiSessionStatsPopover: View {
                 .buttonStyle(PiTaskGhostButtonStyle())
                 .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
 
-                if !appState.isTemporarySession(taskId) {
+            if !appState.isTemporarySession(taskId) {
                     let relayBusy = appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
                     Menu {
                         Button {
