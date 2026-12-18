@@ -188,8 +188,13 @@ public final class PiTaskAppState {
         return kind == .pi ? availableModels : []
     }
     public var availableCommands: [PiCommandInfo] = []
+    public var acpPermissionModeByTask: [String: ACPPermissionMode] = [:]
     public var isLoadingPiCapabilities = false
     private var loadingCapabilitiesTaskId: String?
+
+    public func effectiveACPPermissionMode(for taskId: String) -> ACPPermissionMode {
+        acpPermissionModeByTask[taskId] ?? config.agyDefaultMode
+    }
     public var isCompactingByTask: [String: Bool] = [:]
     public var autoCompactionEnabledByTask: [String: Bool] = [:]
 
@@ -645,6 +650,9 @@ public final class PiTaskAppState {
             if let snap = try? await sess.getStateSnapshot() {
                 applySessionSnapshot(snap, for: taskId)
             }
+            if kind == .agyACP, let liveMode = await sess.getPermissionMode() {
+                acpPermissionModeByTask[taskId] = liveMode
+            }
             return
         }
         guard selectedTaskId == taskId else { return }
@@ -741,12 +749,16 @@ public final class PiTaskAppState {
                 let snap = try await stateSnap
                 let fetchedModels = try await models
                 let fetchedCommands = try await commands
+                let fetchedMode = kind == .agyACP ? await sess.getPermissionMode() : nil
 
                 if !fetchedModels.isEmpty {
                     self.availableModelsByRuntime[kind] = fetchedModels
                     if kind == .pi {
                         self.availableModels = fetchedModels
                     }
+                }
+                if let fetchedMode {
+                    self.acpPermissionModeByTask[taskId] = fetchedMode
                 }
                 guard self.selectedTaskId == taskId else { return }
                 self.applySessionSnapshot(snap, for: taskId)
@@ -818,6 +830,28 @@ public final class PiTaskAppState {
                 if selectedTaskId == taskId {
                     await refreshLiveModelLabel(for: taskId)
                 }
+                errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    public func setACPPermissionMode(_ mode: ACPPermissionMode, for taskId: String, saveAsDefault: Bool = true) {
+        acpPermissionModeByTask[taskId] = mode
+        if saveAsDefault, config.agyDefaultMode != mode {
+            var updated = config
+            updated.agyDefaultMode = mode
+            do {
+                try updated.save(to: env.paths)
+                config = updated
+            } catch {
+                errorBanner = error.localizedDescription
+            }
+        }
+        Task {
+            do {
+                let sess = try await runtime.session(for: taskId)
+                try await sess.setPermissionMode(mode)
+            } catch {
                 errorBanner = error.localizedDescription
             }
         }

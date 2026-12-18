@@ -10,8 +10,11 @@ struct ExecutionSummaryRow<Steps: View>: View {
     private var detail: String {
         var parts: [String] = []
         if row.thoughts > 0 { parts.append(L10n.t("思考 ×\(row.thoughts)", "Thinking ×\(row.thoughts)")) }
-        for name in ["read", "write", "edit", "bash"] {
-            if let count = row.tools[name] { parts.append("\(name) ×\(count)") }
+        for name in ["read", "write", "edit", "bash", "mcp", "step"] {
+            if let count = row.tools[name] {
+                let label = name == "step" ? L10n.t("步骤", "step") : name
+                parts.append("\(label) ×\(count)")
+            }
         }
         return parts.joined(separator: "  ·  ")
     }
@@ -45,7 +48,9 @@ struct ExecutionSummaryRow<Steps: View>: View {
                         Text(L10n.t("执行中 · \(tool)", "Running · \(tool)"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(PiTaskTheme.accent)
-                            .fixedSize()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 220, alignment: .trailing)
                     }
                 }
                 .monospacedDigit()

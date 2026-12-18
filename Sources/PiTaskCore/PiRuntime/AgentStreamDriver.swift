@@ -90,6 +90,8 @@ public protocol AgentStreamDriver: Actor, Sendable {
         isError: Bool,
         resultJson: String
     ) async
+    func getPermissionMode() async -> ACPPermissionMode?
+    func setPermissionMode(_ mode: ACPPermissionMode) async throws
 }
 
 public extension AgentStreamDriver {
@@ -125,4 +127,8 @@ public extension AgentStreamDriver {
         isError: Bool,
         resultJson: String
     ) async {}
+
+    func getPermissionMode() async -> ACPPermissionMode? { nil }
+
+    func setPermissionMode(_ mode: ACPPermissionMode) async throws {}
 }

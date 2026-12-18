@@ -30,6 +30,7 @@ struct ACPRuntimeTests {
         session_id = "acp-mock-session-1"
         current_model = "gemini-4-neon"
         current_thinking = "high"
+        current_mode = "default"
         prompt_count = 0
 
         for raw in sys.stdin:
@@ -60,6 +61,7 @@ struct ACPRuntimeTests {
                     json.dump({
                         "cwd": os.getcwd(),
                         "argv": sys.argv[1:],
+                        "additionalDirectories": params.get("additionalDirectories") or [],
                         "mcpServers": mcp_servers,
                         "meta": params.get("_meta"),
                     }, f)
@@ -97,6 +99,19 @@ struct ACPRuntimeTests {
                                     {"value": "low", "name": "Low"},
                                     {"value": "medium", "name": "Medium"},
                                     {"value": "high", "name": "High"}
+                                ]
+                            },
+                            {
+                                "id": "mode",
+                                "name": "Mode",
+                                "category": "mode",
+                                "type": "select",
+                                "currentValue": current_mode,
+                                "options": [
+                                    {"value": "default", "name": "Default"},
+                                    {"value": "accept-edits", "name": "Accept edits"},
+                                    {"value": "auto", "name": "Auto"},
+                                    {"value": "plan", "name": "Plan"}
                                 ]
                             }
                         ]
@@ -150,7 +165,19 @@ struct ACPRuntimeTests {
                     current_model = params.get("value", current_model)
                 elif params.get("configId") == "thought_level":
                     current_thinking = params.get("value", current_thinking)
-                send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+                elif params.get("configId") == "mode":
+                    current_mode = params.get("value", current_mode)
+                send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "configOptions": [
+                            {"id": "model", "currentValue": current_model, "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}, {"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"}]},
+                            {"id": "thought_level", "currentValue": current_thinking, "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
+                            {"id": "mode", "currentValue": current_mode, "options": [{"value": "default", "name": "Default"}, {"value": "accept-edits", "name": "Accept edits"}, {"value": "auto", "name": "Auto"}, {"value": "plan", "name": "Plan"}]}
+                        ]
+                    }
+                })
             elif method == "session/prompt":
                 prompt_count += 1
                 blocks = params.get("prompt") or []
@@ -352,12 +379,18 @@ struct ACPRuntimeTests {
         let project = try env.projects.create(slug: "demo-proj", name: "Demo Project")
         _ = try env.projects.addRepository(to: project.id, slug: "backend", path: repoDir.path)
 
+        let extraRepoDir = root.appendingPathComponent("referenced-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: extraRepoDir, withIntermediateDirectories: true)
+        let refProject = try env.projects.create(slug: "ref-proj", name: "Referenced Project")
+        _ = try env.projects.addRepository(to: refProject.id, slug: "frontend", path: extraRepoDir.path)
+
         let task = try env.tasks.createTask(
             title: "ACP Lifecycle Test",
             projectId: project.id,
             projectSlug: project.slug,
             launch: TaskLaunchOptions(runtime: .agyACP)
         )
+        try env.sessions.setProjects(task.id, projectIds: [project.id, refProject.id])
         let mockScript = try writeMockACPScript(in: root)
 
         let manager = PiRuntimeManager(
@@ -412,9 +445,14 @@ struct ACPRuntimeTests {
         #expect(initialSnap.modelId == "gemini-4-neon")
         #expect(initialSnap.thinkingLevel == .high)
 
-        // Orthogonal model & thinking switch via configOptions
+        // Default permission mode (.auto) automatically applied via configOptions on start
+        #expect(await session.getPermissionMode() == .auto)
+
+        // Orthogonal model, thinking & permission mode switch via configOptions
         _ = try await session.setModel(provider: "antigravity", modelId: "gemini-4-carbon")
         _ = try await session.setThinkingLevel(.low)
+        try await session.setPermissionMode(.acceptEdits)
+        #expect(await session.getPermissionMode() == .acceptEdits)
         let snap = try await session.getStateSnapshot()
         #expect(snap.modelId == "gemini-4-carbon")
         #expect(snap.thinkingLevel == .low)
@@ -440,6 +478,9 @@ struct ACPRuntimeTests {
         let paramsText = String(data: paramsData, encoding: .utf8) ?? ""
         #expect(paramsText.contains("--add-dir"))
         #expect(paramsText.contains(repoDir.path))
+        #expect(paramsText.contains(extraRepoDir.path))
+        #expect(paramsText.contains("additionalDirectories"))
+        #expect(paramsText.contains("Referenced Repositories"))
         #expect(paramsText.contains(#""name": "pitask_scoped""#))
         #expect(paramsText.contains("--task"))
         #expect(paramsText.contains(task.id))

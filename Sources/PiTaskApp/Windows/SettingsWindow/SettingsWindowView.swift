@@ -42,6 +42,7 @@ struct SettingsWindowView: View {
     @AppStorage(TaskTreeDisplayMode.storageKey) private var sidebarDisplayModeRaw: String = TaskTreeDisplayMode.compact.rawValue
     @State private var piBinaryPath: String = "pi"
     @State private var agyBinaryPath: String = "agy"
+    @State private var agyDefaultMode: ACPPermissionMode = .auto
     @State private var agyAutoApprovePermissions: Bool = false
     @State private var agyProbeStatus: String? = nil
     @State private var agyProbeOK: Bool = false
@@ -380,8 +381,21 @@ struct SettingsWindowView: View {
                 }
             }
 
+            PiTaskFormField(
+                L10n.t("ACP 默认审批策略", "Default ACP Permission Mode"),
+                hint: L10n.t("推荐「智能自动 (Auto)」：工作区与引用项目内编辑与安全命令自动放行，仅不可逆高危操作弹窗确认", "Recommended Auto: approves edits and safe commands inside workspace & referenced dirs")
+            ) {
+                PiTaskSelect(
+                    selection: $agyDefaultMode,
+                    options: ACPPermissionMode.allCases.map { mode in
+                        PiTaskSelectOption(mode, title: L10n.t(mode.descriptionZh, mode.descriptionEn))
+                    },
+                    compact: true
+                )
+            }
+
             Toggle(
-                L10n.t("ACP 会话自动批准工具权限（--dangerously-skip-permissions，默认关闭）", "Auto-approve ACP tool permissions (--dangerously-skip-permissions)"),
+                L10n.t("ACP 会话完全跳过所有权限询问（--dangerously-skip-permissions，谨慎开启）", "Skip all ACP permission prompts (--dangerously-skip-permissions)"),
                 isOn: $agyAutoApprovePermissions
             )
             .font(.system(size: 12.5))
@@ -1028,6 +1042,7 @@ struct SettingsWindowView: View {
         let cfg = appState.config
         piBinaryPath = cfg.piBinaryPath
         agyBinaryPath = cfg.agyBinaryPath
+        agyDefaultMode = cfg.agyDefaultMode
         agyAutoApprovePermissions = cfg.agyAutoApprovePermissions
         subtaskDispatchMode = cfg.subtaskDispatchMode
         defaultWakePolicy = cfg.defaultWakePolicy
@@ -1113,6 +1128,7 @@ struct SettingsWindowView: View {
         cfg.piBinaryPath = trimmedBin.isEmpty ? "pi" : trimmedBin
         let trimmedAgy = agyBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.agyBinaryPath = trimmedAgy.isEmpty ? "agy" : trimmedAgy
+        cfg.agyDefaultMode = agyDefaultMode
         cfg.agyAutoApprovePermissions = agyAutoApprovePermissions
         cfg.subtaskDispatchMode = subtaskDispatchMode
         cfg.defaultWakePolicy = defaultWakePolicy

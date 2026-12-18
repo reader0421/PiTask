@@ -140,6 +140,7 @@ public actor PiRuntimeManager {
                 segmentStore: segmentStore,
                 agyBinary: config.agyBinaryPath,
                 autoApprovePermissions: config.agyAutoApprovePermissions,
+                defaultPermissionMode: config.agyDefaultMode,
                 autoWakeMaxTurns: config.autoWakeMaxTurns,
                 pitaskBinPath: pitaskBinPath,
                 initialSystemPromptAppend: systemAppend,
@@ -154,23 +155,55 @@ public actor PiRuntimeManager {
     }
 
     private func resolveAdditionalDirectories(for owner: StreamOwner) -> [String] {
-        guard case let .task(task) = owner, !task.projectId.isEmpty,
-              let project = try? env.projects.resolveProject(task.projectId, includeArchived: true)
-        else { return [] }
-        return project.repositories.map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
+        var projectIds: [String] = []
+        switch owner {
+        case let .task(task):
+            if !task.projectId.isEmpty {
+                projectIds.append(task.projectId)
+            }
+            if let refs = try? env.sessions.projectIds(for: task.id) {
+                projectIds.append(contentsOf: refs)
+            }
+        case let .temporary(session):
+            projectIds.append(contentsOf: session.projectIds)
+            if let refs = try? env.sessions.projectIds(for: session.id) {
+                projectIds.append(contentsOf: refs)
+            }
+        }
+
+        var seenProjectIds = Set<String>()
+        var seenPaths = Set<String>()
+        var resolved: [String] = []
+        for pid in projectIds where !pid.isEmpty && seenProjectIds.insert(pid).inserted {
+            guard let project = try? env.projects.resolveProject(pid, includeArchived: true) else { continue }
+            for repo in project.repositories {
+                let path = URL(fileURLWithPath: repo.path).standardizedFileURL.path
+                if FileManager.default.fileExists(atPath: path), seenPaths.insert(path).inserted {
+                    resolved.append(path)
+                }
+            }
+        }
+        return resolved
     }
 
     /// Assembles deterministic `TaskBrief` anchor context for an Antigravity ACP segment
     /// (milestones, checkpoints, structured lists, unread inbox, repo paths, secret summaries, and `last_handoff`).
     public nonisolated func buildACPSystemPromptAppend(for owner: StreamOwner, taskDir: URL) -> String {
         switch owner {
-        case .temporary:
-            return """
-            # PiTask Temporary Session Context
-            - Working directory (cwd): \(taskDir.path)
-            - Keep temporary drafts and intermediate files inside cwd.
-            - Use read-only `pitask_scoped` MCP project discovery tools (`pitask_project_list`, `pitask_project_search`, `pitask_project_context`, `pitask_project_path`) when the user mentions a registered project (prefer `pitask_scoped` over any global `pitask` MCP entry).
-            """
+        case let .temporary(session):
+            var lines: [String] = [
+                "# PiTask Temporary Session Context",
+                "- Working directory (cwd): \(taskDir.path)",
+                "- Keep temporary drafts and intermediate files inside cwd.",
+                "- Use read-only `pitask_scoped` MCP project discovery tools (`pitask_project_list`, `pitask_project_search`, `pitask_project_context`, `pitask_project_path`) when the user mentions a registered project (prefer `pitask_scoped` over any global `pitask` MCP entry).",
+            ]
+            let refIds = (try? env.sessions.projectIds(for: session.id)) ?? session.projectIds
+            let refLines = referencedRepositoriesSummary(for: refIds, excludingProjectId: nil)
+            if !refLines.isEmpty {
+                lines.append("- Referenced Repositories:")
+                lines.append(contentsOf: refLines)
+            }
+            return lines.joined(separator: "\n")
         case let .task(task):
             var lines: [String] = [
                 "# PiTask Structured Task Context",
@@ -195,6 +228,13 @@ public actor PiRuntimeManager {
                     }
                 } else {
                     lines.append("- Bound Repositories: None")
+                }
+
+                let extraRefs = (try? env.sessions.projectIds(for: task.id)) ?? []
+                let refLines = referencedRepositoriesSummary(for: extraRefs, excludingProjectId: brief.project?.id)
+                if !refLines.isEmpty {
+                    lines.append("- Referenced Repositories:")
+                    lines.append(contentsOf: refLines)
                 }
 
                 if let parent = brief.parent {
@@ -261,6 +301,18 @@ public actor PiRuntimeManager {
             }
             return lines.joined(separator: "\n")
         }
+    }
+
+    private nonisolated func referencedRepositoriesSummary(for projectIds: [String], excludingProjectId: String?) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for pid in projectIds where !pid.isEmpty && pid != excludingProjectId && seen.insert(pid).inserted {
+            guard let project = try? env.projects.resolveProject(pid, includeArchived: true) else { continue }
+            for repo in project.repositories {
+                out.append("  - `\(project.slug)/\(repo.slug)` (\(project.name)): \(repo.path)")
+            }
+        }
+        return out
     }
 
     /// Routes sideband MCP tool execution results (from `pitask.sock`) into the active driver

@@ -70,6 +70,50 @@ public struct OpenerDefinition: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Official permission modes exposed by Antigravity `agy acp` via `configOptions` (`id: "mode"`).
+public enum ACPPermissionMode: String, Codable, CaseIterable, Sendable {
+    case auto = "auto"
+    case acceptEdits = "accept-edits"
+    case defaultAsk = "default"
+    case plan = "plan"
+
+    public var shortTitleZh: String {
+        switch self {
+        case .auto: return "智能自动"
+        case .acceptEdits: return "自动改码"
+        case .defaultAsk: return "逐步询问"
+        case .plan: return "仅规划"
+        }
+    }
+
+    public var shortTitleEn: String {
+        switch self {
+        case .auto: return "Auto"
+        case .acceptEdits: return "Accept Edits"
+        case .defaultAsk: return "Ask"
+        case .plan: return "Plan"
+        }
+    }
+
+    public var descriptionZh: String {
+        switch self {
+        case .auto: return "智能自动 (Auto · 放行工作区编辑与安全命令，仅高危确认)"
+        case .acceptEdits: return "自动改码 (Accept Edits · 自动放行文件修改，命令仍确认)"
+        case .defaultAsk: return "逐步询问 (Default · 按官方规则每次编辑/命令均询问)"
+        case .plan: return "仅规划 (Plan · 只读调研并制定计划，不执行修改)"
+        }
+    }
+
+    public var descriptionEn: String {
+        switch self {
+        case .auto: return "Auto (Approve edits and safe commands; ask on risky actions)"
+        case .acceptEdits: return "Accept Edits (Approve edits in workspace; ask on commands)"
+        case .defaultAsk: return "Default (Ask before edits and commands)"
+        case .plan: return "Plan (Plan carefully without executing edits)"
+        }
+    }
+}
+
 /// Global non-sensitive configuration stored at `<PiTaskData>/pitask.json`.
 public struct PiTaskConfig: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
@@ -78,6 +122,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var piBinaryPath: String
     public var agyBinaryPath: String
     public var agyAutoApprovePermissions: Bool
+    public var agyDefaultMode: ACPPermissionMode
     public var subtaskDispatchMode: SubtaskDispatchMode
     public var defaultWakePolicy: WakePolicy
     public var wakeDebounceMs: Int
@@ -99,6 +144,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case piBinaryPath = "pi_binary_path"
         case agyBinaryPath = "agy_binary_path"
         case agyAutoApprovePermissions = "agy_auto_approve_permissions"
+        case agyDefaultMode = "agy_default_mode"
         case subtaskDispatchMode = "subtask_dispatch_mode"
         case defaultWakePolicy = "default_wake_policy"
         case wakeDebounceMs = "wake_debounce_ms"
@@ -121,6 +167,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         piBinaryPath: String = "pi",
         agyBinaryPath: String = "agy",
         agyAutoApprovePermissions: Bool = false,
+        agyDefaultMode: ACPPermissionMode = .auto,
         subtaskDispatchMode: SubtaskDispatchMode = .confirm,
         defaultWakePolicy: WakePolicy = .onAttention,
         wakeDebounceMs: Int = 3000,
@@ -142,6 +189,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.piBinaryPath = piBinaryPath
         self.agyBinaryPath = agyBinaryPath
         self.agyAutoApprovePermissions = agyAutoApprovePermissions
+        self.agyDefaultMode = agyDefaultMode
         self.subtaskDispatchMode = subtaskDispatchMode
         self.defaultWakePolicy = defaultWakePolicy
         self.wakeDebounceMs = wakeDebounceMs
@@ -170,6 +218,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         piBinaryPath = (try? c.decode(String.self, forKey: .piBinaryPath)) ?? "pi"
         agyBinaryPath = (try? c.decode(String.self, forKey: .agyBinaryPath)) ?? "agy"
         agyAutoApprovePermissions = (try? c.decode(Bool.self, forKey: .agyAutoApprovePermissions)) ?? false
+        agyDefaultMode = (try? c.decode(ACPPermissionMode.self, forKey: .agyDefaultMode)) ?? .auto
         subtaskDispatchMode = (try? c.decode(SubtaskDispatchMode.self, forKey: .subtaskDispatchMode)) ?? .confirm
         defaultWakePolicy = (try? c.decode(WakePolicy.self, forKey: .defaultWakePolicy)) ?? .onAttention
         wakeDebounceMs = (try? c.decode(Int.self, forKey: .wakeDebounceMs)) ?? 3000

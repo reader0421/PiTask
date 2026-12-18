@@ -79,4 +79,24 @@ struct StreamTimelineRowTests {
         #expect(summary.characterCount == longReport.count)
         #expect(summary.lineCount >= 5)
     }
+
+    @Test func foldsACPIntermediateToolsAndMultilineCommands() {
+        let thought = StreamTimelineEntry.message(id: "t1", segmentIndex: 1, role: "assistant", text: "", thinking: "Checking schemas", images: [], timestamp: "")
+        let chain = [
+            thought,
+            tool("File README.md", "acp-1"),
+            tool("MCP Tool dbx_list_connections", "acp-2"),
+            tool("MCP Tool dbx_query", "acp-3"),
+            tool("Run update_steps", "acp-4"),
+            tool("git -C /tmp/repo status -sb", "acp-5"),
+            tool("for repo in a b; do\n  echo \"$repo\"\ndone", "acp-6"),
+            tool("pitask_checkpoint", "cp-1"),
+        ]
+        let rows = StreamTimelineRow.make(from: chain)
+        #expect(rows.count == 2)
+        #expect(rows[0].range == 0..<7)
+        #expect(rows[0].thoughts == 1)
+        #expect(rows[0].tools == ["read": 1, "mcp": 2, "step": 1, "bash": 2])
+        #expect(rows[1].range == 7..<8)
+    }
 }

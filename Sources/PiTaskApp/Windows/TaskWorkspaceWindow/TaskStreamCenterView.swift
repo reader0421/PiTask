@@ -870,6 +870,46 @@ struct TaskStreamCenterView: View {
                         PiThinkingPickerPopover(appState: appState, taskId: taskId, isPresented: $showThinkingPopover)
                     }
 
+                    // Official ACP Permission Mode Pill (Auto / Accept Edits / Ask / Plan)
+                    if appState.runtimeKind(for: taskId) == .agyACP {
+                        let activeMode = appState.effectiveACPPermissionMode(for: taskId)
+                        let skipAll = appState.config.agyAutoApprovePermissions
+                        Menu {
+                            ForEach(ACPPermissionMode.allCases, id: \.rawValue) { mode in
+                                Button {
+                                    appState.setACPPermissionMode(mode, for: taskId)
+                                } label: {
+                                    Label(
+                                        L10n.t(mode.descriptionZh, mode.descriptionEn),
+                                        systemImage: activeMode == mode ? "checkmark" : "shield.lefthalf.filled"
+                                    )
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: skipAll ? "shield.slash" : "shield.lefthalf.filled")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(skipAll ? PiTaskTheme.warnColor : (activeMode == .auto ? PiTaskTheme.accent : .secondary))
+                                Text(skipAll ? L10n.t("全跳过", "Skip All") : L10n.t(activeMode.shortTitleZh, activeMode.shortTitleEn))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(PiTaskTheme.surfaceElevated.opacity(0.65), in: Capsule())
+                            .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help(L10n.t(
+                            "ACP 官方审批策略：推荐「智能自动 (Auto)」自动放行工作区编辑与安全命令，仅高危操作确认",
+                            "ACP Permission Mode: Auto approves workspace edits and safe commands"
+                        ))
+                    }
+
                     // Slash Commands & Skills Picker Pill (only for runtimes supporting slash commands)
                     if appState.runtimeKind(for: taskId).supportsSlashCommands {
                         Button {

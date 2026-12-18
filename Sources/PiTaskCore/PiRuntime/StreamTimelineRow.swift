@@ -7,16 +7,72 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
     public private(set) var runningTool: String?
     public var isGroup: Bool { range.count > 1 }
 
+    public static func classifyActivityBucket(_ toolName: String) -> String? {
+        let trimmed = toolName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("pitask_") else { return nil }
+        let lower = trimmed.lowercased()
+
+        switch lower {
+        case "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+             "list_dir", "find_by_name", "grep_search", "search":
+            return "read"
+        case "edit", "edit_file", "replace_file_content", "multi_replace_file_content":
+            return "edit"
+        case "write", "write_file", "write_to_file", "create_file":
+            return "write"
+        case "bash", "run_command", "command_status", "send_command_input", "kill_command":
+            return "bash"
+        case "call_mcp_tool", "list_resources", "read_resource":
+            return "mcp"
+        case "update_steps", "update_focus", "search_web", "read_url_content",
+             "invoke_subagent", "manage_subagents", "manage_task", "send_message",
+             "schedule", "run_workflow":
+            return "step"
+        default:
+            break
+        }
+
+        if trimmed.contains("\n") {
+            return "bash"
+        }
+
+        for prefix in ["file ", "read ", "view ", "list ", "search ", "grep ", "find "] where lower.hasPrefix(prefix) {
+            return "read"
+        }
+        for prefix in ["edit ", "patch ", "replace "] where lower.hasPrefix(prefix) {
+            return "edit"
+        }
+        for prefix in ["write ", "create file "] where lower.hasPrefix(prefix) {
+            return "write"
+        }
+        for prefix in ["mcp tool ", "mcp_", "mcp__"] where lower.hasPrefix(prefix) {
+            return "mcp"
+        }
+        for prefix in [
+            "terminal ", "command ", "execute ", "shell ",
+            "git ", "for ", "while ", "if ", "cd ", "ls ", "cat ", "head ", "tail ",
+            "rg ", "sed ", "awk ", "python", "node ", "npm ", "npx ", "pnpm ", "yarn ",
+            "swift ", "xcodebuild ", "cargo ", "go ", "php ", "composer ",
+            "curl ", "wget ", "echo ", "printf ", "mkdir ", "rm ", "cp ", "mv ", "chmod ",
+            "sh ", "bash ", "zsh ", "docker ", "kubectl ", "make ", "cmake ",
+            "wb ", "pitask ", "/bin/", "/usr/", "./", "~/",
+        ] where lower.hasPrefix(prefix) {
+            return "bash"
+        }
+        for prefix in ["run ", "web ", "fetch ", "subagent "] where lower.hasPrefix(prefix) {
+            return "step"
+        }
+        return nil
+    }
+
     private static func step(_ entry: StreamTimelineEntry) -> (segment: Int, tool: String?, running: Bool)? {
         switch entry {
         case let .message(_, segment, "assistant", text, thinking, images, _)
             where images.isEmpty && !thinking.isEmpty && text.allSatisfy(\.isWhitespace):
             return (segment, nil, false)
         case let .toolActivity(_, segment, name, summary, false, false, images, _) where images.isEmpty:
-            switch name {
-            case "read", "write", "edit", "bash": return (segment, name, summary == "Running…")
-            default: return nil
-            }
+            guard let bucket = classifyActivityBucket(name) else { return nil }
+            return (segment, bucket, summary == "Running…")
         default: return nil
         }
     }

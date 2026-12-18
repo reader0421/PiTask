@@ -67,6 +67,8 @@ public actor ACPStreamSession: AgentStreamDriver {
     private var currentModelId: String = ""
     private var usesConfigOptionModel = false
     private var currentThinkingLevel: ThinkingLevel = .medium
+    private var currentPermissionMode: ACPPermissionMode
+    private var desiredPermissionMode: ACPPermissionMode
     private var availableModels: [PiModelInfo] = []
     private var availableThinkingLevels: [ThinkingLevel] = []
 
@@ -95,6 +97,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         segmentStore: StreamSegmentStore,
         agyBinary: String = "agy",
         autoApprovePermissions: Bool = false,
+        defaultPermissionMode: ACPPermissionMode = .auto,
         autoWakeMaxTurns: Int = 30,
         pitaskBinPath: String? = nil,
         initialSystemPromptAppend: String? = nil,
@@ -111,6 +114,8 @@ public actor ACPStreamSession: AgentStreamDriver {
         self.segmentStore = segmentStore
         self.agyBinary = agyBinary
         self.autoApprovePermissions = autoApprovePermissions
+        self.currentPermissionMode = defaultPermissionMode
+        self.desiredPermissionMode = defaultPermissionMode
         self.autoWakeMaxTurns = autoWakeMaxTurns
         self.pitaskBinPath = pitaskBinPath
         self.initialSystemPromptAppend = initialSystemPromptAppend
@@ -338,6 +343,9 @@ public actor ACPStreamSession: AgentStreamDriver {
             "cwd": .string(taskWorkingDirectory.path),
             "mcpServers": .array(mcpServers),
         ]
+        if !additionalDirectories.isEmpty {
+            params["additionalDirectories"] = .array(additionalDirectories.map(JSONValue.string))
+        }
         if let appendPrompt = initialSystemPromptAppend, !appendPrompt.isEmpty {
             if supportsSystemPromptAppend {
                 params["_meta"] = .object([
@@ -371,7 +379,10 @@ public actor ACPStreamSession: AgentStreamDriver {
         }
         self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
 
-        // Apply creation-time model / thinking preferences if requested
+        // Apply creation-time model / thinking / permission mode preferences
+        if currentPermissionMode != desiredPermissionMode {
+            try? await setPermissionMode(desiredPermissionMode)
+        }
         if let launch = initialLaunchOptions {
             if let model = launch.model, !model.isEmpty, model != currentModelId {
                 _ = try? await setModel(provider: launch.provider ?? "antigravity", modelId: model)
@@ -398,13 +409,20 @@ public actor ACPStreamSession: AgentStreamDriver {
         defer { isReplayingHistory = false }
 
         do {
-            let result = try await sendRPCRequest(method: method, params: .object([
+            var resumeParams: [String: JSONValue] = [
                 "sessionId": .string(externalSessionId),
                 "cwd": .string(taskWorkingDirectory.path),
                 "mcpServers": .array(mcpServers),
-            ]))
+            ]
+            if !additionalDirectories.isEmpty {
+                resumeParams["additionalDirectories"] = .array(additionalDirectories.map(JSONValue.string))
+            }
+            let result = try await sendRPCRequest(method: method, params: .object(resumeParams))
             self.acpSessionId = externalSessionId
             parseSessionStateResult(result)
+            if currentPermissionMode != desiredPermissionMode {
+                try? await setPermissionMode(desiredPermissionMode)
+            }
         } catch {
             // Never silently open a brand new session and pretend resume succeeded.
             let msg = "无法恢复原 ACP 会话（\(externalSessionId)）：\(error.localizedDescription)。已保留本地历史记录，请点击「结构化接力 -> 直接兜底接力」基于最新任务简报开启新分段。"
@@ -449,6 +467,12 @@ public actor ACPStreamSession: AgentStreamDriver {
                             availableThinkingLevels = levels
                         }
                     }
+                } else if id == "mode" {
+                    if case let .string(curVal) = optObj["currentValue"],
+                       let parsedMode = ACPPermissionMode(rawValue: curVal)
+                    {
+                        currentPermissionMode = parsedMode
+                    }
                 } else if id == "model" {
                     if case let .string(curVal) = optObj["currentValue"], !curVal.isEmpty {
                         configOptionCurrentModel = curVal
@@ -473,6 +497,13 @@ public actor ACPStreamSession: AgentStreamDriver {
                     }
                 }
             }
+        }
+
+        if case let .object(modesObj) = obj["modes"],
+           case let .string(modeId) = modesObj["currentModeId"],
+           let parsedMode = ACPPermissionMode(rawValue: modeId)
+        {
+            currentPermissionMode = parsedMode
         }
 
         if !configOptionModels.isEmpty {
@@ -827,6 +858,25 @@ public actor ACPStreamSession: AgentStreamDriver {
             autoCompactionEnabled: false,
             isCompacting: false
         )
+    }
+
+    public func getPermissionMode() async -> ACPPermissionMode? {
+        currentPermissionMode
+    }
+
+    public func setPermissionMode(_ mode: ACPPermissionMode) async throws {
+        desiredPermissionMode = mode
+        if let sessionId = acpSessionId, let process, process.isRunning {
+            let result = try await sendRPCRequest(method: "session/set_config_option", params: .object([
+                "sessionId": .string(sessionId),
+                "configId": .string("mode"),
+                "value": .string(mode.rawValue),
+            ]))
+            parseSessionStateResult(result)
+            currentPermissionMode = mode
+        } else {
+            currentPermissionMode = mode
+        }
     }
 
     public func getAvailableModels() async throws -> [PiModelInfo] {

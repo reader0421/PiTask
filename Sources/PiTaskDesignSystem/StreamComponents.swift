@@ -983,10 +983,43 @@ public struct StandardToolActivityRow: View {
         self.isError = isError
     }
 
+    private var singleLineTitle: String {
+        toolName
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    private var inlinePreview: String {
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if (trimmed == "Done" || trimmed == "Completed") && singleLineTitle.count > 12 {
+            return ""
+        }
+        return trimmed.replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private var expandedText: String {
+        let isLongTitle = toolName.contains("\n") || singleLineTitle.count > 68
+        let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSubstantiveSummary = !trimmedSummary.isEmpty
+            && !(trimmedSummary == "Done" && !isLongTitle)
+            && !(trimmedSummary == "Completed" && !isLongTitle)
+        if isLongTitle && hasSubstantiveSummary {
+            return "\(toolName)\n\n---\n\(trimmedSummary)"
+        }
+        if isLongTitle {
+            return toolName
+        }
+        return hasSubstantiveSummary ? trimmedSummary : ""
+    }
+
     public var body: some View {
+        let expandPayload = expandedText
+        let preview = inlinePreview
         VStack(alignment: .leading, spacing: 3) {
             Button {
-                if !summary.isEmpty {
+                if !expandPayload.isEmpty {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         expanded.toggle()
                     }
@@ -1004,17 +1037,20 @@ public struct StandardToolActivityRow: View {
                             .frame(width: 4, height: 4)
                             .frame(width: 14, alignment: .center)
                     }
-                    Text(toolName)
+                    Text(singleLineTitle)
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(isError ? PiTaskTheme.errorColor : .secondary)
-                    if !summary.isEmpty {
-                        Text(summary.replacingOccurrences(of: "\n", with: " "))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if !preview.isEmpty {
+                        Text(preview)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     Spacer(minLength: 4)
-                    if !summary.isEmpty {
+                    if !expandPayload.isEmpty {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundStyle(.quaternary)
@@ -1025,15 +1061,15 @@ public struct StandardToolActivityRow: View {
             }
             .buttonStyle(.plain)
 
-            if expanded && !summary.isEmpty {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    Text(summary)
+            if expanded && !expandPayload.isEmpty {
+                ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                    Text(expandPayload)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .padding(6)
                 }
-                .frame(maxHeight: 160)
+                .frame(maxHeight: 180)
                 .background(Color.primary.opacity(0.03))
                 .clipShape(RoundedRectangle(cornerRadius: 5))
                 .padding(.leading, 14)
