@@ -509,6 +509,18 @@ public final class StreamSegmentStore: Sendable {
                 let text: String = { if case let .string(s) = obj["text"] { return s }; return "" }()
                 let thinking: String = { if case let .string(s) = obj["thinking"] { return s }; return "" }()
                 guard !text.isEmpty || !thinking.isEmpty else { return nil }
+                if thinking.isEmpty, let completionTitle = CodexDirectiveParser.parseStandaloneCompletion(text) {
+                    return .toolActivity(
+                        id: entryId,
+                        segmentIndex: segmentIndex,
+                        toolName: "Browser",
+                        summary: completionTitle,
+                        isPiTaskTool: false,
+                        isError: false,
+                        images: [],
+                        timestamp: ts
+                    )
+                }
                 return .message(id: entryId, segmentIndex: segmentIndex, role: "assistant", text: text, thinking: thinking, images: [], timestamp: ts)
             case "error":
                 let text: String = { if case let .string(s) = obj["text"] { return s }; return "" }()
@@ -1044,18 +1056,59 @@ public final class StreamSegmentStore: Sendable {
 
     static func unwrapMCPEnvelopeIfNeeded(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("{"),
-              trimmed.contains("\"content\""),
-              let data = trimmed.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let content = dict["content"] as? [[String: Any]]
-        else {
+        guard trimmed.hasPrefix("{") else { return text }
+
+        if let data = trimmed.data(using: .utf8),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            if let content = dict["content"] as? [[String: Any]] {
+                let texts = content.compactMap { entry -> String? in
+                    guard let t = entry["text"] as? String, !t.isEmpty else { return nil }
+                    return t
+                }
+                if !texts.isEmpty {
+                    return texts.joined(separator: "\n")
+                }
+                let imageCount = content.filter { ($0["type"] as? String) == "image" }.count
+                if imageCount > 0 {
+                    return imageCount == 1 ? "Image" : "Image ×\(imageCount)"
+                }
+            }
+
+            if let meta = dict["_meta"] as? [String: Any] {
+                var stripped = dict
+                stripped.removeValue(forKey: "_meta")
+                if let content = stripped["content"] as? [[String: Any]], content.isEmpty {
+                    stripped.removeValue(forKey: "content")
+                }
+                if !stripped.isEmpty,
+                   let cleanData = try? JSONSerialization.data(withJSONObject: stripped, options: [.sortedKeys]),
+                   let cleanStr = String(data: cleanData, encoding: .utf8),
+                   cleanStr != "{}"
+                {
+                    return cleanStr
+                }
+                if let ms = meta["codex/nodeReplExecutionDurationMs"] as? NSNumber {
+                    return "Done (\(ms.intValue)ms)"
+                }
+                return "Done"
+            }
+
             return text
         }
-        let texts = content.compactMap { entry -> String? in
-            guard let t = entry["text"] as? String, !t.isEmpty else { return nil }
-            return t
+
+        // Handle persisted MCP tool summaries truncated at 240 chars before closing JSON brace
+        if trimmed.hasPrefix("{\"_meta\":") {
+            let marker = "\"codex/nodeReplExecutionDurationMs\":"
+            if let range = trimmed.range(of: marker) {
+                let digits = trimmed[range.upperBound...].prefix(while: \.isNumber)
+                if !digits.isEmpty {
+                    return "Done (\(digits)ms)"
+                }
+            }
+            return "Done"
         }
-        return texts.isEmpty ? text : texts.joined(separator: "\n")
+
+        return text
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import PiTaskCore
 import SwiftUI
 
 /// Pure native SwiftUI streaming Markdown renderer modeled after Claude Desktop / ChatGPT / Codex:
@@ -71,6 +72,7 @@ public struct StreamingMarkdownView: View {
         case prose(String)
         case code(language: String, code: String, isStreamingIncomplete: Bool)
         case table(headers: [String], alignments: [TableColumnAlignment], rows: [[String]])
+        case directive(icon: String, title: String, detail: String?)
     }
 
     enum TableColumnAlignment: Equatable {
@@ -194,6 +196,12 @@ public struct StreamingMarkdownView: View {
                 flushProse()
                 let indent = leadingIndentLevel(of: line)
                 blocks.append(.bullet(indent: indent, text: String(trimmed.dropFirst(2))))
+            } else if let directive = CodexDirectiveParser.parseLine(trimmed) {
+                flushProse()
+                let info = CodexDirectiveParser.renderInfo(for: directive)
+                blocks.append(.directive(icon: info.icon, title: info.title, detail: info.detail))
+            } else if isStreaming && idx == lines.count - 1 && CodexDirectiveParser.isIncompleteStreamingDirectiveLine(trimmed) {
+                flushProse()
             } else if let dotIdx = trimmed.firstIndex(of: "."),
                       dotIdx != trimmed.startIndex,
                       trimmed[..<dotIdx].allSatisfy(\.isNumber),
@@ -648,6 +656,35 @@ private struct MarkdownBlockRowView: View, Equatable {
                 rows: rows,
                 baseDirectory: baseDirectory,
                 onOpenLocalPath: onOpenLocalPath
+            )
+
+        case let .directive(icon, title, detail):
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(icon == "checkmark.circle.fill" ? PiTaskTheme.okColor : PiTaskTheme.accent)
+                    .padding(.top, 1.5)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                    if let detail, !detail.isEmpty {
+                        Text(verbatim: detail)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(4)
+                            .textSelection(.enabled)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(PiTaskTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
             )
         }
     }

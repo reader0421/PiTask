@@ -141,6 +141,43 @@ struct CodexRuntimeTests {
                 })
                 return
 
+            if "EXEC_BROWSER_DIRECTIVE" in prompt_text:
+                send({
+                    "method": "item/started",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {"id": "js-1", "type": "mcpToolCall", "server": "js", "tool": "js", "status": "inProgress"}
+                    }
+                })
+                send({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {
+                            "id": "js-1",
+                            "type": "mcpToolCall",
+                            "server": "js",
+                            "tool": "js",
+                            "status": "completed",
+                            "result": {
+                                "_meta": {"codex/nodeReplExecutionDurationMs": 4361, "codex/toolSurface": {"app": {"appId": "org.pitask"}}},
+                                "content": [{"type": "image", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "mimeType": "image/png"}]
+                            }
+                        }
+                    }
+                })
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-dir", "delta": '::browser-complete{title="已完成复核用量与工具卡片"}'}
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+                })
+                return
+
             if "WAIT_FOR_STEER" in prompt_text:
                 ev = steer_events.get(turn_id)
                 if ev:
@@ -949,6 +986,155 @@ struct CodexRuntimeTests {
         let emittedIds = completedCallIds.withLock { $0 }
         #expect(emittedIds.count == 2)
         #expect(Set(emittedIds) == Set(["mcp-1"]))
+
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 6. Codex Assistant Directives & MCP _meta Stripping
+
+    @Test("CodexDirectiveParser handles browser/code-comment/automation directives cleanly without false positives")
+    func codexDirectiveParsingAndFormatting() {
+        let browser = CodexDirectiveParser.parseLine(#"::browser-complete{title="已完成复核用量与工具卡片"}"#)
+        #expect(browser?.name == "browser-complete")
+        #expect(browser?.attributes["title"] == "已完成复核用量与工具卡片")
+        #expect(CodexDirectiveParser.parseStandaloneCompletion(#"::browser-complete{title="已完成复核用量与工具卡片"}"#) == "已完成复核用量与工具卡片")
+
+        let escaped = CodexDirectiveParser.parseLine(#"::browser-complete{title="Checked \"Usage\" \\ Panel"}"#)
+        #expect(escaped?.attributes["title"] == #"Checked "Usage" \ Panel"#)
+
+        let codeComment = CodexDirectiveParser.parseLine(#"::code-comment{title="[P2] Off-by-one" body="Loop past end" file="src/foo.ts" start=10 end=11 priority=2 confidence=0.55}"#)
+        #expect(codeComment?.name == "code-comment")
+        #expect(codeComment?.attributes["start"] == "10")
+        let renderedComment = codeComment.map(CodexDirectiveParser.renderInfo)
+        #expect(renderedComment?.icon == "text.bubble")
+        #expect(renderedComment?.detail == "src/foo.ts:10-11 — Loop past end")
+
+        let autoUpdate = CodexDirectiveParser.parseLine(#"::automation-update{mode="suggested create" name="Daily report" prompt="Summarize logs" rrule="FREQ=DAILY" status="ACTIVE"}"#)
+        #expect(autoUpdate?.name == "automation-update")
+        let renderedAuto = autoUpdate.map(CodexDirectiveParser.renderInfo)
+        #expect(renderedAuto?.title == "Daily report")
+        #expect(renderedAuto?.detail == "ACTIVE · FREQ=DAILY · Summarize logs")
+
+        #expect(CodexDirectiveParser.isIncompleteStreamingDirectiveLine("::"))
+        #expect(CodexDirectiveParser.isIncompleteStreamingDirectiveLine("::browser"))
+        #expect(CodexDirectiveParser.isIncompleteStreamingDirectiveLine(#"::browser-complete{title="正在"#))
+        #expect(!CodexDirectiveParser.isIncompleteStreamingDirectiveLine(#"::browser-complete{title="Done"}"#))
+        #expect(!CodexDirectiveParser.isIncompleteStreamingDirectiveLine("Service::edit()"))
+        #expect(!CodexDirectiveParser.isIncompleteStreamingDirectiveLine("std::vector<int>"))
+
+        #expect(CodexDirectiveParser.parseLine("Service::edit()") == nil)
+        #expect(CodexDirectiveParser.parseLine("std::vector<int>") == nil)
+        #expect(CodexDirectiveParser.parseLine("::foo{bar=1}") == nil)
+        #expect(CodexDirectiveParser.parseStandaloneCompletion("Prose line\n::browser-complete{title=\"Done\"}") == nil)
+    }
+
+    @Test("Codex converts ::browser-complete to Browser step and strips raw MCP _meta envelopes")
+    func codexBrowserCompleteAndMCPMetaStripping() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let project = try env.projects.create(slug: "codex-dir", name: "Codex Directive Test")
+        let task = try env.tasks.createTask(
+            title: "Verify Browser Directive",
+            projectId: project.id,
+            projectSlug: project.slug,
+            launch: TaskLaunchOptions(runtime: .codexAppServer)
+        )
+
+        let mockCodex = try writeMockCodexScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+
+        let toolEvents = CodexLockedBox<[(name: String, summary: String)]>([])
+        let messageTexts = CodexLockedBox<[String]>([])
+        let ended = CodexLockedBox(false)
+        let stream = await manager.subscribe()
+        let collector = Task {
+            for await ev in stream {
+                switch ev {
+                case let .toolCompleted(tid, _, name, _, _, resultText, _) where tid == task.id:
+                    toolEvents.withLock { $0.append((name: name, summary: resultText)) }
+                case let .messageCompleted(tid, role, text, _, _) where tid == task.id && role == "assistant":
+                    messageTexts.withLock { $0.append(text) }
+                case let .agentEnded(tid, _, _, _) where tid == task.id:
+                    ended.withLock { $0 = true }
+                    return
+                default:
+                    break
+                }
+            }
+        }
+
+        _ = try await manager.prompt(taskId: task.id, message: "EXEC_BROWSER_DIRECTIVE")
+        for _ in 0..<80 {
+            if ended.withLock({ $0 }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await collector.value
+
+        let liveTools = toolEvents.withLock { $0 }
+        #expect(liveTools.contains { $0.name == "MCP Tool js" && $0.summary == "Image" })
+        #expect(liveTools.contains { $0.name == "Browser" && $0.summary == "已完成复核用量与工具卡片" })
+        #expect(!liveTools.contains { $0.summary.contains("\"_meta\"") })
+        #expect(messageTexts.withLock { $0 }.allSatisfy { !$0.contains("::browser-complete") })
+
+        // Verify persisted timeline and backward compatibility with previously saved raw _meta / ::browser-complete entries
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let seg = try #require(try segStore.activeSegment(taskId: task.id))
+        try segStore.appendACPEvent(
+            to: seg,
+            kind: "tool_activity",
+            id: "legacy-meta-1",
+            payload: [
+                "tool_name": .string("MCP Tool js"),
+                "summary": .string(#"{"_meta":{"codex/nodeReplExecutionDurationMs":5386,"codex/toolSurface":{"app":{"appId":"org.pit"#),
+                "is_pitask_tool": .bool(false),
+                "is_error": .bool(false),
+            ],
+            eventType: "pitask_codex_event"
+        )
+        try segStore.appendACPEvent(
+            to: seg,
+            kind: "assistant_message",
+            id: "legacy-dir-1",
+            payload: [
+                "text": .string(#"::browser-complete{title="已核对 Codex 实时用量显示"}"#),
+                "thinking": .string(""),
+            ],
+            eventType: "pitask_codex_event"
+        )
+
+        let spliced = try segStore.loadSplicedTimeline(taskId: task.id)
+        let hasLegacyConvertedBrowser = spliced.contains { entry in
+            if case let .toolActivity(_, _, name, summary, false, false, _, _) = entry {
+                return name == "Browser" && summary == "已核对 Codex 实时用量显示"
+            }
+            return false
+        }
+        let hasLegacyCleanedMeta = spliced.contains { entry in
+            if case let .toolActivity(_, _, name, summary, false, false, _, _) = entry {
+                return name == "MCP Tool js" && summary == "Done (5386ms)"
+            }
+            return false
+        }
+        let hasRawDirectiveProse = spliced.contains { entry in
+            if case let .message(_, _, "assistant", text, _, _, _) = entry {
+                return text.contains("::browser-complete")
+            }
+            return false
+        }
+        #expect(hasLegacyConvertedBrowser)
+        #expect(hasLegacyCleanedMeta)
+        #expect(!hasRawDirectiveProse)
+
+        let rows = StreamTimelineRow.make(from: spliced)
+        #expect(rows.count == 2)
+        #expect(rows[0].range.count == 1) // user message
+        #expect(rows[1].isGroup)
+        #expect(rows[1].tools["mcp"] == 2)
+        #expect(rows[1].tools["step"] == 2)
 
         await manager.shutdownAll()
     }

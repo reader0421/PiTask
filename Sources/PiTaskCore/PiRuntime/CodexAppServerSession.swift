@@ -1771,6 +1771,62 @@ public actor CodexAppServerSession: AgentStreamDriver {
         turnStreamedText = false
         pendingTurnUsagePayload = nil
         guard !finalText.isEmpty || !finalThinking.isEmpty else { return "" }
+
+        if let completionTitle = CodexDirectiveParser.parseStandaloneCompletion(finalText) {
+            if !finalThinking.isEmpty {
+                let thinkEntryId = "asst-\(UUID().uuidString.prefix(8))"
+                let thinkTs = ISO8601Clock.nowString()
+                var thinkPayload: [String: JSONValue] = [
+                    "text": .string(""),
+                    "thinking": .string(finalThinking),
+                ]
+                if let turnUsage {
+                    thinkPayload["usage"] = .object(turnUsage)
+                }
+                try? segmentStore.appendACPEvent(
+                    to: segment,
+                    kind: "assistant_message",
+                    id: thinkEntryId,
+                    payload: thinkPayload,
+                    timestamp: thinkTs,
+                    eventType: "pitask_codex_event"
+                )
+            }
+            // Clear live streaming text/thinking buffers and sync latest usage without appending a prose bubble.
+            await onEvent(.messageCompleted(
+                taskId: taskId,
+                role: "assistant",
+                text: "",
+                thinking: finalThinking,
+                usage: lastUsage
+            ))
+
+            let callId = "browser-\(UUID().uuidString.prefix(8))"
+            try? segmentStore.appendACPEvent(
+                to: segment,
+                kind: "tool_activity",
+                id: "tool-\(callId)",
+                payload: [
+                    "tool_name": .string("Browser"),
+                    "summary": .string(completionTitle),
+                    "is_pitask_tool": .bool(false),
+                    "is_error": .bool(false),
+                ],
+                timestamp: ISO8601Clock.nowString(),
+                eventType: "pitask_codex_event"
+            )
+            await onEvent(.toolCompleted(
+                taskId: taskId,
+                toolCallId: callId,
+                toolName: "Browser",
+                isPiTaskTool: false,
+                isError: false,
+                resultText: completionTitle,
+                images: []
+            ))
+            return ""
+        }
+
         let entryId = "asst-\(UUID().uuidString.prefix(8))"
         let ts = ISO8601Clock.nowString()
         var payload: [String: JSONValue] = [
@@ -2048,12 +2104,6 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 if let unwrapped = unwrapMCPResultText(resVal), !unwrapped.isEmpty {
                     return (isErr, String(unwrapped.prefix(maxLen)))
                 }
-                if case let .object(res) = resVal,
-                   let encoded = try? CanonicalJSON.encodeCompact(JSONValue.object(res)),
-                   encoded != "{}"
-                {
-                    return (isErr, String(encoded.prefix(maxLen)))
-                }
             }
             return (isErr, isErr ? "Failed" : "Done")
 
@@ -2063,19 +2113,62 @@ public actor CodexAppServerSession: AgentStreamDriver {
     }
 
     private static func unwrapMCPResultText(_ result: JSONValue) -> String? {
-        guard case let .object(res) = result,
-              case let .array(contentArr) = res["content"]
-        else { return nil }
-        var parts: [String] = []
-        for entry in contentArr {
-            if case let .object(obj) = entry,
-               case let .string(text) = obj["text"],
-               !text.isEmpty
-            {
-                parts.append(text)
+        guard case let .object(res) = result else { return nil }
+
+        if case let .array(contentArr) = res["content"] {
+            var parts: [String] = []
+            var imageCount = 0
+            for entry in contentArr {
+                guard case let .object(obj) = entry else { continue }
+                if case let .string(text) = obj["text"], !text.isEmpty {
+                    parts.append(text)
+                } else if case let .string(kind) = obj["type"], kind == "image" {
+                    imageCount += 1
+                }
+            }
+            if !parts.isEmpty {
+                return parts.joined(separator: "\n")
+            }
+            if imageCount > 0 {
+                return imageCount == 1 ? "Image" : "Image ×\(imageCount)"
             }
         }
-        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+
+        if let structured = res["structuredContent"], structured != .null {
+            switch structured {
+            case let .string(s) where !s.isEmpty:
+                return s
+            case let .object(o) where !o.isEmpty:
+                if let encoded = try? CanonicalJSON.encodeCompact(JSONValue.object(o)), encoded != "{}" {
+                    return encoded
+                }
+            case let .array(a) where !a.isEmpty:
+                if let encoded = try? CanonicalJSON.encodeCompact(JSONValue.array(a)), encoded != "[]" {
+                    return encoded
+                }
+            default:
+                break
+            }
+        }
+
+        var cleaned = res
+        cleaned.removeValue(forKey: "_meta")
+        if case let .array(contentArr) = cleaned["content"], contentArr.isEmpty {
+            cleaned.removeValue(forKey: "content")
+        }
+        if !cleaned.isEmpty,
+           let encoded = try? CanonicalJSON.encodeCompact(JSONValue.object(cleaned)),
+           encoded != "{}"
+        {
+            return encoded
+        }
+
+        if case let .object(meta) = res["_meta"],
+           case let .number(ms) = meta["codex/nodeReplExecutionDurationMs"]
+        {
+            return "Done (\(Int(ms.rounded()))ms)"
+        }
+        return nil
     }
 
     private func extractReasoningItemText(_ item: [String: JSONValue]) -> String {

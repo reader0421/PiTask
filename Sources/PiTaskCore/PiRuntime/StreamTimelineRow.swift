@@ -30,7 +30,7 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
             return "mcp"
         case "update_steps", "update_focus", "search_web", "read_url_content",
              "invoke_subagent", "manage_subagents", "manage_task", "send_message",
-             "schedule", "run_workflow":
+             "schedule", "run_workflow", "browser":
             return "step"
         default:
             break
@@ -66,7 +66,7 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
         ] where lower.hasPrefix(prefix) {
             return "bash"
         }
-        for prefix in ["run ", "web ", "fetch ", "subagent "] where lower.hasPrefix(prefix) {
+        for prefix in ["run ", "web ", "fetch ", "subagent ", "browser "] where lower.hasPrefix(prefix) {
             return "step"
         }
         return nil

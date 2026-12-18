@@ -91,6 +91,7 @@ struct StreamTimelineRowTests {
             tool("MCP Tool dbx_list_connections", "acp-2"),
             tool("MCP Tool dbx_query", "acp-3"),
             tool("Run update_steps", "acp-4"),
+            tool("Browser", "codex-browser-1"),
             tool("git -C /tmp/repo status -sb", "acp-5"),
             tool("for repo in a b; do\n  echo \"$repo\"\ndone", "acp-6"),
             tool("mysql -e \"SELECT 1\" && wc -l foo.txt", "acp-7"),
@@ -98,11 +99,12 @@ struct StreamTimelineRowTests {
         ]
         let rows = StreamTimelineRow.make(from: chain)
         #expect(rows.count == 2)
-        #expect(rows[0].range == 0..<8)
+        #expect(rows[0].range == 0..<9)
         #expect(rows[0].thoughts == 1)
-        #expect(rows[0].tools == ["read": 1, "mcp": 2, "step": 1, "bash": 3])
-        #expect(rows[1].range == 8..<9)
+        #expect(rows[0].tools == ["read": 1, "mcp": 2, "step": 2, "bash": 3])
+        #expect(rows[1].range == 9..<10)
         #expect(StreamTimelineRow.classifyActivityBucket("grep -rn \"x\" /tmp && ls -la /tmp") == "bash")
+        #expect(StreamTimelineRow.classifyActivityBucket("Browser") == "step")
         #expect(StreamTimelineRow.classifyActivityBucket("other") == nil)
 
         // Running tool tracking for unified live rolling ticker
