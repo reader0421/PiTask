@@ -195,7 +195,7 @@ struct MarkdownReaderWindowView: View {
                     "\(doc.taskTitle) · \(summary.characterCount) chars · \(summary.lineCount) lines"
                 )
                 let subtitle = isPinned
-                    ? baseSubtitle + L10n.t(" · 已定住置顶", " · Pinned")
+                    ? baseSubtitle + L10n.t(" · 窗口置顶", " · On Top")
                     : baseSubtitle
 
                 PiTaskWindowHeader(
@@ -227,14 +227,14 @@ struct MarkdownReaderWindowView: View {
                         }
                     } label: {
                         Label(
-                            isPinned ? L10n.t("已定住", "Pinned") : L10n.t("定住", "Pin"),
+                            isPinned ? L10n.t("已置顶", "On Top") : L10n.t("窗口置顶", "Always on Top"),
                             systemImage: isPinned ? "pin.fill" : "pin"
                         )
                     }
                     .buttonStyle(MarkdownReaderPinButtonStyle(isPinned: isPinned))
                     .help(isPinned
-                          ? L10n.t("已定住（内容锁定且窗口置顶），点击取消置顶", "Pinned (content frozen & floating on top). Click to unpin.")
-                          : L10n.t("定住此窗口：锁定当前内容并置顶悬浮，不受后续对话影响", "Pin window: freeze current content & float on top while chatting"))
+                          ? L10n.t("当前窗口已置顶，点击取消置顶", "Window is floating on top. Click to unpin.")
+                          : L10n.t("将此阅读窗口置顶显示，方便边看文档边在主窗口对话", "Keep this reader window floating on top while chatting"))
 
                     Button {
                         showRawSource.toggle()
@@ -302,6 +302,14 @@ struct MarkdownReaderWindowView: View {
                     subtitle: L10n.t("请从任务对话流中重新点击 Markdown 文档入口打开。", "Open a Markdown document entry from the task stream."),
                     accent: PiTaskTheme.accent
                 )
+            }
+        }
+        .onChange(of: isCurrentlyStreaming) { wasStreaming, nowStreaming in
+            if wasStreaming, !nowStreaming, frozenSnapshot == nil {
+                let finalized = resolvedMarkdown
+                if !finalized.isEmpty {
+                    frozenSnapshot = finalized
+                }
             }
         }
         .onDisappear {
