@@ -129,6 +129,7 @@ struct TaskStreamCenterView: View {
                                     hiddenRowCount: hiddenRowCount,
                                     lastContextBoundaryIndex: lastContextBoundaryIndex,
                                     highlightedEntryId: highlightedEntryId,
+                                    isStreamRunning: status == .running,
                                     onLoadEarlier: {
                                         let anchorId = visibleRows.first.map { timeline[$0.range.lowerBound].id }
                                         follow.browseHistory()
@@ -176,6 +177,19 @@ struct TaskStreamCenterView: View {
                                 )
                                 .equatable()
 
+                                let liveRunningActivity: LiveRunningActivity? = {
+                                    guard status == .running, let lastRow = visibleRows.last, lastRow.runningCount > 0 else {
+                                        return nil
+                                    }
+                                    let bucket = lastRow.runningTool ?? "step"
+                                    let rawTitle = lastRow.runningToolName ?? bucket
+                                    return LiveRunningActivity(
+                                        bucket: bucket,
+                                        title: StreamTimelineRow.singleLineActivityTitle(rawTitle),
+                                        count: lastRow.runningCount
+                                    )
+                                }()
+
                                 // Live streaming assistant turn (isolated so 30fps deltas do not re-evaluate history)
                                 LiveAssistantStreamView(
                                     appState: appState,
@@ -183,6 +197,7 @@ struct TaskStreamCenterView: View {
                                     taskDir: brief.taskDir,
                                     status: status,
                                     liveTopGap: liveTopGap,
+                                    liveRunningActivity: liveRunningActivity,
                                     onPreviewImage: { title, img, path in
                                         previewImageItem = MediaPreviewItem(title: title, image: img, filePath: path)
                                     },
@@ -1471,51 +1486,149 @@ private struct StreamEmptyPlaceholderView: View {
     }
 }
 
+private struct LiveRunningActivity: Equatable {
+    let bucket: String
+    let title: String
+    let count: Int
+}
+
 private struct LiveAssistantStreamView: View {
     @Bindable var appState: PiTaskAppState
     let taskId: String
     let taskDir: String
     let status: TaskStreamStatus
     let liveTopGap: CGFloat
+    let liveRunningActivity: LiveRunningActivity?
     let onPreviewImage: (_ title: String, _ image: NSImage, _ filePath: String?) -> Void
     let onOpenLocalPath: (_ path: String, _ line: Int?) -> Void
     let onOpenMarkdownReader: (_ liveText: String) -> Void
 
+    @State private var showLiveThinkingDetail = false
+
+    private static func latestThinkingLine(from raw: String) -> String {
+        let lines = raw.components(separatedBy: .newlines)
+        for line in lines.reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            var stripped = trimmed
+            while let first = stripped.first, first == "#" || first == "*" || first == "-" || first == ">" {
+                stripped.removeFirst()
+                stripped = stripped.trimmingCharacters(in: .whitespaces)
+            }
+            let single = StreamTimelineRow.singleLineActivityTitle(stripped.isEmpty ? trimmed : stripped, maxLength: 180)
+            if !single.isEmpty { return single }
+        }
+        return L10n.t("正在思考…", "Thinking…")
+    }
+
     var body: some View {
         let liveText = appState.streamingTextByTask[taskId] ?? ""
         let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
-        if status == .running || !liveText.isEmpty || !liveThinking.isEmpty {
+        if status == .running || !liveText.isEmpty || !liveThinking.isEmpty || liveRunningActivity != nil {
             let shouldCollapse = !liveText.isEmpty && LongMarkdownDocumentPolicy.shouldCollapse(liveText)
             VStack(alignment: .leading, spacing: 6) {
-                if !liveThinking.isEmpty {
-                    ThinkingBlockView(thinking: liveThinking)
-                }
-                if shouldCollapse {
-                    LongMarkdownEntryCard(
-                        text: liveText,
-                        isStreaming: status == .running,
-                        onOpenReader: { onOpenMarkdownReader(liveText) },
-                        onCopyMarkdown: {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(liveText, forType: .string)
+                if !liveText.isEmpty {
+                    if !liveThinking.isEmpty {
+                        ThinkingBlockView(thinking: liveThinking)
+                    }
+                    if shouldCollapse {
+                        LongMarkdownEntryCard(
+                            text: liveText,
+                            isStreaming: status == .running,
+                            onOpenReader: { onOpenMarkdownReader(liveText) },
+                            onCopyMarkdown: {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(liveText, forType: .string)
+                            }
+                        )
+                    } else {
+                        StreamingMarkdownView(
+                            liveText,
+                            baseDirectory: taskDir,
+                            isStreaming: status == .running,
+                            onPreviewImage: onPreviewImage,
+                            onOpenLocalPath: onOpenLocalPath
+                        )
+                    }
+                    if status == .running {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text(L10n.t("正在生成…", "Generating…"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
                         }
-                    )
-                } else if !liveText.isEmpty {
-                    StreamingMarkdownView(
-                        liveText,
-                        baseDirectory: taskDir,
-                        isStreaming: status == .running,
-                        onPreviewImage: onPreviewImage,
-                        onOpenLocalPath: onOpenLocalPath
-                    )
-                }
-                if status == .running {
+                        .padding(.top, 2)
+                    }
+                } else if let active = liveRunningActivity {
+                    HStack(spacing: 7) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(active.bucket == "step" ? L10n.t("步骤", "step") : active.bucket)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(PiTaskTheme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(PiTaskTheme.accent.opacity(0.12), in: Capsule())
+                        Text(verbatim: active.title)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .id(active.title)
+                        Spacer(minLength: 4)
+                        if active.count > 1 {
+                            Text("+\(active.count - 1)")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                } else if !liveThinking.isEmpty {
+                    let headline = Self.latestThinkingLine(from: liveThinking)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            showLiveThinkingDetail.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            if status == .running {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(L10n.t("思考", "Thinking"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(PiTaskTheme.surfaceElevated, in: Capsule())
+                            Text(verbatim: headline)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(showLiveThinkingDetail ? 90 : 0))
+                        }
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if showLiveThinkingDetail {
+                        ThinkingBlockView(thinking: liveThinking)
+                    }
+                } else if status == .running {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.mini)
-                        Text(liveText.isEmpty
-                             ? (appState.retryProgressByTask[taskId].map { L10n.t("Pi 正在自动重试 \($0)…", "Pi retrying \($0)…") } ?? L10n.t("正在思考…", "Thinking…"))
-                             : L10n.t("正在生成…", "Generating…"))
+                        Text(appState.retryProgressByTask[taskId].map { L10n.t("Pi 正在自动重试 \($0)…", "Pi retrying \($0)…") } ?? L10n.t("正在思考…", "Thinking…"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
@@ -1538,6 +1651,7 @@ private struct TimelineHistoryRowsView: View, Equatable {
     let hiddenRowCount: Int
     let lastContextBoundaryIndex: Int?
     let highlightedEntryId: String?
+    let isStreamRunning: Bool
     let onLoadEarlier: () -> Void
     let onPreviewImage: (MediaPreviewItem) -> Void
     let onOpenLocalPath: (String, Int?) -> Void
@@ -1552,6 +1666,7 @@ private struct TimelineHistoryRowsView: View, Equatable {
             && lhs.hiddenRowCount == rhs.hiddenRowCount
             && lhs.lastContextBoundaryIndex == rhs.lastContextBoundaryIndex
             && lhs.highlightedEntryId == rhs.highlightedEntryId
+            && lhs.isStreamRunning == rhs.isStreamRunning
             && lhs.visibleRows == rhs.visibleRows
             && lhs.timeline == rhs.timeline
     }
@@ -1596,6 +1711,7 @@ private struct TimelineHistoryRowsView: View, Equatable {
                 topGap: topGap,
                 isBeforeContextBoundary: isBeforeContextBoundary,
                 isHighlighted: highlightedEntryId == entry.id,
+                isLiveTail: isStreamRunning && idx == visibleRows.count - 1,
                 onPreviewImage: onPreviewImage,
                 onOpenLocalPath: onOpenLocalPath,
                 onOpenOutput: onOpenOutput,
@@ -1650,6 +1766,7 @@ private struct TimelineHistoryRowItemView: View, Equatable {
     let topGap: CGFloat
     let isBeforeContextBoundary: Bool
     let isHighlighted: Bool
+    let isLiveTail: Bool
     let onPreviewImage: (MediaPreviewItem) -> Void
     let onOpenLocalPath: (String, Int?) -> Void
     let onOpenOutput: (String?) -> Void
@@ -1664,36 +1781,40 @@ private struct TimelineHistoryRowItemView: View, Equatable {
             && lhs.topGap == rhs.topGap
             && lhs.isBeforeContextBoundary == rhs.isBeforeContextBoundary
             && lhs.isHighlighted == rhs.isHighlighted
+            && lhs.isLiveTail == rhs.isLiveTail
     }
 
     var body: some View {
-        Group {
-            if row.isGroup {
-                ExecutionSummaryRow(row: row) {
-                    ForEach(entries) { step in
-                        timelineEntryView(step)
+        let hidePureRunningTail = isLiveTail && row.runningCount > 0 && row.completedStepCount == 0
+        if !hidePureRunningTail {
+            Group {
+                if row.isGroup || (isLiveTail && row.completedStepCount > 0 && row.runningCount > 0) {
+                    ExecutionSummaryRow(row: row, hideLiveIndicator: isLiveTail) {
+                        ForEach(entries) { step in
+                            timelineEntryView(step)
+                        }
                     }
+                } else if let first = entries.first {
+                    timelineEntryView(first)
                 }
-            } else if let first = entries.first {
-                timelineEntryView(first)
             }
-        }
-        .padding(.top, topGap)
-        .padding(.leading, isBeforeContextBoundary ? 10 : 0)
-        .overlay(alignment: .leading) {
-            if isBeforeContextBoundary {
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(width: 2)
+            .padding(.top, topGap)
+            .padding(.leading, isBeforeContextBoundary ? 10 : 0)
+            .overlay(alignment: .leading) {
+                if isBeforeContextBoundary {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Color.secondary.opacity(0.22))
+                        .frame(width: 2)
+                }
             }
+            .opacity(isBeforeContextBoundary && !isHighlighted ? 0.72 : 1.0)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isHighlighted ? PiTaskTheme.accent.opacity(0.65) : Color.clear, lineWidth: 2)
+                    .padding(-4)
+            )
+            .animation(.easeOut(duration: 0.25), value: isHighlighted)
         }
-        .opacity(isBeforeContextBoundary && !isHighlighted ? 0.72 : 1.0)
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isHighlighted ? PiTaskTheme.accent.opacity(0.65) : Color.clear, lineWidth: 2)
-                .padding(-4)
-        )
-        .animation(.easeOut(duration: 0.25), value: isHighlighted)
     }
 
     @ViewBuilder

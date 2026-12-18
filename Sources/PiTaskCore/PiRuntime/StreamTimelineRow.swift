@@ -4,7 +4,11 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
     public private(set) var range: Range<Int>
     public private(set) var thoughts = 0
     public private(set) var tools: [String: Int] = [:]
+    public private(set) var completedTools: [String: Int] = [:]
     public private(set) var runningTool: String?
+    public private(set) var runningToolName: String?
+    public private(set) var runningCount = 0
+    public var completedStepCount: Int { max(0, range.count - runningCount) }
     public var isGroup: Bool { range.count > 1 }
 
     public static func classifyActivityBucket(_ toolName: String) -> String? {
@@ -68,16 +72,27 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
         return nil
     }
 
-    private static func step(_ entry: StreamTimelineEntry) -> (segment: Int, tool: String?, running: Bool)? {
+    private static func step(_ entry: StreamTimelineEntry) -> (segment: Int, tool: String?, rawName: String?, running: Bool)? {
         switch entry {
         case let .message(_, segment, "assistant", text, thinking, images, _)
             where images.isEmpty && !thinking.isEmpty && text.allSatisfy(\.isWhitespace):
-            return (segment, nil, false)
+            return (segment, nil, nil, false)
         case let .toolActivity(_, segment, name, summary, false, false, images, _) where images.isEmpty:
             guard let bucket = classifyActivityBucket(name) else { return nil }
-            return (segment, bucket, summary == "Running…")
+            return (segment, bucket, name, summary == "Running…")
         default: return nil
         }
+    }
+
+    public static func singleLineActivityTitle(_ raw: String, maxLength: Int = 240) -> String {
+        let collapsed = raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        guard collapsed.count > maxLength else { return collapsed }
+        return String(collapsed.prefix(maxLength - 1)) + "…"
     }
 
     public static func make(from entries: [StreamTimelineEntry]) -> [Self] {
@@ -90,7 +105,13 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
                 while i < entries.count, let current = step(entries[i]), current.segment == first.segment {
                     if let tool = current.tool {
                         row.tools[tool, default: 0] += 1
-                        if current.running { row.runningTool = tool }
+                        if current.running {
+                            row.runningCount += 1
+                            row.runningTool = tool
+                            row.runningToolName = current.rawName
+                        } else {
+                            row.completedTools[tool, default: 0] += 1
+                        }
                     } else {
                         row.thoughts += 1
                     }

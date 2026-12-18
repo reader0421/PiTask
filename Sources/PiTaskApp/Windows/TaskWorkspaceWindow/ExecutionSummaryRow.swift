@@ -4,14 +4,29 @@ import SwiftUI
 
 struct ExecutionSummaryRow<Steps: View>: View {
     let row: StreamTimelineRow
+    var hideLiveIndicator: Bool = false
     @ViewBuilder let steps: () -> Steps
     @State private var expanded = false
+
+    private var displayedStepCount: Int {
+        if hideLiveIndicator && row.runningCount > 0 {
+            return row.completedStepCount
+        }
+        return row.range.count
+    }
+
+    private var displayedTools: [String: Int] {
+        if hideLiveIndicator && row.runningCount > 0 {
+            return row.completedTools
+        }
+        return row.tools
+    }
 
     private var detail: String {
         var parts: [String] = []
         if row.thoughts > 0 { parts.append(L10n.t("思考 ×\(row.thoughts)", "Thinking ×\(row.thoughts)")) }
         for name in ["read", "write", "edit", "bash", "mcp", "step"] {
-            if let count = row.tools[name] {
+            if let count = displayedTools[name] {
                 let label = name == "step" ? L10n.t("步骤", "step") : name
                 parts.append("\(label) ×\(count)")
             }
@@ -32,7 +47,7 @@ struct ExecutionSummaryRow<Steps: View>: View {
                         .foregroundStyle(.tertiary)
                         .frame(width: 14, alignment: .center)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                    Text(L10n.t("执行过程 · \(row.range.count) 步", "Activity · \(row.range.count) steps"))
+                    Text(L10n.t("执行过程 · \(displayedStepCount) 步", "Activity · \(displayedStepCount) steps"))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .fixedSize()
@@ -44,7 +59,7 @@ struct ExecutionSummaryRow<Steps: View>: View {
                             .truncationMode(.tail)
                     }
                     Spacer(minLength: 4)
-                    if let tool = row.runningTool {
+                    if !hideLiveIndicator, let tool = row.runningTool {
                         Text(L10n.t("执行中 · \(tool)", "Running · \(tool)"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(PiTaskTheme.accent)

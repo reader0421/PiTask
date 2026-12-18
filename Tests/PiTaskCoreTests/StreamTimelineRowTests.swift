@@ -101,5 +101,20 @@ struct StreamTimelineRowTests {
         #expect(rows[1].range == 8..<9)
         #expect(StreamTimelineRow.classifyActivityBucket("grep -rn \"x\" /tmp && ls -la /tmp") == "bash")
         #expect(StreamTimelineRow.classifyActivityBucket("other") == nil)
+
+        // Running tool tracking for unified live rolling ticker
+        let doneRead = StreamTimelineEntry.toolActivity(
+            id: "done-1", segmentIndex: 1, toolName: "File README.md", summary: "Done",
+            isPiTaskTool: false, isError: false, images: [], timestamp: ""
+        )
+        let runningBash = tool("for a in b; do\n  echo $a\ndone", "run-1")
+        let liveRows = StreamTimelineRow.make(from: [thought, doneRead, runningBash])
+        #expect(liveRows.count == 1)
+        #expect(liveRows[0].completedStepCount == 2)
+        #expect(liveRows[0].runningCount == 1)
+        #expect(liveRows[0].runningTool == "bash")
+        #expect(liveRows[0].completedTools == ["read": 1])
+        #expect(liveRows[0].runningToolName == "for a in b; do\n  echo $a\ndone")
+        #expect(StreamTimelineRow.singleLineActivityTitle(liveRows[0].runningToolName ?? "") == "for a in b; do echo $a done")
     }
 }
