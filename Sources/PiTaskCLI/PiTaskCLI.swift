@@ -66,7 +66,7 @@ struct PiTaskCLI {
             try LogCommands.handle(parsed, env: makeEnvironment(parsed))
         case "sub", "subscribe":
             try SubscriptionCommands.handle(parsed, env: makeEnvironment(parsed))
-        case "usage":
+        case "usage", "activity":
             try HistoryCommands.handleUsage(parsed, env: makeEnvironment(parsed, initializeStorage: false))
         case "history":
             try HistoryCommands.handleHistory(parsed, env: makeEnvironment(parsed))

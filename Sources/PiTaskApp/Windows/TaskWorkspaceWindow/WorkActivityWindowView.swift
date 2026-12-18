@@ -3,9 +3,9 @@ import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
 
-private enum UsageBreakdownTab: String, CaseIterable, Identifiable {
+private enum ActivityBreakdownTab: String, CaseIterable, Identifiable {
     case daily
-    case model
+    case runtime
     case project
     case task
 
@@ -13,14 +13,14 @@ private enum UsageBreakdownTab: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .daily: return L10n.t("按天", "By Day")
-        case .model: return L10n.t("按模型", "By Model")
+        case .runtime: return L10n.t("按引擎", "By Runtime")
         case .project: return L10n.t("按项目", "By Project")
         case .task: return L10n.t("按任务", "By Task")
         }
     }
 }
 
-private enum UsageRangeOption: Int, CaseIterable, Identifiable {
+private enum ActivityRangeOption: Int, CaseIterable, Identifiable {
     case days30 = 30
     case days90 = 90
     case days180 = 180
@@ -37,32 +37,32 @@ private enum UsageRangeOption: Int, CaseIterable, Identifiable {
     }
 }
 
-struct TokenUsageWindowView: View {
+struct WorkActivityWindowView: View {
     @Bindable var appState: PiTaskAppState
     @Environment(\.openWindow) private var openWindow
 
-    @State private var report: TokenUsageReport = .empty
+    @State private var report: WorkActivityReport = .empty
     @State private var isLoading = false
-    @State private var range: UsageRangeOption = .all
-    @State private var breakdownTab: UsageBreakdownTab = .daily
+    @State private var range: ActivityRangeOption = .all
+    @State private var breakdownTab: ActivityBreakdownTab = .daily
     @State private var selectedDate: String?
     @State private var hoveredDate: String?
 
     var body: some View {
         VStack(spacing: 0) {
             PiTaskWindowHeader(
-                title: L10n.t("Token 用量统计", "Token Usage"),
-                subtitle: L10n.t("纯 Token 消耗与活跃度统计 · 按天 / 模型 / 项目 / 任务", "Local token usage & activity heatmap · By Day / Model / Project / Task"),
+                title: L10n.t("工作活跃度", "Work Activity"),
+                subtitle: L10n.t("跨引擎交互与工作节奏 · 按天 / 引擎 / 项目 / 任务", "Cross-runtime activity & rhythm · By Day / Runtime / Project / Task"),
                 module: .task
             ) {
                 HStack(spacing: 8) {
                     PiTaskSegmentedBar(
                         selection: $range,
-                        items: UsageRangeOption.allCases.map { PiTaskSegmentedItem($0, title: $0.label) },
+                        items: ActivityRangeOption.allCases.map { PiTaskSegmentedItem($0, title: $0.label) },
                         compact: true
                     )
                     Button {
-                        reloadUsage()
+                        reloadActivity()
                     } label: {
                         Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
                     }
@@ -71,10 +71,10 @@ struct TokenUsageWindowView: View {
                 }
             }
 
-            if isLoading && report.totalTokens == 0 {
+            if isLoading && report.totalTurns == 0 && report.totalToolCalls == 0 {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text(L10n.t("正在聚合本地会话 Token 记录…", "Aggregating local token usage…"))
+                    Text(L10n.t("正在聚合本地多引擎活跃记录…", "Aggregating local cross-runtime activity…"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -92,39 +92,52 @@ struct TokenUsageWindowView: View {
         }
         .background(PiTaskTheme.canvasBackground)
         .frame(minWidth: 920, minHeight: 620)
-        .onAppear { reloadUsage() }
+        .onAppear { reloadActivity() }
         .onChange(of: range) { _, _ in
             selectedDate = nil
-            reloadUsage()
+            reloadActivity()
         }
     }
 
     // MARK: - KPI Strip
 
     private var summaryKPIStrip: some View {
-        HStack(spacing: 10) {
+        let avgToolsPerTurn: String = {
+            guard report.totalTurns > 0 else { return "0.0" }
+            return String(format: "%.1f", Double(report.totalToolCalls) / Double(report.totalTurns))
+        }()
+        let primaryRuntime = report.byRuntime.first
+        let totalActions = max(1, report.totalTurns + report.totalToolCalls)
+        let primarySharePct: String = {
+            guard let primaryRuntime else { return "—" }
+            let pct = Double(primaryRuntime.actions) / Double(totalActions) * 100.0
+            return L10n.t("占比 \(String(format: "%.0f%%", pct)) · 共 \(report.byRuntime.count) 个引擎",
+                          "\(String(format: "%.0f%%", pct)) share · \(report.byRuntime.count) runtimes")
+        }()
+
+        return HStack(spacing: 10) {
             kpiCard(
-                title: L10n.t("总 Tokens", "Total Tokens"),
-                value: formatCompact(report.totalTokens),
-                subtitle: L10n.t("\(formatInt(report.totalTurns)) 轮请求", "\(formatInt(report.totalTurns)) turns"),
+                title: L10n.t("对话轮次", "Turns"),
+                value: formatInt(report.totalTurns),
+                subtitle: L10n.t("共 \(formatInt(report.activeTasks)) 个活跃任务", "\(formatInt(report.activeTasks)) active tasks"),
                 accent: PiTaskTheme.accent
             )
             kpiCard(
-                title: L10n.t("新输入 / 输出", "Input / Output"),
-                value: "\(formatCompact(report.totalInput)) / \(formatCompact(report.totalOutput))",
-                subtitle: L10n.t("不含缓存读取", "Excl. cache reads"),
+                title: L10n.t("工具调用", "Tool Calls"),
+                value: formatInt(report.totalToolCalls),
+                subtitle: L10n.t("平均每轮 \(avgToolsPerTurn) 次工具", "\(avgToolsPerTurn) tools / turn"),
                 accent: PiTaskModuleAccent.task.color
-            )
-            kpiCard(
-                title: L10n.t("缓存读取", "Cache Read"),
-                value: formatCompact(report.totalCacheRead),
-                subtitle: String(format: L10n.t("命中率 %.1f%%", "Hit rate %.1f%%"), report.cacheHitRate * 100),
-                accent: PiTaskTheme.okColor
             )
             kpiCard(
                 title: L10n.t("活跃天数", "Active Days"),
                 value: L10n.t("\(report.activeDays) 天", "\(report.activeDays)d"),
                 subtitle: L10n.t("当前连续 \(report.currentStreak) 天 · 最长 \(report.longestStreak) 天", "Streak \(report.currentStreak)d · Best \(report.longestStreak)d"),
+                accent: PiTaskTheme.okColor
+            )
+            kpiCard(
+                title: L10n.t("主力引擎", "Primary Engine"),
+                value: primaryRuntime?.displayName ?? "—",
+                subtitle: primarySharePct,
                 accent: PiTaskTheme.warnColor
             )
         }
@@ -165,21 +178,21 @@ struct TokenUsageWindowView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                PiTaskSectionLabel(L10n.t("每日 Token 活跃网格（近 52 周）", "Daily Token Activity (Last 52 Weeks)"))
+                PiTaskSectionLabel(L10n.t("每日工作活跃网格（近 52 周）", "Daily Work Activity (Last 52 Weeks)"))
                 Spacer()
                 if let inspectedKey {
                     if let d = inspectedDay {
                         HStack(spacing: 8) {
                             Text(d.date)
                                 .fontWeight(.semibold)
-                            Text(L10n.t("总计 \(formatCompact(d.total))", "Total \(formatCompact(d.total))"))
+                            Text(L10n.t("\(d.turns) 轮对话", "\(d.turns) turns"))
                                 .foregroundStyle(PiTaskTheme.okColor)
-                            Text("In \(formatCompact(d.input)) · Cache \(formatCompact(d.cacheRead)) · Out \(formatCompact(d.output)) · \(d.turns)t")
+                            Text(L10n.t("\(d.toolCalls) 次工具 · \(d.taskCount) 个任务", "\(d.toolCalls) tools · \(d.taskCount) tasks"))
                                 .foregroundStyle(.secondary)
                         }
                         .font(.system(size: 11, design: .monospaced))
                     } else {
-                        Text(L10n.t("\(inspectedKey) · 无消耗", "\(inspectedKey) · 0 tokens"))
+                        Text(L10n.t("\(inspectedKey) · 无记录", "\(inspectedKey) · No activity"))
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.tertiary)
                     }
@@ -200,7 +213,7 @@ struct TokenUsageWindowView: View {
                 }
             }
 
-            ContributionHeatmapGrid(
+            ActivityHeatmapGrid(
                 dailyByDate: dailyByDate,
                 selectedDate: $selectedDate,
                 hoveredDate: $hoveredDate
@@ -217,11 +230,11 @@ struct TokenUsageWindowView: View {
             HStack(spacing: 10) {
                 PiTaskSegmentedBar(
                     selection: $breakdownTab,
-                    items: UsageBreakdownTab.allCases.map { PiTaskSegmentedItem($0, title: $0.label) },
+                    items: ActivityBreakdownTab.allCases.map { PiTaskSegmentedItem($0, title: $0.label) },
                     compact: true
                 )
                 Spacer()
-                Text(L10n.t("按总 Token 降序（日期按最近降序）", "Sorted by total tokens (days newest first)"))
+                Text(L10n.t("按交互强度降序（日期按最近降序）", "Sorted by activity (days newest first)"))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
@@ -231,8 +244,8 @@ struct TokenUsageWindowView: View {
             switch breakdownTab {
             case .daily:
                 dailyBreakdownList
-            case .model:
-                modelBreakdownList
+            case .runtime:
+                runtimeBreakdownList
             case .project:
                 projectBreakdownList
             case .task:
@@ -246,23 +259,21 @@ struct TokenUsageWindowView: View {
     @ViewBuilder
     private var dailyBreakdownList: some View {
         let rows = report.daily.reversed()
-        let maxTotal = max(1, report.daily.map(\.total).max() ?? 1)
+        let maxActions = max(1, report.daily.map(\.actions).max() ?? 1)
         if rows.isEmpty {
             emptyBreakdownHint
         } else {
             VStack(spacing: 0) {
-                breakdownHeader(firstCol: L10n.t("日期", "Date"))
+                breakdownHeader(firstCol: L10n.t("日期", "Date"), thirdCol: L10n.t("任务数", "Tasks"))
                 ForEach(Array(rows)) { d in
                     let isSelected = selectedDate == d.date
                     breakdownRow(
                         label: d.date,
                         sublabel: nil,
-                        ratio: Double(d.total) / Double(maxTotal),
-                        total: d.total,
-                        input: d.input,
-                        cacheRead: d.cacheRead,
-                        output: d.output,
+                        ratio: Double(d.actions) / Double(maxActions),
                         turns: d.turns,
+                        toolCalls: d.toolCalls,
+                        meta: L10n.t("\(d.taskCount)", "\(d.taskCount)"),
                         barColor: PiTaskTheme.okColor,
                         highlighted: isSelected
                     )
@@ -276,23 +287,21 @@ struct TokenUsageWindowView: View {
     }
 
     @ViewBuilder
-    private var modelBreakdownList: some View {
-        let maxTotal = max(1, report.byModel.first?.total ?? 1)
-        if report.byModel.isEmpty {
+    private var runtimeBreakdownList: some View {
+        let maxActions = max(1, report.byRuntime.first?.actions ?? 1)
+        if report.byRuntime.isEmpty {
             emptyBreakdownHint
         } else {
             VStack(spacing: 0) {
-                breakdownHeader(firstCol: L10n.t("模型", "Model"))
-                ForEach(report.byModel) { m in
+                breakdownHeader(firstCol: L10n.t("引擎", "Runtime"), thirdCol: L10n.t("任务数", "Tasks"))
+                ForEach(report.byRuntime) { r in
                     breakdownRow(
-                        label: m.model,
-                        sublabel: m.provider,
-                        ratio: Double(m.total) / Double(maxTotal),
-                        total: m.total,
-                        input: m.input,
-                        cacheRead: m.cacheRead,
-                        output: m.output,
-                        turns: m.turns,
+                        label: r.displayName,
+                        sublabel: r.runtimeKind,
+                        ratio: Double(r.actions) / Double(maxActions),
+                        turns: r.turns,
+                        toolCalls: r.toolCalls,
+                        meta: L10n.t("\(r.taskCount)", "\(r.taskCount)"),
                         barColor: PiTaskTheme.accent,
                         highlighted: false
                     )
@@ -303,25 +312,23 @@ struct TokenUsageWindowView: View {
 
     @ViewBuilder
     private var projectBreakdownList: some View {
-        let maxTotal = max(1, report.byProject.first?.total ?? 1)
+        let maxActions = max(1, report.byProject.first?.actions ?? 1)
         if report.byProject.isEmpty {
             emptyBreakdownHint
         } else {
             VStack(spacing: 0) {
-                breakdownHeader(firstCol: L10n.t("项目", "Project"))
+                breakdownHeader(firstCol: L10n.t("项目", "Project"), thirdCol: L10n.t("任务数", "Tasks"))
                 ForEach(report.byProject) { p in
                     let title = p.projectName.isEmpty
                         ? L10n.t("未归属项目 / 临时会话", "Unassigned / Temporary")
                         : p.projectName
                     breakdownRow(
                         label: title,
-                        sublabel: L10n.t("\(p.taskCount) 个任务", "\(p.taskCount) tasks"),
-                        ratio: Double(p.total) / Double(maxTotal),
-                        total: p.total,
-                        input: p.input,
-                        cacheRead: p.cacheRead,
-                        output: p.output,
+                        sublabel: nil,
+                        ratio: Double(p.actions) / Double(maxActions),
                         turns: p.turns,
+                        toolCalls: p.toolCalls,
+                        meta: L10n.t("\(p.taskCount)", "\(p.taskCount)"),
                         barColor: PiTaskModuleAccent.project.color,
                         highlighted: false
                     )
@@ -332,14 +339,17 @@ struct TokenUsageWindowView: View {
 
     @ViewBuilder
     private var taskBreakdownList: some View {
-        let maxTotal = max(1, report.byTask.first?.total ?? 1)
+        let maxActions = max(1, report.byTask.first?.actions ?? 1)
         if report.byTask.isEmpty {
             emptyBreakdownHint
         } else {
             VStack(spacing: 0) {
-                breakdownHeader(firstCol: L10n.t("任务 / 会话", "Task / Session"))
+                breakdownHeader(firstCol: L10n.t("任务 / 会话", "Task / Session"), thirdCol: L10n.t("引擎", "Runtime"))
                 ForEach(report.byTask.prefix(60)) { t in
                     let title = taskDisplayTitle(t.taskId)
+                    let runtimeSummary = t.runtimes
+                        .map { AgentRuntimeKind(rawValue: $0)?.shortName ?? $0 }
+                        .joined(separator: " · ")
                     Button {
                         appState.selectedTaskId = t.taskId
                         openWindow(id: "task-workspace")
@@ -348,12 +358,10 @@ struct TokenUsageWindowView: View {
                         breakdownRow(
                             label: title,
                             sublabel: t.taskId,
-                            ratio: Double(t.total) / Double(maxTotal),
-                            total: t.total,
-                            input: t.input,
-                            cacheRead: t.cacheRead,
-                            output: t.output,
+                            ratio: Double(t.actions) / Double(maxActions),
                             turns: t.turns,
+                            toolCalls: t.toolCalls,
+                            meta: runtimeSummary.isEmpty ? "—" : runtimeSummary,
                             barColor: PiTaskModuleAccent.task.color,
                             highlighted: false
                         )
@@ -366,22 +374,20 @@ struct TokenUsageWindowView: View {
     }
 
     private var emptyBreakdownHint: some View {
-        Text(L10n.t("所选时间范围内暂无 Token 消耗记录。", "No token usage recorded in this range."))
+        Text(L10n.t("所选时间范围内暂无工作活跃记录。", "No work activity recorded in this range."))
             .font(.callout)
             .foregroundStyle(.secondary)
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
     }
 
-    private func breakdownHeader(firstCol: String) -> some View {
+    private func breakdownHeader(firstCol: String, thirdCol: String) -> some View {
         HStack(spacing: 10) {
             Text(firstCol).frame(width: 240, alignment: .leading)
-            Text(L10n.t("占比", "Share")).frame(maxWidth: .infinity, alignment: .leading)
-            Text("Total").frame(width: 78, alignment: .trailing)
-            Text("Input").frame(width: 72, alignment: .trailing)
-            Text("Cache Read").frame(width: 82, alignment: .trailing)
-            Text("Output").frame(width: 68, alignment: .trailing)
-            Text(L10n.t("轮次", "Turns")).frame(width: 56, alignment: .trailing)
+            Text(L10n.t("活跃占比", "Activity Share")).frame(maxWidth: .infinity, alignment: .leading)
+            Text(L10n.t("对话轮次", "Turns")).frame(width: 76, alignment: .trailing)
+            Text(L10n.t("工具调用", "Tools")).frame(width: 78, alignment: .trailing)
+            Text(thirdCol).frame(width: 96, alignment: .trailing)
         }
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(.secondary)
@@ -393,11 +399,9 @@ struct TokenUsageWindowView: View {
         label: String,
         sublabel: String?,
         ratio: Double,
-        total: Int64,
-        input: Int64,
-        cacheRead: Int64,
-        output: Int64,
         turns: Int,
+        toolCalls: Int,
+        meta: String,
         barColor: Color,
         highlighted: Bool
     ) -> some View {
@@ -432,25 +436,18 @@ struct TokenUsageWindowView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20)
 
-                Text(formatCompact(total))
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .frame(width: 78, alignment: .trailing)
-                Text(formatCompact(input))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 72, alignment: .trailing)
-                Text(formatCompact(cacheRead))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 82, alignment: .trailing)
-                Text(formatCompact(output))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 68, alignment: .trailing)
                 Text(formatInt(turns))
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .frame(width: 76, alignment: .trailing)
+                Text(formatInt(toolCalls))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 78, alignment: .trailing)
+                Text(meta)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.tertiary)
-                    .frame(width: 56, alignment: .trailing)
+                    .lineLimit(1)
+                    .frame(width: 96, alignment: .trailing)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
@@ -460,7 +457,7 @@ struct TokenUsageWindowView: View {
 
     // MARK: - Helpers
 
-    private func reloadUsage() {
+    private func reloadActivity() {
         isLoading = true
         let paths = appState.env.paths
         let daysParam: Int? = range == .all ? nil : range.rawValue
@@ -473,7 +470,7 @@ struct TokenUsageWindowView: View {
         let projectNames = mutableNames
         Task {
             let computed = await Task.detached(priority: .userInitiated) {
-                TokenUsageAggregator.aggregate(
+                WorkActivityAggregator.aggregate(
                     paths: paths,
                     taskProjectMap: taskProjectMap,
                     projectNames: projectNames,
@@ -495,14 +492,6 @@ struct TokenUsageWindowView: View {
         return taskId
     }
 
-    private func formatCompact(_ value: Int64) -> String {
-        let absVal = Double(value)
-        if absVal >= 1_000_000_000 { return String(format: "%.2fB", absVal / 1_000_000_000) }
-        if absVal >= 1_000_000 { return String(format: "%.2fM", absVal / 1_000_000) }
-        if absVal >= 1_000 { return String(format: "%.1fK", absVal / 1_000) }
-        return "\(value)"
-    }
-
     private func formatInt(_ value: Int) -> String {
         let nf = NumberFormatter()
         nf.numberStyle = .decimal
@@ -510,10 +499,10 @@ struct TokenUsageWindowView: View {
     }
 }
 
-// MARK: - GitHub-Style 52-Week Contribution Grid
+// MARK: - GitHub-Style 52-Week Activity Grid
 
-private struct ContributionHeatmapGrid: View {
-    let dailyByDate: [String: DailyTokenUsage]
+private struct ActivityHeatmapGrid: View {
+    let dailyByDate: [String: DailyWorkActivity]
     @Binding var selectedDate: String?
     @Binding var hoveredDate: String?
 
@@ -524,16 +513,15 @@ private struct ContributionHeatmapGrid: View {
     private struct DayCell: Identifiable {
         let id: String      // YYYY-MM-DD
         let date: Date
-        let tokens: Int64
+        let actions: Int
         let isFuture: Bool
     }
 
-    private var gridModel: (weeks: [[DayCell]], monthLabels: [(weekIndex: Int, label: String)], thresholds: [Int64]) {
+    private var gridModel: (weeks: [[DayCell]], monthLabels: [(weekIndex: Int, label: String)], thresholds: [Int]) {
         var cal = Calendar.current
         cal.firstWeekday = 2 // Monday
         let today = cal.startOfDay(for: Date())
 
-        // Align end to Sunday of the current week so columns are complete Mon..Sun
         let weekday = cal.component(.weekday, from: today) // 1=Sun, 2=Mon..7=Sat
         let daysFromMonday = (weekday + 5) % 7
         let currentWeekMonday = cal.date(byAdding: .day, value: -daysFromMonday, to: today) ?? today
@@ -552,7 +540,7 @@ private struct ContributionHeatmapGrid: View {
         var weeks: [[DayCell]] = []
         var monthLabels: [(Int, String)] = []
         var lastMonth = -1
-        var nonZeroTotals: [Int64] = []
+        var nonZeroTotals: [Int] = []
 
         for w in 0..<weeksCount {
             var col: [DayCell] = []
@@ -561,9 +549,9 @@ private struct ContributionHeatmapGrid: View {
                 let dt = cal.date(byAdding: .day, value: offset, to: startMonday) ?? startMonday
                 let key = keyFormatter.string(from: dt)
                 let isFuture = dt > today
-                let tokens = isFuture ? 0 : (dailyByDate[key]?.total ?? 0)
-                if tokens > 0 { nonZeroTotals.append(tokens) }
-                col.append(DayCell(id: key, date: dt, tokens: tokens, isFuture: isFuture))
+                let actions = isFuture ? 0 : (dailyByDate[key]?.actions ?? 0)
+                if actions > 0 { nonZeroTotals.append(actions) }
+                col.append(DayCell(id: key, date: dt, actions: actions, isFuture: isFuture))
                 if d == 0 {
                     let m = cal.component(.month, from: dt)
                     if m != lastMonth {
@@ -575,13 +563,12 @@ private struct ContributionHeatmapGrid: View {
             weeks.append(col)
         }
 
-        // Dynamic quartile thresholds for 4 non-zero intensity buckets
         let sorted = nonZeroTotals.sorted()
-        let thresholds: [Int64]
+        let thresholds: [Int]
         if sorted.isEmpty {
             thresholds = [1, 2, 3]
         } else {
-            func pct(_ p: Double) -> Int64 {
+            func pct(_ p: Double) -> Int {
                 let idx = min(sorted.count - 1, max(0, Int(Double(sorted.count - 1) * p)))
                 return sorted[idx]
             }
@@ -590,11 +577,11 @@ private struct ContributionHeatmapGrid: View {
         return (weeks, monthLabels, thresholds)
     }
 
-    private func intensityLevel(for tokens: Int64, thresholds: [Int64]) -> Int {
-        guard tokens > 0 else { return 0 }
-        if tokens <= thresholds[0] { return 1 }
-        if tokens <= thresholds[1] { return 2 }
-        if tokens <= thresholds[2] { return 3 }
+    private func intensityLevel(for actions: Int, thresholds: [Int]) -> Int {
+        guard actions > 0 else { return 0 }
+        if actions <= thresholds[0] { return 1 }
+        if actions <= thresholds[1] { return 2 }
+        if actions <= thresholds[2] { return 3 }
         return 4
     }
 
@@ -639,7 +626,7 @@ private struct ContributionHeatmapGrid: View {
                         ForEach(0..<model.weeks.count, id: \.self) { w in
                             VStack(spacing: cellGap) {
                                 ForEach(model.weeks[w]) { cell in
-                                    let lvl = cell.isFuture ? -1 : intensityLevel(for: cell.tokens, thresholds: model.thresholds)
+                                    let lvl = cell.isFuture ? -1 : intensityLevel(for: cell.actions, thresholds: model.thresholds)
                                     let isSelected = selectedDate == cell.id
                                     let isHovered = hoveredDate == cell.id
                                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)

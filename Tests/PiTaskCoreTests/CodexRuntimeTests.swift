@@ -141,6 +141,76 @@ struct CodexRuntimeTests {
                 })
                 return
 
+            if "EXEC_MULTI_USAGE_RESUME" in prompt_text:
+                send({
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "tokenUsage": {
+                            "total": {"inputTokens": 240000, "cachedInputTokens": 200000, "cacheWriteInputTokens": 0, "outputTokens": 10000, "totalTokens": 250000},
+                            "last": {"inputTokens": 145000, "cachedInputTokens": 120000, "cacheWriteInputTokens": 0, "outputTokens": 5000, "totalTokens": 150000},
+                            "modelContextWindow": 258400
+                        }
+                    }
+                })
+                send({
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "tokenUsage": {
+                            "total": {"inputTokens": 295000, "cachedInputTokens": 250000, "cacheWriteInputTokens": 0, "outputTokens": 15000, "totalTokens": 310000},
+                            "last": {"inputTokens": 55000, "cachedInputTokens": 50000, "cacheWriteInputTokens": 0, "outputTokens": 5000, "totalTokens": 60000},
+                            "modelContextWindow": 258400
+                        }
+                    }
+                })
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-mu2", "delta": "Resumed turn complete."}
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+                })
+                return
+
+            if "EXEC_MULTI_USAGE" in prompt_text:
+                send({
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "tokenUsage": {
+                            "total": {"inputTokens": 95000, "cachedInputTokens": 80000, "cacheWriteInputTokens": 0, "outputTokens": 5000, "totalTokens": 100000},
+                            "last": {"inputTokens": 95000, "cachedInputTokens": 80000, "cacheWriteInputTokens": 0, "outputTokens": 5000, "totalTokens": 100000},
+                            "modelContextWindow": 258400
+                        }
+                    }
+                })
+                send({
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "tokenUsage": {
+                            "total": {"inputTokens": 240000, "cachedInputTokens": 200000, "cacheWriteInputTokens": 0, "outputTokens": 10000, "totalTokens": 250000},
+                            "last": {"inputTokens": 145000, "cachedInputTokens": 120000, "cacheWriteInputTokens": 0, "outputTokens": 5000, "totalTokens": 150000},
+                            "modelContextWindow": 258400
+                        }
+                    }
+                })
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-mu1", "delta": "Multi-request turn complete."}
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+                })
+                return
+
             if "EXEC_BROWSER_DIRECTIVE" in prompt_text:
                 send({
                     "method": "item/started",
@@ -1137,6 +1207,88 @@ struct CodexRuntimeTests {
         #expect(rows[1].tools["step"] == 2)
 
         await manager.shutdownAll()
+    }
+
+    @Test("Codex persists monotonic total token deltas across multi-request turns and resumes without double-counting")
+    func codexMonotonicTotalDeltaPersistence() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let project = try env.projects.create(slug: "codex-delta", name: "Codex Delta Test")
+        let task = try env.tasks.createTask(
+            title: "Verify Monotonic Usage Delta",
+            projectId: project.id,
+            projectSlug: project.slug,
+            launch: TaskLaunchOptions(runtime: .codexAppServer)
+        )
+
+        let mockCodex = try writeMockCodexScript(in: root)
+        let manager1 = PiRuntimeManager(
+            env: env,
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+
+        let turn1Done = CodexLockedBox(false)
+        let stream1 = await manager1.subscribe()
+        let collector1 = Task {
+            for await ev in stream1 {
+                if case let .agentEnded(tid, _, _, _) = ev, tid == task.id {
+                    turn1Done.withLock { $0 = true }
+                    return
+                }
+            }
+        }
+
+        _ = try await manager1.prompt(taskId: task.id, message: "EXEC_MULTI_USAGE")
+        for _ in 0..<80 {
+            if turn1Done.withLock({ $0 }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await collector1.value
+
+        let liveStats1 = try await manager1.session(for: task.id).getSessionStats()
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let diskUsage1 = segStore.activeSegmentMetrics(taskId: task.id).usage
+        #expect(liveStats1.totalTokens == 250_000)
+        #expect(diskUsage1.totalTokens == 250_000)
+        #expect(diskUsage1.inputTokens == 40_000)
+        #expect(diskUsage1.cacheReadTokens == 200_000)
+        #expect(diskUsage1.outputTokens == 10_000)
+
+        await manager1.shutdownAll()
+
+        // Restart runtime and resume same thread; Codex re-emits 250K then advances to 310K
+        let manager2 = PiRuntimeManager(
+            env: env,
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+        let turn2Done = CodexLockedBox(false)
+        let stream2 = await manager2.subscribe()
+        let collector2 = Task {
+            for await ev in stream2 {
+                if case let .agentEnded(tid, _, _, _) = ev, tid == task.id {
+                    turn2Done.withLock { $0 = true }
+                    return
+                }
+            }
+        }
+
+        _ = try await manager2.prompt(taskId: task.id, message: "EXEC_MULTI_USAGE_RESUME")
+        for _ in 0..<80 {
+            if turn2Done.withLock({ $0 }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await collector2.value
+
+        let liveStats2 = try await manager2.session(for: task.id).getSessionStats()
+        let diskUsage2 = segStore.activeSegmentMetrics(taskId: task.id).usage
+        #expect(liveStats2.totalTokens == 310_000)
+        #expect(diskUsage2.totalTokens == 310_000)
+        #expect(diskUsage2.inputTokens == 45_000)
+        #expect(diskUsage2.cacheReadTokens == 250_000)
+        #expect(diskUsage2.outputTokens == 15_000)
+
+        await manager2.shutdownAll()
     }
 }
 

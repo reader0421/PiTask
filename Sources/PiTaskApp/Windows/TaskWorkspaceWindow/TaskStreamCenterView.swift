@@ -462,12 +462,14 @@ struct TaskStreamCenterView: View {
             let stats = appState.sessionStatsByTask[taskId]
             let ctxTokens = stats?.contextTokens ?? (appState.usageByTask[taskId]?.totalTokens ?? 0)
             let ctxWindow = stats?.contextWindow ?? appState.currentContextWindow
-            if ctxTokens > 0 || (stats?.totalTokens ?? 0) > 0 {
+            let userTurns = stats?.userMessages ?? 0
+            if ctxTokens > 0 || (stats?.totalTokens ?? 0) > 0 || userTurns > 0 {
                 let pct: Double = {
                     if let stats, stats.contextPercent > 0 { return stats.contextPercent }
                     guard ctxWindow > 0 else { return 0 }
                     return Double(ctxTokens) / Double(ctxWindow) * 100.0
                 }()
+                let hasTokenPill = ctxTokens > 0 || ctxWindow > 0 || (stats?.totalTokens ?? 0) > 0
                 let ctxColor: Color = pct >= 85 ? PiTaskTheme.errorColor : ((pct >= 60 || (stats?.recommendsStructuredRelay ?? false)) ? PiTaskTheme.warnColor : PiTaskTheme.accent)
                 let isWide = streamPaneWidth >= 780
                 let isMedium = streamPaneWidth >= 600
@@ -478,23 +480,30 @@ struct TaskStreamCenterView: View {
                         Circle()
                             .fill(ctxColor)
                             .frame(width: 6, height: 6)
-                        if ctxWindow > 0 {
-                            if isWide {
-                                Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) / \(PiSessionStatsPopover.formatCompact(ctxWindow))")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            } else if isMedium {
-                                Text(PiSessionStatsPopover.formatCompact(ctxTokens))
+                        if hasTokenPill {
+                            if ctxWindow > 0 {
+                                if isWide {
+                                    Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) / \(PiSessionStatsPopover.formatCompact(ctxWindow))")
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                } else if isMedium {
+                                    Text(PiSessionStatsPopover.formatCompact(ctxTokens))
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                }
+                                Text(String(format: "%.1f%%", min(100, pct)))
+                                    .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(ctxColor)
+                            } else {
+                                Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) tok")
                                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                             }
-                            Text(String(format: "%.1f%%", min(100, pct)))
-                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                .foregroundStyle(ctxColor)
-                        } else {
-                            Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) tok")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
                         }
-                        if isMedium, let stats, stats.userMessages > 0 {
-                            Text(L10n.t("· \(stats.userMessages)轮", "· \(stats.userMessages)t"))
+                        if (isMedium || !hasTokenPill), userTurns > 0 {
+                            Text(hasTokenPill ? L10n.t("· \(userTurns)轮", "· \(userTurns)t") : L10n.t("\(userTurns)轮", "\(userTurns)t"))
+                                .font(.system(size: 10.5, weight: hasTokenPill ? .regular : .medium, design: .monospaced))
+                                .foregroundStyle(hasTokenPill ? .secondary : .primary)
+                        }
+                        if isMedium, !hasTokenPill, let tools = stats?.toolCalls, tools > 0 {
+                            Text(L10n.t("· \(tools)工具", "· \(tools) tools"))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
@@ -778,101 +787,97 @@ struct TaskStreamCenterView: View {
                 .padding(.bottom, 8)
             }
             let queuedItems = appState.queuedFollowUpsByTask[taskId] ?? []
-            if !queuedItems.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(PiTaskTheme.accent)
-                        Text(L10n.t("待发送队列（\(queuedItems.count)）· 本轮结束后自动发送", "Queued (\(queuedItems.count)) · Sends after current turn"))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    ForEach(queuedItems) { item in
-                        HStack(alignment: .center, spacing: 8) {
-                            Text(item.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                 ? L10n.t("（附件消息）", "(Attachment)")
-                                 : item.message.replacingOccurrences(of: "\n", with: " "))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                            if !item.images.isEmpty {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "photo")
-                                        .font(.system(size: 9.5))
-                                    Text("\(item.images.count)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                }
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(PiTaskTheme.surfaceElevated, in: Capsule())
+            VStack(alignment: .leading, spacing: 0) {
+                if !queuedItems.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(queuedItems.enumerated()), id: \.element.id) { idx, item in
+                            if idx > 0 {
+                                Rectangle()
+                                    .fill(PiTaskTheme.subtleBorder.opacity(0.7))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 30)
                             }
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: "arrow.turn.down.right")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.tertiary)
 
-                            Button {
-                                appState.cancelQueuedFollowUp(taskId: taskId, id: item.id) { withdrawn in
-                                    let existing = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let recalled = withdrawn.message
-                                    if !recalled.isEmpty {
-                                        if existing.isEmpty {
-                                            composerText = recalled
-                                        } else {
-                                            composerText = "\(recalled)\n\(composerText)"
-                                        }
-                                    }
-                                    for img in withdrawn.images {
-                                        if let path = img.filePath, !path.isEmpty, !attachedPaths.contains(path) {
-                                            attachedPaths.append(path)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "arrow.uturn.backward")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    Text(L10n.t("撤回", "Recall"))
-                                        .font(.system(size: 11, weight: .medium))
-                                }
-                                .foregroundStyle(PiTaskTheme.accent)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(PiTaskTheme.accent.opacity(0.1), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .help(L10n.t("撤回排队并放回输入框继续编辑", "Withdraw from queue and restore to composer"))
+                                Text(item.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                     ? L10n.t("（附件消息）", "(Attachment)")
+                                     : item.message.replacingOccurrences(of: "\n", with: " "))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.primary.opacity(0.88))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                            Button {
-                                appState.cancelQueuedFollowUp(taskId: taskId, id: item.id)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .semibold))
+                                if !item.images.isEmpty {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "photo")
+                                            .font(.system(size: 9.5))
+                                        Text("\(item.images.count)")
+                                            .font(.system(size: 10, design: .monospaced))
+                                    }
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 20, height: 20)
-                                    .contentShape(Circle())
+                                }
+
+                                Text(L10n.t("待发送", "Queued"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+
+                                HStack(spacing: 2) {
+                                    Button {
+                                        appState.cancelQueuedFollowUp(taskId: taskId, id: item.id) { withdrawn in
+                                            let existing = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            let recalled = withdrawn.message
+                                            if !recalled.isEmpty {
+                                                if existing.isEmpty {
+                                                    composerText = recalled
+                                                } else {
+                                                    composerText = "\(recalled)\n\(composerText)"
+                                                }
+                                            }
+                                            for img in withdrawn.images {
+                                                if let path = img.filePath, !path.isEmpty, !attachedPaths.contains(path) {
+                                                    attachedPaths.append(path)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "arrow.uturn.backward")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 22, height: 22)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(L10n.t("撤回并放回输入框编辑", "Recall to composer"))
+
+                                    Button {
+                                        appState.cancelQueuedFollowUp(taskId: taskId, id: item.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.tertiary)
+                                            .frame(width: 22, height: 22)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(L10n.t("移除", "Remove"))
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .help(L10n.t("移除此条排队消息", "Remove from queue"))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(PiTaskTheme.surfaceElevated.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .background(PiTaskTheme.surfaceElevated.opacity(0.5))
+                    Rectangle()
+                        .fill(PiTaskTheme.subtleBorder)
+                        .frame(height: 1)
                 }
-                .padding(10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(PiTaskTheme.accent.opacity(0.28), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
-                .padding(.bottom, 7)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                if !attachedPaths.isEmpty {
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if !attachedPaths.isEmpty {
                     ComposerAttachmentStrip(
                         paths: attachedPaths,
                         onPreviewImage: { item in
@@ -1179,11 +1184,13 @@ struct TaskStreamCenterView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)
+                }
             }
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(PiTaskTheme.cardBackground)
             )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(isComposerDropTargeted ? PiTaskTheme.accent : PiTaskTheme.strongBorder, lineWidth: isComposerDropTargeted ? 2 : 1)

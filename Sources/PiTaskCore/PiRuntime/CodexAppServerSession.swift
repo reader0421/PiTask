@@ -92,7 +92,17 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private var segmentCacheWriteTokens: Int = 0
     private var segmentOutputTokens: Int = 0
     private var segmentTotalTokens: Int = 0
-    private var pendingTurnUsagePayload: [String: JSONValue]?
+    private var persistedSegmentInputTokens: Int = 0
+    private var persistedSegmentCacheReadTokens: Int = 0
+    private var persistedSegmentCacheWriteTokens: Int = 0
+    private var persistedSegmentOutputTokens: Int = 0
+    private var persistedSegmentTotalTokens: Int = 0
+    private var unpersistedInputTokens: Int = 0
+    private var unpersistedCacheReadTokens: Int = 0
+    private var unpersistedCacheWriteTokens: Int = 0
+    private var unpersistedOutputTokens: Int = 0
+    private var unpersistedTotalTokens: Int = 0
+    private var lastCodexTotalTokens: (input: Int, cacheRead: Int, cacheWrite: Int, output: Int, total: Int)?
     private var lastTurnFailure: String?
 
     // Active turn accumulation & sideband MCP correlation
@@ -371,7 +381,70 @@ public actor CodexAppServerSession: AgentStreamDriver {
         return args
     }
 
+    private func resetSegmentTokenTracking(seed persisted: TaskCumulativeUsageStats? = nil) {
+        persistedSegmentInputTokens = persisted?.inputTokens ?? 0
+        persistedSegmentCacheReadTokens = persisted?.cacheReadTokens ?? 0
+        persistedSegmentCacheWriteTokens = persisted?.cacheWriteTokens ?? 0
+        persistedSegmentOutputTokens = persisted?.outputTokens ?? 0
+        persistedSegmentTotalTokens = persisted?.totalTokens ?? 0
+
+        unpersistedInputTokens = 0
+        unpersistedCacheReadTokens = 0
+        unpersistedCacheWriteTokens = 0
+        unpersistedOutputTokens = 0
+        unpersistedTotalTokens = 0
+        lastCodexTotalTokens = nil
+
+        segmentInputTokens = persistedSegmentInputTokens
+        segmentCacheReadTokens = persistedSegmentCacheReadTokens
+        segmentCacheWriteTokens = persistedSegmentCacheWriteTokens
+        segmentOutputTokens = persistedSegmentOutputTokens
+        segmentTotalTokens = persistedSegmentTotalTokens
+    }
+
+    private func consumeUnpersistedUsagePayload() -> [String: JSONValue]? {
+        guard unpersistedTotalTokens > 0
+            || unpersistedInputTokens > 0
+            || unpersistedOutputTokens > 0
+            || unpersistedCacheReadTokens > 0
+            || unpersistedCacheWriteTokens > 0
+        else {
+            return nil
+        }
+        let payload: [String: JSONValue] = [
+            "input": .number(Double(unpersistedInputTokens)),
+            "output": .number(Double(unpersistedOutputTokens)),
+            "cacheRead": .number(Double(unpersistedCacheReadTokens)),
+            "cacheWrite": .number(Double(unpersistedCacheWriteTokens)),
+            "totalTokens": .number(Double(unpersistedTotalTokens)),
+        ]
+        persistedSegmentInputTokens += unpersistedInputTokens
+        persistedSegmentCacheReadTokens += unpersistedCacheReadTokens
+        persistedSegmentCacheWriteTokens += unpersistedCacheWriteTokens
+        persistedSegmentOutputTokens += unpersistedOutputTokens
+        persistedSegmentTotalTokens += unpersistedTotalTokens
+        unpersistedInputTokens = 0
+        unpersistedCacheReadTokens = 0
+        unpersistedCacheWriteTokens = 0
+        unpersistedOutputTokens = 0
+        unpersistedTotalTokens = 0
+        return payload
+    }
+
+    private func persistRemainingTurnUsageDelta(to segment: StreamSegmentRecord) {
+        guard let leftover = consumeUnpersistedUsagePayload() else { return }
+        try? segmentStore.appendACPEvent(
+            to: segment,
+            kind: "usage_delta",
+            id: "usage-\(UUID().uuidString.prefix(8))",
+            payload: ["usage": .object(leftover)],
+            timestamp: ISO8601Clock.nowString(),
+            eventType: "pitask_codex_event"
+        )
+    }
+
     private func startNewThread(segment: StreamSegmentRecord) async throws {
+        resetSegmentTokenTracking()
         var params: [String: JSONValue] = [
             "cwd": .string(taskWorkingDirectory.path),
             "approvalPolicy": .string(codexApprovalPolicyValue(for: desiredPermissionMode)),
@@ -414,6 +487,8 @@ public actor CodexAppServerSession: AgentStreamDriver {
     }
 
     private func resumeThreadOrFail(externalThreadId: String) async throws {
+        let existingUsage = segmentStore.activeSegmentMetrics(taskId: taskId).usage
+        resetSegmentTokenTracking(seed: existingUsage)
         do {
             let params: [String: JSONValue] = [
                 "threadId": .string(externalThreadId),
@@ -887,7 +962,6 @@ public actor CodexAppServerSession: AgentStreamDriver {
         turnTextBuffer = ""
         turnThinkingBuffer = ""
         turnStreamedText = false
-        pendingTurnUsagePayload = nil
         lastTurnFailure = nil
         activeToolNames.removeAll()
         activeToolSummaries.removeAll()
@@ -945,6 +1019,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 let isTurnErr = (outcome.status == "failed")
                 await finalizePendingTools(segment: segment, isError: isTurnErr)
                 let finalText = await flushTurnBuffersAsAssistantMessage(segment: segment)
+                persistRemainingTurnUsageDelta(to: segment)
                 if !finalText.isEmpty {
                     lastAssistantText = finalText
                     lastFinalText = finalText
@@ -1012,6 +1087,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 }
                 await finalizePendingTools(segment: segment, isError: true)
                 _ = await flushTurnBuffersAsAssistantMessage(segment: segment)
+                persistRemainingTurnUsageDelta(to: segment)
                 let hadQueued = !queuedFollowUps.isEmpty
                 queuedFollowUps.removeAll()
                 if hadQueued {
@@ -1173,6 +1249,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
             }
             await finalizePendingTools(segment: segment, isError: false)
             let captured = await flushTurnBuffersAsAssistantMessage(segment: segment)
+            persistRemainingTurnUsageDelta(to: segment)
 
             if let refreshedSeg = try? segmentStore.activeSegment(taskId: taskId), !refreshedSeg.handoffJson.isEmpty {
                 handoffJson = refreshedSeg.handoffJson
@@ -1474,20 +1551,10 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 }()
                 if let b = lastBreakdown {
                     let inp = intField(b, "inputTokens") ?? 0
-                    let cached = intField(b, "cachedInputTokens") ?? 0
-                    let cacheWrite = intField(b, "cacheWriteInputTokens") ?? 0
-                    let uncached = max(0, inp - cached)
                     let out = intField(b, "outputTokens") ?? 0
                     let tot = intField(b, "totalTokens") ?? (inp + out)
                     lastUsage = PiUsageSnapshot(inputTokens: inp, outputTokens: out, totalTokens: tot)
                     lastContextTokens = inp
-                    pendingTurnUsagePayload = [
-                        "input": .number(Double(uncached)),
-                        "output": .number(Double(out)),
-                        "cacheRead": .number(Double(cached)),
-                        "cacheWrite": .number(Double(cacheWrite)),
-                        "totalTokens": .number(Double(tot)),
-                    ]
                 }
                 let totalBreakdown: [String: JSONValue]? = {
                     if case let .object(b) = tu["total"] { return b }
@@ -1498,13 +1565,59 @@ public actor CodexAppServerSession: AgentStreamDriver {
                     let totInp = intField(tb, "inputTokens") ?? 0
                     let totCached = intField(tb, "cachedInputTokens") ?? 0
                     let totCacheWrite = intField(tb, "cacheWriteInputTokens") ?? 0
+                    let totUncached = max(0, totInp - totCached)
                     let totOut = intField(tb, "outputTokens") ?? 0
                     let totAll = intField(tb, "totalTokens") ?? (totInp + totOut)
-                    segmentInputTokens = max(0, totInp - totCached)
-                    segmentCacheReadTokens = totCached
-                    segmentCacheWriteTokens = totCacheWrite
-                    segmentOutputTokens = totOut
-                    segmentTotalTokens = totAll
+
+                    let dInp: Int
+                    let dCached: Int
+                    let dCacheWrite: Int
+                    let dOut: Int
+                    let dTotal: Int
+
+                    if let prev = lastCodexTotalTokens, totAll >= prev.total {
+                        dInp = max(0, totUncached - prev.input)
+                        dCached = max(0, totCached - prev.cacheRead)
+                        dCacheWrite = max(0, totCacheWrite - prev.cacheWrite)
+                        dOut = max(0, totOut - prev.output)
+                        dTotal = max(0, totAll - prev.total)
+                    } else if lastCodexTotalTokens == nil && totAll >= persistedSegmentTotalTokens {
+                        dInp = max(0, totUncached - persistedSegmentInputTokens)
+                        dCached = max(0, totCached - persistedSegmentCacheReadTokens)
+                        dCacheWrite = max(0, totCacheWrite - persistedSegmentCacheWriteTokens)
+                        dOut = max(0, totOut - persistedSegmentOutputTokens)
+                        dTotal = max(0, totAll - persistedSegmentTotalTokens)
+                    } else if let b = lastBreakdown {
+                        let lastInp = intField(b, "inputTokens") ?? 0
+                        let lastCached = intField(b, "cachedInputTokens") ?? 0
+                        let lastCacheWrite = intField(b, "cacheWriteInputTokens") ?? 0
+                        let lastOut = intField(b, "outputTokens") ?? 0
+                        let lastTot = intField(b, "totalTokens") ?? (lastInp + lastOut)
+                        dInp = max(0, lastInp - lastCached)
+                        dCached = lastCached
+                        dCacheWrite = lastCacheWrite
+                        dOut = lastOut
+                        dTotal = lastTot
+                    } else {
+                        dInp = totUncached
+                        dCached = totCached
+                        dCacheWrite = totCacheWrite
+                        dOut = totOut
+                        dTotal = totAll
+                    }
+
+                    lastCodexTotalTokens = (totUncached, totCached, totCacheWrite, totOut, totAll)
+                    unpersistedInputTokens += dInp
+                    unpersistedCacheReadTokens += dCached
+                    unpersistedCacheWriteTokens += dCacheWrite
+                    unpersistedOutputTokens += dOut
+                    unpersistedTotalTokens += dTotal
+
+                    segmentInputTokens = persistedSegmentInputTokens + unpersistedInputTokens
+                    segmentCacheReadTokens = persistedSegmentCacheReadTokens + unpersistedCacheReadTokens
+                    segmentCacheWriteTokens = persistedSegmentCacheWriteTokens + unpersistedCacheWriteTokens
+                    segmentOutputTokens = persistedSegmentOutputTokens + unpersistedOutputTokens
+                    segmentTotalTokens = persistedSegmentTotalTokens + unpersistedTotalTokens
                 }
                 if let ctxWin = intField(tu, "modelContextWindow"), ctxWin > 0 {
                     lastContextWindow = ctxWin
@@ -1765,12 +1878,11 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private func flushTurnBuffersAsAssistantMessage(segment: StreamSegmentRecord) async -> String {
         let finalText = turnTextBuffer
         let finalThinking = turnThinkingBuffer
-        let turnUsage = pendingTurnUsagePayload
         turnTextBuffer = ""
         turnThinkingBuffer = ""
         turnStreamedText = false
-        pendingTurnUsagePayload = nil
         guard !finalText.isEmpty || !finalThinking.isEmpty else { return "" }
+        let turnUsage = consumeUnpersistedUsagePayload()
 
         if let completionTitle = CodexDirectiveParser.parseStandaloneCompletion(finalText) {
             if !finalThinking.isEmpty {

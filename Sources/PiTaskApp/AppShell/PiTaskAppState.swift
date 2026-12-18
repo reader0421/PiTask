@@ -738,11 +738,10 @@ public final class PiTaskAppState {
             guard let session = try? await runtime.session(for: taskId),
                   var stats = try? await session.getSessionStats(), statsRequests[taskId] == request else { return }
             let store = runtime.segmentStore
-            let metrics = await Task.detached(priority: .utility) { store.sessionMetrics(taskId: taskId) }.value
+            let metrics = await Task.detached(priority: .utility) { store.activeSegmentMetrics(taskId: taskId) }.value
             guard statsRequests[taskId] == request else { return }
             stats.compactionCountSinceRelay = metrics.compactionCount
             stats.segmentStartedAt = metrics.startedAt
-            stats.taskTotal = metrics.total
             sessionStatsByTask[taskId] = stats
             if selectedTaskId == taskId && stats.contextWindow > 0 {
                 currentContextWindow = stats.contextWindow

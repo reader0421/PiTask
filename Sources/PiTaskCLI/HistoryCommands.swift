@@ -12,7 +12,7 @@ enum HistoryCommands {
             projectNames[p.id] = p.name
             projectNames[p.slug] = p.name
         }
-        let report = TokenUsageAggregator.aggregate(
+        let report = WorkActivityAggregator.aggregate(
             paths: env.paths,
             taskProjectMap: taskProjectMap,
             projectNames: projectNames,
@@ -21,12 +21,17 @@ enum HistoryCommands {
         if parsed.jsonOutput {
             try CLIOutput.printJSON(report)
         } else {
-            print("Total Tokens: \(report.totalTokens) (\(report.totalTurns) turns, \(report.activeDays) active days, streak \(report.currentStreak)d)")
-            print("  Input: \(report.totalInput) | Cache Read: \(report.totalCacheRead) | Cache Write: \(report.totalCacheWrite) | Output: \(report.totalOutput)")
+            print("Work Activity: \(report.totalTurns) turns, \(report.totalToolCalls) tool calls across \(report.activeTasks) tasks (\(report.activeDays) active days, streak \(report.currentStreak)d / best \(report.longestStreak)d)")
+            if !report.byRuntime.isEmpty {
+                let runtimeSummary = report.byRuntime
+                    .map { "\($0.displayName): \($0.turns) turns / \($0.toolCalls) tools" }
+                    .joined(separator: " | ")
+                print("  Runtimes: \(runtimeSummary)")
+            }
             if !report.daily.isEmpty {
                 print("\nDaily:")
                 for d in report.daily.suffix(14) {
-                    print("  \(d.date)  total=\(d.total)  in=\(d.input)  cache_read=\(d.cacheRead)  out=\(d.output)  turns=\(d.turns)")
+                    print("  \(d.date)  turns=\(d.turns)  tools=\(d.toolCalls)  tasks=\(d.taskCount)")
                 }
             }
         }

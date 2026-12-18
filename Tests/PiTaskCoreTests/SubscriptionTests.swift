@@ -314,45 +314,89 @@ struct SubscriptionTests {
         #expect(!FileManager.default.fileExists(atPath: s2.filePath))
     }
 
-    @Test("TokenUsageAggregator aggregates daily, model, project, and task token counts with streaks")
-    func tokenUsageAggregation() throws {
+    @Test("WorkActivityAggregator aggregates daily, runtime, project, and task activity across Pi, AGY, and Codex")
+    func workActivityAggregation() throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pitask-usage-tests-\(UUID().uuidString.prefix(8))", isDirectory: true)
+            .appendingPathComponent("pitask-activity-tests-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
         let t1Dir = root.appendingPathComponent("T-1", isDirectory: true)
         let t2Dir = root.appendingPathComponent("T-2", isDirectory: true)
+        let t3Dir = root.appendingPathComponent("T-3", isDirectory: true)
         try FileManager.default.createDirectory(at: t1Dir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: t2Dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: t3Dir, withIntermediateDirectories: true)
 
-        let line1 = #"{"type":"message","timestamp":"2026-12-14T10:00:00Z","message":{"role":"assistant","provider":"openai","model":"gpt-x","usage":{"input":1000,"output":200,"cacheRead":5000,"cacheWrite":0,"totalTokens":6200}}}"#
-        let line2 = #"{"type":"message","timestamp":"2026-12-15T10:00:00Z","message":{"role":"assistant","provider":"google","model":"gemini-x","usage":{"input":500,"output":100,"cacheRead":2000,"cacheWrite":0,"totalTokens":2600}}}"#
-        try (line1 + "\n").write(to: t1Dir.appendingPathComponent("segment-0001.jsonl"), atomically: true, encoding: .utf8)
-        try (line2 + "\n").write(to: t2Dir.appendingPathComponent("segment-0001.jsonl"), atomically: true, encoding: .utf8)
+        // Task 1 (Pi): 1 user turn + 2 toolResult
+        let piSeg = """
+        {"type":"message","timestamp":"2026-12-14T10:00:00Z","message":{"role":"user","content":"Check Pi"}}
+        {"type":"message","timestamp":"2026-12-14T10:00:05Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"read","content":"ok"}}
+        {"type":"message","timestamp":"2026-12-14T10:00:08Z","message":{"role":"toolResult","toolCallId":"c2","toolName":"bash","content":"ok"}}
+        """
+        try piSeg.write(to: t1Dir.appendingPathComponent("segment-0001.jsonl"), atomically: true, encoding: .utf8)
+
+        // Task 2 (AGY ACP + Codex multi-segment): 1 AGY user turn + 1 deduped pitask tool + 1 raw ACP tool; plus 1 Codex user turn + 2 tools (one inheriting day timestamp)
+        let agySeg = """
+        {"type":"pitask_acp_event","kind":"user_message","id":"u1","timestamp":"2026-12-15T09:00:00Z","text":"Check AGY"}
+        {"type":"pitask_acp_event","kind":"mcp_tool_result","id":"sb1","timestamp":"2026-12-15T09:00:02Z","tool_name":"pitask_brief","summary":"{}","is_pitask_tool":true,"is_error":false}
+        {"type":"pitask_acp_event","kind":"tool_activity","id":"ta1","timestamp":"2026-12-15T09:00:03Z","tool_name":"pitask_brief","summary":"{}","is_pitask_tool":true,"is_error":false}
+        {"type":"pitask_acp_event","kind":"tool_activity","id":"ta2","timestamp":"2026-12-15T09:00:04Z","tool_name":"Read README.md","summary":"Done","is_pitask_tool":false,"is_error":false}
+        """
+        let codexSeg = """
+        {"type":"pitask_codex_event","kind":"user_message","id":"u2","timestamp":"2026-12-15T11:00:00Z","text":"Check Codex"}
+        {"type":"pitask_codex_event","kind":"tool_activity","id":"cx1","tool_name":"bash","summary":"ok","is_pitask_tool":false,"is_error":false}
+        {"type":"pitask_codex_event","kind":"tool_activity","id":"cx2","timestamp":"2026-12-15T11:00:10Z","tool_name":"Browser","summary":"Done","is_pitask_tool":false,"is_error":false}
+        """
+        try agySeg.write(to: t2Dir.appendingPathComponent("segment-0001.jsonl"), atomically: true, encoding: .utf8)
+        try codexSeg.write(to: t2Dir.appendingPathComponent("segment-0002.jsonl"), atomically: true, encoding: .utf8)
+
+        // Task 3 (old Pi activity outside 3-day window)
+        let oldSeg = """
+        {"type":"message","timestamp":"2026-11-01T10:00:00Z","message":{"role":"user","content":"Old task"}}
+        """
+        try oldSeg.write(to: t3Dir.appendingPathComponent("segment-0001.jsonl"), atomically: true, encoding: .utf8)
 
         var utcCal = Calendar(identifier: .gregorian)
         utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
         let now = ISO8601Clock.parse("2026-12-15T12:00:00Z")!
 
-        let report = TokenUsageAggregator.aggregate(
+        let report = WorkActivityAggregator.aggregate(
             streamsDirectory: root,
-            taskProjectMap: ["T-1": "proj-a", "T-2": "proj-a"],
-            projectNames: ["proj-a": "Alpha"],
+            taskProjectMap: ["T-1": "proj-a", "T-2": "proj-a", "T-3": "proj-b"],
+            projectNames: ["proj-a": "Alpha", "proj-b": "Beta"],
             calendar: utcCal,
             now: now
         )
-        #expect(report.totalTokens == 8800)
-        #expect(report.totalInput == 1500)
-        #expect(report.totalCacheRead == 7000)
-        #expect(report.totalOutput == 300)
-        #expect(report.totalTurns == 2)
-        #expect(report.activeDays == 2)
+        #expect(report.totalTurns == 4)
+        #expect(report.totalToolCalls == 6)
+        #expect(report.activeTasks == 3)
+        #expect(report.activeDays == 3)
         #expect(report.currentStreak == 2)
         #expect(report.longestStreak == 2)
-        #expect(report.byModel.count == 2)
-        #expect(report.byProject.count == 1)
-        #expect(report.byProject.first?.projectName == "Alpha")
-        #expect(report.byProject.first?.taskCount == 2)
-        #expect(report.byTask.count == 2)
+        #expect(report.byRuntime.count == 3)
+        #expect(report.byRuntime.map(\.displayName).sorted() == ["Antigravity", "Codex", "Pi"])
+        #expect(report.byProject.count == 2)
+        let alpha = try #require(report.byProject.first { $0.projectId == "proj-a" })
+        #expect(alpha.projectName == "Alpha")
+        #expect(alpha.turns == 3)
+        #expect(alpha.toolCalls == 6)
+        #expect(alpha.taskCount == 2)
+        let task2 = try #require(report.byTask.first { $0.taskId == "T-2" })
+        #expect(task2.turns == 2)
+        #expect(task2.toolCalls == 4)
+        #expect(task2.runtimes == ["agy_acp", "codex_app_server"])
+
+        let recentReport = WorkActivityAggregator.aggregate(
+            streamsDirectory: root,
+            taskProjectMap: ["T-1": "proj-a", "T-2": "proj-a", "T-3": "proj-b"],
+            projectNames: ["proj-a": "Alpha", "proj-b": "Beta"],
+            days: 3,
+            calendar: utcCal,
+            now: now
+        )
+        #expect(recentReport.totalTurns == 3)
+        #expect(recentReport.totalToolCalls == 6)
+        #expect(recentReport.activeTasks == 2)
+        #expect(recentReport.activeDays == 2)
     }
 }

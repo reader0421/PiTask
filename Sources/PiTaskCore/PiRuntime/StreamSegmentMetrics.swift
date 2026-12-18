@@ -44,9 +44,11 @@ extension StreamSegmentStore {
                         total.userMessages += 1
                         pendingSidebandCounts.removeAll()
                         pendingActivityCounts.removeAll()
-                    } else if kind == "assistant_message" {
-                        pendingSidebandCounts.removeAll()
-                        pendingActivityCounts.removeAll()
+                    } else if kind == "assistant_message" || kind == "usage_delta" {
+                        if kind == "assistant_message" {
+                            pendingSidebandCounts.removeAll()
+                            pendingActivityCounts.removeAll()
+                        }
                         if case let .object(usage) = obj["usage"] {
                             let inp = intVal(usage["input"])
                             let out = intVal(usage["output"])

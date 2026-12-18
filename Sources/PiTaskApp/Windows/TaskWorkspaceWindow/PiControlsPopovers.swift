@@ -736,28 +736,26 @@ struct PiSessionActionsPopover: View {
 // MARK: - Token & Context Usage Detail Popover
 
 struct PiSessionStatsPopover: View {
-    private enum StatsScope: String, CaseIterable, Hashable {
-        case segment
-        case taskTotal
-    }
-
     @Bindable var appState: PiTaskAppState
     let taskId: String
     let segmentIndex: Int
     let status: TaskStreamStatus
     @Binding var isPresented: Bool
-    @State private var scope: StatsScope = .segment
 
     var body: some View {
+        let currentRuntime = appState.runtimeKind(for: taskId)
         let stats = appState.sessionStatsByTask[taskId]
         let ctxTokens = stats?.contextTokens ?? (appState.usageByTask[taskId]?.totalTokens ?? 0)
         let ctxWindow = stats?.contextWindow ?? appState.currentContextWindow
+        let hasContextTelemetry = ctxWindow > 0 || ctxTokens > 0
         let ctxPct: Double = {
             if let stats, stats.contextPercent > 0 { return stats.contextPercent }
             guard ctxWindow > 0 else { return 0 }
             return Double(ctxTokens) / Double(ctxWindow) * 100.0
         }()
-        let ctxColor: Color = ctxPct >= 85 ? PiTaskTheme.errorColor : (ctxPct >= 60 ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+        let ctxColor: Color = ctxPct >= 85
+            ? PiTaskTheme.errorColor
+            : ((ctxPct >= 60 || (stats?.recommendsStructuredRelay ?? false)) ? PiTaskTheme.warnColor : PiTaskTheme.accent)
         let autoCompact = appState.autoCompactionEnabledByTask[taskId] ?? true
 
         VStack(alignment: .leading, spacing: 12) {
@@ -767,7 +765,7 @@ struct PiSessionStatsPopover: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(ctxColor)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(L10n.t("上下文与 Token 消耗", "Context & Token Usage"))
+                    Text(L10n.t("当前分段状态", "Segment Status"))
                         .font(.system(size: 13, weight: .semibold))
                     Text("\(appState.currentModelLabel) · " + L10n.t("第 \(segmentIndex) 段", "Segment #\(segmentIndex)"))
                         .font(.system(size: 10.5, design: .monospaced))
@@ -785,36 +783,38 @@ struct PiSessionStatsPopover: View {
                 .help(L10n.t("刷新统计", "Refresh Stats"))
             }
 
-            // Context Window Bar
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(L10n.t("当前上下文窗口", "Context Window"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(Self.formatCompact(ctxTokens)) / \(ctxWindow > 0 ? Self.formatCompact(ctxWindow) : "—")")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    Text(String(format: "%.1f%%", min(100, ctxPct)))
-                        .font(.system(size: 11, weight: .bold).monospacedDigit())
-                        .foregroundStyle(ctxColor)
-                }
-                PiTaskProgressBar(value: min(100, ctxPct), tint: ctxColor, height: 6)
-                HStack {
-                    Text(autoCompact ? L10n.t("自动压缩：已开启", "Auto-compaction: On") : L10n.t("自动压缩：已关闭", "Auto-compaction: Off"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                    if ctxWindow > 0 {
-                        let remaining = max(0, ctxWindow - ctxTokens)
-                        Text(L10n.t("剩余 \(Self.formatCompact(remaining))", "\(Self.formatCompact(remaining)) left"))
-                            .font(.system(size: 10.5, design: .monospaced))
+            // Context Window Bar (shown only when the active runtime reports context metrics)
+            if hasContextTelemetry {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(L10n.t("当前上下文窗口", "Context Window"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Self.formatCompact(ctxTokens)) / \(ctxWindow > 0 ? Self.formatCompact(ctxWindow) : "—")")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        Text(String(format: "%.1f%%", min(100, ctxPct)))
+                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                            .foregroundStyle(ctxColor)
+                    }
+                    PiTaskProgressBar(value: min(100, ctxPct), tint: ctxColor, height: 6)
+                    HStack {
+                        Text(autoCompact ? L10n.t("自动压缩：已开启", "Auto-compaction: On") : L10n.t("自动压缩：已关闭", "Auto-compaction: Off"))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.tertiary)
+                        Spacer()
+                        if ctxWindow > 0 {
+                            let remaining = max(0, ctxWindow - ctxTokens)
+                            Text(L10n.t("剩余 \(Self.formatCompact(remaining))", "\(Self.formatCompact(remaining)) left"))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                 }
+                .padding(10)
+                .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
             }
-            .padding(10)
-            .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
 
             // Since Last Structured Relay (Turns & Compactions -> Relay Readiness)
             if let stats, !appState.isTemporarySession(taskId) {
@@ -871,50 +871,13 @@ struct PiSessionStatsPopover: View {
                         .stroke(recommendRelay ? PiTaskTheme.warnColor.opacity(0.35) : PiTaskTheme.subtleBorder, lineWidth: 1)
                 )
 
-                // Cumulative Token Breakdown (Current Segment vs Full Task Cumulative)
-                let cumulative = stats.taskTotal
-                let showTaskScope = scope == .taskTotal && cumulative != nil
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(showTaskScope
-                             ? L10n.t("自任务开始累计（共 \(cumulative?.segmentCount ?? segmentIndex) 段）", "Task Cumulative (\(cumulative?.segmentCount ?? segmentIndex) Segs)")
-                             : L10n.t("本段累计 Token 明细", "Segment Token Breakdown"))
+                // Current Segment Token Breakdown (only when active runtime reports tokens)
+                if stats.totalTokens > 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.t("本段 Token 概览", "Segment Token Breakdown"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Spacer()
-                        if cumulative != nil {
-                            PiTaskSegmentedBar(
-                                selection: $scope,
-                                items: [
-                                    PiTaskSegmentedItem(StatsScope.segment, title: L10n.t("本段", "Seg")),
-                                    PiTaskSegmentedItem(StatsScope.taskTotal, title: L10n.t("全任务", "All")),
-                                ],
-                                compact: true
-                            )
-                        }
-                    }
 
-                    if let cum = cumulative, showTaskScope {
-                        statRow(L10n.t("累计对话 / 工具 / 压缩", "Turns / Tools / Compactions"), value: "\(cum.userMessages) / \(cum.toolCalls) / \(cum.compactionCount)")
-                        statRow(L10n.t("输入 (Input)", "Input"), value: Self.formatFull(cum.inputTokens))
-                        statRow(L10n.t("输出 (Output)", "Output"), value: Self.formatFull(cum.outputTokens))
-                        statRow(
-                            L10n.t("缓存命中 (Cache Read)", "Cache Read"),
-                            value: Self.formatFull(cum.cacheReadTokens),
-                            badge: cum.cacheHitRate.map { String(format: "%.0f%%", $0) },
-                            badgeTone: .ok
-                        )
-                        if cum.cacheWriteTokens > 0 {
-                            statRow(L10n.t("缓存写入 (Cache Write)", "Cache Write"), value: Self.formatFull(cum.cacheWriteTokens))
-                        }
-
-                        Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 2)
-
-                        statRow(L10n.t("任务总计 (Total)", "Task Total"), value: Self.formatFull(cum.totalTokens), bold: true)
-                        if cum.cost > 0 {
-                            statRow(L10n.t("累计预估费用", "Cumulative Cost"), value: String(format: "$%.4f", cum.cost), bold: true, valueColor: PiTaskTheme.okColor)
-                        }
-                    } else {
                         statRow(L10n.t("输入 (Input)", "Input"), value: Self.formatFull(stats.inputTokens))
                         statRow(L10n.t("输出 (Output)", "Output"), value: Self.formatFull(stats.outputTokens))
                         statRow(
@@ -933,35 +896,23 @@ struct PiSessionStatsPopover: View {
                         if stats.cost > 0 {
                             statRow(L10n.t("预估费用 (Cost)", "Estimated Cost"), value: String(format: "$%.4f", stats.cost), bold: true, valueColor: PiTaskTheme.okColor)
                         }
-                        if let cum = cumulative, cum.segmentCount > 1 {
-                            HStack(spacing: 4) {
-                                Text(L10n.t("任务累计（共 \(cum.segmentCount) 段）", "Task Total (\(cum.segmentCount) segs)"))
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.tertiary)
-                                Spacer()
-                                Text(cum.cost > 0
-                                     ? "\(Self.formatCompact(cum.totalTokens)) · \(String(format: "$%.2f", cum.cost))"
-                                     : Self.formatCompact(cum.totalTokens))
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.top, 2)
-                        }
                     }
                 }
             }
 
             // Quick Actions
             HStack(spacing: 8) {
-                Button {
-                    appState.compactSession(for: taskId)
-                    isPresented = false
-                } label: {
-                    Label(L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
-                        .frame(maxWidth: .infinity)
+                if currentRuntime.supportsCompactionControls {
+                    Button {
+                        appState.compactSession(for: taskId)
+                        isPresented = false
+                    } label: {
+                        Label(L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
 
             if !appState.isTemporarySession(taskId) {
                     let relayBusy = appState.switchingModelTasks.contains(taskId) || (status != .idle && status != .stopped)
