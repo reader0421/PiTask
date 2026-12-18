@@ -323,7 +323,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
             _ = try await sendRPCRequest(method: "initialize", params: .object([
                 "clientInfo": .object([
                     "name": .string("PiTask"),
-                    "version": .string("0.5.0"),
+                    "version": .string("0.6.0"),
                 ]),
                 "capabilities": .object([
                     "experimentalApi": .bool(false),

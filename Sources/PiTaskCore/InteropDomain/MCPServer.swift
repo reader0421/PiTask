@@ -163,7 +163,7 @@ public final class MCPServer: Sendable {
                 "capabilities": .object(["tools": .object([:])]),
                 "serverInfo": .object([
                     "name": .string("pitask"),
-                    "version": .string("0.5.0"),
+                    "version": .string("0.6.0"),
                 ]),
             ]))
 

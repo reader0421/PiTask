@@ -124,7 +124,7 @@ struct SettingsWindowView: View {
                     Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("PiTask v0.5.0")
+                        Text("PiTask v0.6.0")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.secondary)
                         Text(L10n.t("纯原生 Swift 6 · macOS 15+", "Native Swift 6 · macOS 15+"))
