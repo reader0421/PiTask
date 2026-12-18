@@ -512,11 +512,65 @@ public extension GitService {
             guard cols.count >= 2 else { continue }
             let code = String(cols[0].prefix(1))
             if (code == "R" || code == "C"), cols.count >= 3 {
-                result.append(GitDiffFileEntry(path: cols[2], originalPath: cols[1], state: code))
+                result.append(GitDiffFileEntry(
+                    path: Self.unquoteGitPath(cols[2]),
+                    originalPath: Self.unquoteGitPath(cols[1]),
+                    state: code
+                ))
             } else {
-                result.append(GitDiffFileEntry(path: cols[1], originalPath: nil, state: code))
+                result.append(GitDiffFileEntry(
+                    path: Self.unquoteGitPath(cols[1]),
+                    originalPath: nil,
+                    state: code
+                ))
             }
         }
         return result
+    }
+
+    static func unquoteGitPath(_ raw: String) -> String {
+        guard raw.count >= 2, raw.hasPrefix("\""), raw.hasSuffix("\"") else {
+            return raw
+        }
+        let inner = Array(raw.dropFirst().dropLast().utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(inner.count)
+        var i = 0
+        while i < inner.count {
+            let b = inner[i]
+            if b == 0x5C, i + 1 < inner.count { // '\'
+                let next = inner[i + 1]
+                switch next {
+                case 0x61: out.append(0x07); i += 2 // \a
+                case 0x62: out.append(0x08); i += 2 // \b
+                case 0x74: out.append(0x09); i += 2 // \t
+                case 0x6E: out.append(0x0A); i += 2 // \n
+                case 0x76: out.append(0x0B); i += 2 // \v
+                case 0x66: out.append(0x0C); i += 2 // \f
+                case 0x72: out.append(0x0D); i += 2 // \r
+                case 0x22: out.append(0x22); i += 2 // \"
+                case 0x5C: out.append(0x5C); i += 2 // \\
+                case 0x30...0x37:
+                    if i + 3 < inner.count,
+                       (0x30...0x37).contains(inner[i + 2]),
+                       (0x30...0x37).contains(inner[i + 3])
+                    {
+                        let val = ((inner[i + 1] - 0x30) << 6) | ((inner[i + 2] - 0x30) << 3) | (inner[i + 3] - 0x30)
+                        out.append(val)
+                        i += 4
+                    } else {
+                        out.append(next)
+                        i += 2
+                    }
+                default:
+                    out.append(next)
+                    i += 2
+                }
+            } else {
+                out.append(b)
+                i += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }

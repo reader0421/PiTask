@@ -227,7 +227,7 @@ public struct GitService: Sendable {
         let cleanQuery = try TaskValidation.requireText(query, label: "search query")
         let output = try await runner.run(
             executableURL: URL(fileURLWithPath: gitBinary),
-            arguments: ["-C", repoPath, "grep", "-n", "-I", "--no-color", "-F", "--", cleanQuery],
+            arguments: ["-C", repoPath, "-c", "core.quotepath=false", "grep", "-n", "-I", "--no-color", "-F", "--", cleanQuery],
             environment: nonInteractiveEnv()
         )
         // `git grep` exits 1 when there are zero matches
@@ -317,7 +317,7 @@ public struct GitService: Sendable {
         let normalizedPath = PiTaskPaths.normalizePath(repoPath).path
         return try await runner.run(
             executableURL: URL(fileURLWithPath: gitBinary),
-            arguments: ["-C", normalizedPath] + args,
+            arguments: ["-C", normalizedPath, "-c", "core.quotepath=false"] + args,
             environment: nonInteractiveEnv()
         )
     }

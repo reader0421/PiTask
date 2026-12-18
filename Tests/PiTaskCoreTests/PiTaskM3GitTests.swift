@@ -81,6 +81,36 @@ struct PiTaskM3GitTests {
         await #expect(throws: PiTaskError.self) { try await git.checkout(repoPath: root.path, branch: "--help") }
     }
 
+    @Test("GitService decodes UTF-8 Chinese filenames across commit details, diff pairs, and search")
+    func chineseFilenamesRenderWithoutOctalEscapes() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-git-utf8-\(UUID().uuidString.prefix(8).lowercased())", isDirectory: true)
+        let docsDir = root.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try runShell("git init && git config user.email test@pitask.dev && git config user.name PiTask && git config core.quotepath true", cwd: root)
+        let relPath = "docs/批量上传工具说明.md"
+        let fileURL = root.appendingPathComponent(relPath)
+        try "# 第一版\n中文内容检索标记\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let git = GitService()
+        try await git.stage(repoPath: root.path, paths: [relPath])
+        let hash = try await git.commit(repoPath: root.path, message: "docs: 添加中文文档")
+
+        let detail = try await git.commitDetail(repoPath: root.path, hash: hash)
+        #expect(detail.changedFiles.map(\.path) == [relPath])
+
+        let pair = try await git.commitFilePair(repoPath: root.path, hash: hash, path: relPath)
+        #expect(pair.modified.contains("# 第一版"))
+
+        let matches = try await git.searchContent(repoPath: root.path, query: "中文内容检索标记")
+        #expect(matches.first?.path == relPath)
+
+        // Verify defensive unquoter decodes octal-escaped C-quoted git output as well
+        #expect(GitService.unquoteGitPath(#""docs/\346\211\271\351\207\217\344\270\212\344\274\240.md""#) == "docs/批量上传.md")
+    }
+
     private func runShell(_ cmd: String, cwd: URL) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
