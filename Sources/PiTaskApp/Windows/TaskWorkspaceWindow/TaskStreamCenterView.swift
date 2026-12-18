@@ -17,6 +17,7 @@ struct TaskStreamCenterView: View {
     @State private var composerText = ""
     @State private var suggestions = ComposerSuggestions()
     @State private var composerHeight: CGFloat = 38
+    @State private var floatingComposerTotalHeight: CGFloat = 112
     @State private var isComposerIMEComposing = false
     @State private var attachedPaths: [String] = []
     @State private var draftTextByTask: [String: String] = [:]
@@ -239,9 +240,9 @@ struct TaskStreamCenterView: View {
                                     .padding(.top, 12)
                                 }
 
-                                // Reserve breathing room beneath the floating composer pill
+                                // Reserve exact safe breathing room beneath the true-floating composer
                                 Color.clear
-                                    .frame(height: composerHeight + (attachedPaths.isEmpty ? 108 : 156))
+                                    .frame(height: max(120, floatingComposerTotalHeight + 24))
                                     .id("stream-bottom-\(taskId)")
                             }
                             .frame(maxWidth: readingColumnMaxWidth, alignment: .leading)
@@ -1089,7 +1090,7 @@ struct TaskStreamCenterView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .shadow(color: Color.black.opacity(0.18), radius: 10, x: 0, y: 4)
+            .shadow(color: Color.black.opacity(0.16), radius: 12, x: 0, y: 4)
             .onDrop(of: [.fileURL, .image], isTargeted: $isComposerDropTargeted) { providers in
                 handleComposerDrop(providers: providers, taskId: taskId)
             }
@@ -1100,7 +1101,11 @@ struct TaskStreamCenterView: View {
             .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity)
-        .background(PiTaskTheme.canvasBackground)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            if abs(floatingComposerTotalHeight - h) > 1 {
+                floatingComposerTotalHeight = h
+            }
+        }
         .sheet(item: $previewImageItem) { item in
             ImageLightboxSheet(item: item)
         }
