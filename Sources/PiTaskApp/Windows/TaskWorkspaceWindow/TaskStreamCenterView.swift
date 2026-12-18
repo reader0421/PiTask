@@ -212,6 +212,7 @@ struct TaskStreamCenterView: View {
                                     taskId: taskId,
                                     taskDir: brief.taskDir,
                                     status: status,
+                                    hasTimelineEntries: !timeline.isEmpty,
                                     liveTopGap: liveTopGap,
                                     liveRunningActivity: liveRunningActivity,
                                     onPreviewImage: { title, img, path in
@@ -1611,10 +1612,13 @@ private struct LiveRunningActivity: Equatable {
 }
 
 private struct LiveAssistantStreamView: View {
+    private static let tickerRowHeight: CGFloat = 26
+
     @Bindable var appState: PiTaskAppState
     let taskId: String
     let taskDir: String
     let status: TaskStreamStatus
+    let hasTimelineEntries: Bool
     let liveTopGap: CGFloat
     let liveRunningActivity: LiveRunningActivity?
     let onPreviewImage: (_ title: String, _ image: NSImage, _ filePath: String?) -> Void
@@ -1642,7 +1646,7 @@ private struct LiveAssistantStreamView: View {
     var body: some View {
         let liveText = appState.streamingTextByTask[taskId] ?? ""
         let liveThinking = appState.streamingThinkingByTask[taskId] ?? ""
-        if status == .running || !liveText.isEmpty || !liveThinking.isEmpty || liveRunningActivity != nil {
+        if hasTimelineEntries || status == .running || !liveText.isEmpty || !liveThinking.isEmpty || liveRunningActivity != nil {
             let shouldCollapse = !liveText.isEmpty && LongMarkdownDocumentPolicy.shouldCollapse(liveText)
             VStack(alignment: .leading, spacing: 6) {
                 if !liveText.isEmpty {
@@ -1668,16 +1672,20 @@ private struct LiveAssistantStreamView: View {
                             onOpenLocalPath: onOpenLocalPath
                         )
                     }
-                    if status == .running {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text(L10n.t("正在生成…", "Generating…"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
+                    Group {
+                        if status == .running {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text(L10n.t("正在生成…", "Generating…"))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Color.clear
                         }
-                        .padding(.top, 2)
                     }
+                    .frame(maxWidth: .infinity, minHeight: Self.tickerRowHeight, maxHeight: Self.tickerRowHeight, alignment: .leading)
                 } else if let active = liveRunningActivity {
                     HStack(spacing: 7) {
                         ProgressView()
@@ -1693,7 +1701,6 @@ private struct LiveAssistantStreamView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .id(active.title)
                         Spacer(minLength: 4)
                         if active.count > 1 {
                             Text("+\(active.count - 1)")
@@ -1701,7 +1708,7 @@ private struct LiveAssistantStreamView: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    .padding(.vertical, 3)
+                    .frame(maxWidth: .infinity, minHeight: Self.tickerRowHeight, maxHeight: Self.tickerRowHeight, alignment: .leading)
                 } else if !liveThinking.isEmpty {
                     let headline = Self.latestThinkingLine(from: liveThinking)
                     Button {
@@ -1735,7 +1742,7 @@ private struct LiveAssistantStreamView: View {
                                 .foregroundStyle(.tertiary)
                                 .rotationEffect(.degrees(showLiveThinkingDetail ? 90 : 0))
                         }
-                        .padding(.vertical, 3)
+                        .frame(maxWidth: .infinity, minHeight: Self.tickerRowHeight, maxHeight: Self.tickerRowHeight, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1750,11 +1757,14 @@ private struct LiveAssistantStreamView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.top, 2)
+                    .frame(maxWidth: .infinity, minHeight: Self.tickerRowHeight, maxHeight: Self.tickerRowHeight, alignment: .leading)
+                } else {
+                    Color.clear
+                        .frame(maxWidth: .infinity, minHeight: Self.tickerRowHeight, maxHeight: Self.tickerRowHeight, alignment: .leading)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, liveTopGap)
+            .padding(.top, liveText.isEmpty ? 8 : liveTopGap)
         }
     }
 }

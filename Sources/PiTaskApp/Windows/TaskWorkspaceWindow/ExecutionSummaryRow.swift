@@ -69,7 +69,7 @@ struct ExecutionSummaryRow<Steps: View>: View {
                     }
                 }
                 .monospacedDigit()
-                .padding(.vertical, 2)
+                .frame(height: 22)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
