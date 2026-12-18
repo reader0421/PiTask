@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import PiTaskCore
 
@@ -121,5 +122,41 @@ struct StreamTimelineRowTests {
         #expect(liveRows[0].completedTools == ["read": 1])
         #expect(liveRows[0].runningToolName == "for a in b; do\n  echo $a\ndone")
         #expect(StreamTimelineRow.singleLineActivityTitle(liveRows[0].runningToolName ?? "") == "for a in b; do echo $a done")
+    }
+
+    @Test func replacesHTMLBreaksOutsideInlineCodeSpans() throws {
+        #expect(
+            MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans("第一阶段<br>第二阶段")
+                == "第一阶段\n第二阶段"
+        )
+        #expect(
+            MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans("A <br /> B<br/>C <BR > D")
+                == "A\nB\nC\nD"
+        )
+        #expect(
+            MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans("A<br><br>B")
+                == "A\n\nB"
+        )
+        #expect(
+            MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans("A<br>\nB")
+                == "A\nB"
+        )
+        #expect(
+            MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans("保留 `<br>` 与 ``<br />`` 但换行<br>继续")
+                == "保留 `<br>` 与 ``<br />`` 但换行\n继续"
+        )
+        #expect(
+            MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans("耗时 <100ms 且标签 <brad> 原样保留")
+                == "耗时 <100ms 且标签 <brad> 原样保留"
+        )
+
+        let converted = MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans("步骤一<br />步骤二")
+        let attributed = try AttributedString(
+            markdown: converted,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        )
+        #expect(String(attributed.characters) == "步骤一\n步骤二")
     }
 }

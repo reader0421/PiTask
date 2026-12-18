@@ -493,7 +493,8 @@ final class MarkdownRenderCache {
         if let hit = inlineCache.object(forKey: key), hit.source == text {
             return hit.value
         }
-        let prepared = linkifyLocalPaths ? InlineMarkdownText.linkifyPlainLocalPaths(in: text) : text
+        let normalized = MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans(text)
+        let prepared = linkifyLocalPaths ? InlineMarkdownText.linkifyPlainLocalPaths(in: normalized) : normalized
         guard let attributed = try? AttributedString(
             markdown: prepared,
             options: AttributedString.MarkdownParsingOptions(
@@ -877,7 +878,7 @@ private struct InlineMarkdownText: View {
         ) {
             Text(attributed)
         } else {
-            Text(text)
+            Text(MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans(text))
         }
     }
 
