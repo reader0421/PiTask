@@ -148,12 +148,17 @@ struct MarkdownReaderWindowView: View {
 
     @State private var showRawSource = false
     @State private var copied = false
+    @State private var isPinned = false
+    @State private var frozenSnapshot: String? = nil
 
     private var document: MarkdownReaderDocument? {
         appState.markdownReaderDocuments[documentId]
     }
 
     private var resolvedMarkdown: String {
+        if let frozenSnapshot {
+            return frozenSnapshot
+        }
         guard let doc = document else { return "" }
         if doc.isLiveStreaming {
             let live = appState.streamingTextByTask[doc.taskId] ?? ""
@@ -173,7 +178,7 @@ struct MarkdownReaderWindowView: View {
     }
 
     private var isCurrentlyStreaming: Bool {
-        guard let doc = document, doc.isLiveStreaming else { return false }
+        guard !isPinned, frozenSnapshot == nil, let doc = document, doc.isLiveStreaming else { return false }
         return (appState.streamStatusByTask[doc.taskId] ?? .stopped) == .running
     }
 
@@ -185,13 +190,17 @@ struct MarkdownReaderWindowView: View {
                     text,
                     fallbackTitle: doc.title
                 )
+                let baseSubtitle = L10n.t(
+                    "\(doc.taskTitle) · \(summary.characterCount) 字 · \(summary.lineCount) 行",
+                    "\(doc.taskTitle) · \(summary.characterCount) chars · \(summary.lineCount) lines"
+                )
+                let subtitle = isPinned
+                    ? baseSubtitle + L10n.t(" · 已定住置顶", " · Pinned")
+                    : baseSubtitle
 
                 PiTaskWindowHeader(
                     title: summary.title,
-                    subtitle: L10n.t(
-                        "\(doc.taskTitle) · \(summary.characterCount) 字 · \(summary.lineCount) 行",
-                        "\(doc.taskTitle) · \(summary.characterCount) chars · \(summary.lineCount) lines"
-                    ),
+                    subtitle: subtitle,
                     module: .task
                 ) {
                     if isCurrentlyStreaming {
@@ -205,6 +214,27 @@ struct MarkdownReaderWindowView: View {
                         .padding(.vertical, 4)
                         .background(Capsule().fill(PiTaskTheme.accent.opacity(0.12)))
                     }
+
+                    Button {
+                        if isPinned {
+                            isPinned = false
+                            appState.setMarkdownReaderPinned(documentId, pinned: false)
+                        } else {
+                            let snapshot = text
+                            frozenSnapshot = snapshot
+                            isPinned = true
+                            appState.setMarkdownReaderPinned(documentId, pinned: true, frozenMarkdown: snapshot)
+                        }
+                    } label: {
+                        Label(
+                            isPinned ? L10n.t("已定住", "Pinned") : L10n.t("定住", "Pin"),
+                            systemImage: isPinned ? "pin.fill" : "pin"
+                        )
+                    }
+                    .buttonStyle(MarkdownReaderPinButtonStyle(isPinned: isPinned))
+                    .help(isPinned
+                          ? L10n.t("已定住（内容锁定且窗口置顶），点击取消置顶", "Pinned (content frozen & floating on top). Click to unpin.")
+                          : L10n.t("定住此窗口：锁定当前内容并置顶悬浮，不受后续对话影响", "Pin window: freeze current content & float on top while chatting"))
 
                     Button {
                         showRawSource.toggle()
@@ -229,6 +259,10 @@ struct MarkdownReaderWindowView: View {
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
                 }
+                .background(
+                    MarkdownReaderWindowLevelBridge(isFloating: isPinned, windowTitle: summary.title)
+                        .frame(width: 0, height: 0)
+                )
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -269,6 +303,81 @@ struct MarkdownReaderWindowView: View {
                     accent: PiTaskTheme.accent
                 )
             }
+        }
+        .onDisappear {
+            appState.setMarkdownReaderPinned(documentId, pinned: false)
+        }
+    }
+}
+
+private struct MarkdownReaderPinButtonStyle: ButtonStyle {
+    let isPinned: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: isPinned ? .semibold : .medium))
+            .foregroundStyle(isPinned ? PiTaskTheme.accent : .primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isPinned
+                          ? PiTaskTheme.accent.opacity(configuration.isPressed ? 0.22 : 0.14)
+                          : (configuration.isPressed ? PiTaskTheme.subtleBorder.opacity(0.6) : PiTaskTheme.surfaceElevated.opacity(0.6)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isPinned ? PiTaskTheme.accent.opacity(0.45) : PiTaskTheme.subtleBorder, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+}
+
+private struct MarkdownReaderWindowLevelBridge: NSViewRepresentable {
+    let isFloating: Bool
+    let windowTitle: String
+
+    @MainActor
+    final class ProbeView: NSView {
+        var onWindowAttach: ((NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                onWindowAttach?(window)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        let floating = isFloating
+        let title = windowTitle
+        view.onWindowAttach = { window in
+            apply(to: window, floating: floating, title: title)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        let floating = isFloating
+        let title = windowTitle
+        nsView.onWindowAttach = { window in
+            apply(to: window, floating: floating, title: title)
+        }
+        if let window = nsView.window {
+            apply(to: window, floating: floating, title: title)
+        }
+    }
+
+    @MainActor
+    private func apply(to window: NSWindow, floating: Bool, title: String) {
+        let targetLevel: NSWindow.Level = floating ? .floating : .normal
+        if window.level != targetLevel {
+            window.level = targetLevel
+        }
+        if !title.isEmpty && window.title != title {
+            window.title = title
         }
     }
 }

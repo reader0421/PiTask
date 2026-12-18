@@ -242,6 +242,7 @@ public final class PiTaskAppState {
     public var errorBanner: String?
     public var infoNotice: String?
     public var markdownReaderDocuments: [String: MarkdownReaderDocument] = [:]
+    public var pinnedMarkdownReaderDocIds: Set<String> = []
     @ObservationIgnored private var infoNoticeDismissTask: Task<Void, Never>?
     public var errorMessage: String? {
         get { errorBanner }
@@ -257,6 +258,9 @@ public final class PiTaskAppState {
         timestamp: String,
         isLiveStreaming: Bool
     ) -> String {
+        let targetId = pinnedMarkdownReaderDocIds.contains(id)
+            ? "\(id)::doc-\(UUID().uuidString.prefix(6))"
+            : id
         let taskTitle = allTasks.first(where: { $0.id == taskId })?.title
             ?? temporarySessions.first(where: { $0.id == taskId })?.title
             ?? taskId
@@ -264,8 +268,8 @@ public final class PiTaskAppState {
             markdown,
             fallbackTitle: L10n.t("Markdown 文档", "Markdown Document")
         )
-        markdownReaderDocuments[id] = MarkdownReaderDocument(
-            id: id,
+        markdownReaderDocuments[targetId] = MarkdownReaderDocument(
+            id: targetId,
             title: summary.title,
             taskId: taskId,
             taskTitle: taskTitle,
@@ -274,7 +278,31 @@ public final class PiTaskAppState {
             timestamp: timestamp,
             isLiveStreaming: isLiveStreaming
         )
-        return id
+        return targetId
+    }
+
+    public func setMarkdownReaderPinned(_ id: String, pinned: Bool, frozenMarkdown: String? = nil) {
+        if pinned {
+            pinnedMarkdownReaderDocIds.insert(id)
+            if let frozenMarkdown, let existing = markdownReaderDocuments[id] {
+                let summary = LongMarkdownDocumentPolicy.summarize(
+                    frozenMarkdown,
+                    fallbackTitle: existing.title
+                )
+                markdownReaderDocuments[id] = MarkdownReaderDocument(
+                    id: existing.id,
+                    title: summary.title,
+                    taskId: existing.taskId,
+                    taskTitle: existing.taskTitle,
+                    markdown: frozenMarkdown,
+                    baseDirectory: existing.baseDirectory,
+                    timestamp: existing.timestamp,
+                    isLiveStreaming: false
+                )
+            }
+        } else {
+            pinnedMarkdownReaderDocIds.remove(id)
+        }
     }
 
     public func showInfoNotice(_ text: String, durationSeconds: Double = 4.0) {
