@@ -129,9 +129,9 @@ struct CodexRuntimeTests {
                         "threadId": thread_id,
                         "turnId": turn_id,
                         "tokenUsage": {
-                            "total": {"inputTokens": 1200, "cachedInputTokens": 400, "outputTokens": 250, "totalTokens": 1850},
-                            "last": {"inputTokens": 1000, "cachedInputTokens": 400, "outputTokens": 250, "totalTokens": 1650},
-                            "modelContextWindow": 200000
+                            "total": {"inputTokens": 47797, "cachedInputTokens": 46897, "cacheWriteInputTokens": 0, "outputTokens": 250, "totalTokens": 48047},
+                            "last": {"inputTokens": 47797, "cachedInputTokens": 46897, "cacheWriteInputTokens": 0, "outputTokens": 250, "totalTokens": 48047},
+                            "modelContextWindow": 258400
                         }
                     }
                 })
@@ -528,6 +528,7 @@ struct CodexRuntimeTests {
         #expect(startJson.contains("mcp_servers.pitask_scoped.command=\\\"/usr/local/bin/pitask\\\""))
         #expect(startJson.contains("mcp_servers.pitask_scoped.enabled=true"))
         #expect(startJson.contains("PITASK_TASK_ID"))
+        #expect(startJson.contains("PITASK_RUNTIME=\\\"codex\\\""))
         #expect(startJson.contains("developerInstructions"))
         #expect(startJson.contains("Codex Project"))
 
@@ -540,9 +541,18 @@ struct CodexRuntimeTests {
         #expect(turnsJson.contains("\"effort\": \"high\"") || turnsJson.contains("\"effort\":\"high\""))
 
         let stats = try await session.getSessionStats()
-        #expect(stats.contextTokens == 1400)
-        #expect(stats.contextWindow == 200_000)
+        #expect(stats.contextTokens == 47_797)
+        #expect(stats.contextWindow == 258_400)
+        #expect(stats.inputTokens == 900)
+        #expect(stats.cacheReadTokens == 46_897)
         #expect(stats.outputTokens == 250)
+        #expect(stats.totalTokens == 48_047)
+        #expect(stats.userMessages == 1)
+        #expect(stats.toolCalls >= 3)
+
+        let metrics = manager.segmentStore.sessionMetrics(taskId: task.id)
+        #expect(metrics.total.cacheReadTokens == 46_897)
+        #expect(metrics.total.inputTokens == 900)
 
         let activeSeg = try manager.segmentStore.activeSegment(taskId: task.id)
         #expect(activeSeg?.runtimeKind == .codexAppServer)
@@ -808,6 +818,137 @@ struct CodexRuntimeTests {
         // 5. Doctor reports codexBinaryConfigured cleanly
         let doctor = try PiTaskDoctor.run(env: env)
         #expect(doctor.codexBinaryConfigured == "codex")
+
+        await manager.shutdownAll()
+    }
+
+    // MARK: - 5. Actor Identity, Slug Resolution & Parallel Sideband Deduplication Regression
+
+    @Test("Codex: actor identity uses codex prefix, MCP resolves project slug, and parallel pitask_list sideband dedupes")
+    func actorIdentityProjectSlugAndParallelSidebandDedupe() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let project = try env.projects.create(slug: "pitask", name: "PiTask Self")
+        let codexTask = try env.tasks.createTask(
+            title: "Slug & Actor Verification",
+            projectId: project.id,
+            projectSlug: project.slug,
+            launch: TaskLaunchOptions(runtime: .codexAppServer)
+        )
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let seg = try segStore.ensureActiveSegment(taskId: codexTask.id, runtime: .codexAppServer)
+
+        // 1. Actor name reflects codex runtime (not hardcoded acp:)
+        let scopedServer = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: codexTask.id))
+        let cpReq = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pitask_add_checkpoint","arguments":{"summary":"Actor check","level":"ok"}}}"#
+        let cpResp = try #require(scopedServer.handleRequestData(Data(cpReq.utf8)))
+        let cpText = String(data: cpResp, encoding: .utf8) ?? ""
+        #expect(cpText.contains("codex:\(codexTask.id)"))
+        #expect(!cpText.contains("acp:\(codexTask.id)"))
+
+        // 2. pitask_task_tree & pitask_task_search accept project slug in project_id
+        let treeReq = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pitask_task_tree","arguments":{"project_id":"pitask"}}}"#
+        let treeResp = try #require(scopedServer.handleRequestData(Data(treeReq.utf8)))
+        #expect((String(data: treeResp, encoding: .utf8) ?? "").contains(codexTask.id))
+
+        let searchReq = #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pitask_task_search","arguments":{"project_id":"pitask","query":"Actor Verification"}}}"#
+        let searchResp = try #require(scopedServer.handleRequestData(Data(searchReq.utf8)))
+        #expect((String(data: searchResp, encoding: .utf8) ?? "").contains(codexTask.id))
+
+        // 3. Parallel same-tool batch (5 mcp_tool_result + 5 raw _meta MCP envelopes) dedupes 1:1 & unwraps _meta
+        try segStore.appendACPEvent(
+            to: seg,
+            kind: "user_message",
+            id: "u-batch",
+            payload: ["text": .string("Run batch upserts")],
+            eventType: "pitask_codex_event"
+        )
+        for idx in 1...5 {
+            let itemJSON = "{\"item_key\":\"row-\(idx)\",\"data\":{\"feature\":\"Feature \(idx)\",\"status\":\"pass\"}}"
+            try segStore.appendACPEvent(
+                to: seg,
+                kind: "mcp_tool_result",
+                id: "sb-\(idx)",
+                payload: [
+                    "tool_name": .string("pitask_list"),
+                    "summary": .string(itemJSON),
+                    "is_pitask_tool": .bool(true),
+                    "is_error": .bool(false),
+                ],
+                eventType: "pitask_codex_event"
+            )
+        }
+        for idx in 1...5 {
+            let wrapped = "{\"_meta\":null,\"content\":[{\"type\":\"text\",\"text\":\"{\\\"item_key\\\":\\\"row-\(idx)\\\",\\\"data\\\":{\\\"feature\\\":\\\"Feature \(idx)\\\",\\\"status\\\":\\\"pass\\\"}}\"}]}"
+            try segStore.appendACPEvent(
+                to: seg,
+                kind: "tool_activity",
+                id: "ta-\(idx)",
+                payload: [
+                    "tool_name": .string("pitask_list"),
+                    "summary": .string(wrapped),
+                    "is_pitask_tool": .bool(true),
+                    "is_error": .bool(false),
+                ],
+                eventType: "pitask_codex_event"
+            )
+        }
+
+        let spliced = try segStore.loadSplicedTimeline(taskId: codexTask.id)
+        let listRows = spliced.compactMap { entry -> String? in
+            if case let .toolActivity(_, _, name, summary, true, _, _, _) = entry, name == "pitask_list" {
+                return summary
+            }
+            return nil
+        }
+        #expect(listRows.count == 5)
+        #expect(listRows.allSatisfy { !$0.contains("\"_meta\"") })
+
+        // 3 earlier scopedServer calls (checkpoint, task_tree, task_search) + 5 deduped batch pitask_list calls = 8
+        let segMetrics = segStore.activeSegmentMetrics(taskId: codexTask.id)
+        #expect(segMetrics.usage.toolCalls == 8)
+
+        // 4. Live stream dedupe when item/completed arrives BEFORE sideband ingest
+        let mockCodex = try writeMockCodexScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+        let completedCallIds = CodexLockedBox<[String]>([])
+        let ended = CodexLockedBox(false)
+        let stream = await manager.subscribe()
+        let collector = Task {
+            for await ev in stream {
+                if case let .toolCompleted(tid, callId, name, true, _, _, _) = ev,
+                   tid == codexTask.id, name == "pitask_brief"
+                {
+                    let count = completedCallIds.withLock { box -> Int in
+                        box.append(callId)
+                        return box.count
+                    }
+                    if count >= 2 { return }
+                } else if case let .agentEnded(tid, _, _, _) = ev, tid == codexTask.id {
+                    ended.withLock { $0 = true }
+                }
+            }
+        }
+        _ = try await manager.prompt(taskId: codexTask.id, message: "EXEC_TOOLS_AND_USAGE live sideband race")
+        for _ in 0..<80 {
+            if ended.withLock({ $0 }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await manager.ingestSidebandMCPToolResult(
+            taskId: codexTask.id,
+            callId: "mcp-late-sideband",
+            toolName: "pitask_task_brief",
+            isError: false,
+            resultJson: "{\"task\":{\"id\":\"\(codexTask.id)\",\"title\":\"Rich brief\"}}"
+        )
+        await collector.value
+        let emittedIds = completedCallIds.withLock { $0 }
+        #expect(emittedIds.count == 2)
+        #expect(Set(emittedIds) == Set(["mcp-1"]))
 
         await manager.shutdownAll()
     }

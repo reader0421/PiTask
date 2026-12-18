@@ -306,7 +306,8 @@ public final class StreamSegmentStore: Sendable {
             var injectedPreview = ""
             if part.byteCount > 0 {
                 var segmentEntries: [StreamTimelineEntry] = []
-                var richSidebandTools = Set<String>()
+                var pendingSidebandCounts: [String: Int] = [:]
+                var pendingToolActivityIndices: [String: [Int]] = [:]
                 try forEachSessionLine(in: seg, byteLimit: part.byteCount) { lineNo, obj in
                     if idx > 0, lineNo < 12, injectedPreview.isEmpty {
                         injectedPreview = extractInitialInjectedContext(from: obj)
@@ -316,29 +317,29 @@ public final class StreamSegmentStore: Sendable {
                            (evType == "pitask_acp_event" || evType == "pitask_codex_event"),
                            case let .string(kind) = obj["kind"]
                         {
-                            if kind == "mcp_tool_result",
-                               case let .toolActivity(_, _, toolName, _, true, _, _, _) = entry
+                            if kind == "user_message" || kind == "assistant_message" {
+                                pendingSidebandCounts.removeAll()
+                                pendingToolActivityIndices.removeAll()
+                            } else if kind == "mcp_tool_result",
+                                      case let .toolActivity(_, _, toolName, _, true, _, _, _) = entry
                             {
-                                // Replace an immediately preceding placeholder tool_activity for the same pitask tool
-                                if let lastIdx = segmentEntries.lastIndex(where: { existing in
-                                    if case let .toolActivity(_, _, prevName, prevSummary, true, _, _, _) = existing {
-                                        return prevName == toolName && Self.isPlaceholderToolSummary(prevSummary)
-                                    }
-                                    return false
-                                }), segmentEntries.count - lastIdx <= 3 {
-                                    segmentEntries[lastIdx] = entry
-                                    richSidebandTools.insert(toolName)
+                                if var indices = pendingToolActivityIndices[toolName], !indices.isEmpty {
+                                    let prevIdx = indices.removeFirst()
+                                    pendingToolActivityIndices[toolName] = indices
+                                    segmentEntries[prevIdx] = entry
                                     return
                                 }
-                                richSidebandTools.insert(toolName)
-                            } else if kind == "tool_activity",
-                                      case let .toolActivity(_, _, toolName, summary, true, _, _, _) = entry,
-                                      Self.isPlaceholderToolSummary(summary),
-                                      richSidebandTools.contains(toolName)
-                            {
-                                // Skip generic ACP placeholder when rich sideband MCP capsule was already recorded
-                                richSidebandTools.remove(toolName)
+                                segmentEntries.append(entry)
+                                pendingSidebandCounts[toolName, default: 0] += 1
                                 return
+                            } else if kind == "tool_activity",
+                                      case let .toolActivity(_, _, toolName, _, true, _, _, _) = entry
+                            {
+                                if let count = pendingSidebandCounts[toolName], count > 0 {
+                                    pendingSidebandCounts[toolName] = count - 1
+                                    return
+                                }
+                                pendingToolActivityIndices[toolName, default: []].append(segmentEntries.count)
                             }
                         }
                         segmentEntries.append(entry)
@@ -520,7 +521,8 @@ public final class StreamSegmentStore: Sendable {
                 return .message(id: entryId, segmentIndex: segmentIndex, role: "notice", text: text, thinking: level, images: [], timestamp: ts)
             case "tool_activity", "mcp_tool_result":
                 let toolName: String = { if case let .string(s) = obj["tool_name"], !s.isEmpty { return s }; return "tool" }()
-                let summary: String = { if case let .string(s) = obj["summary"] { return s }; return "" }()
+                let rawSummary: String = { if case let .string(s) = obj["summary"] { return s }; return "" }()
+                let summary = Self.unwrapMCPEnvelopeIfNeeded(rawSummary)
                 let isPiTask: Bool = {
                     if kind == "mcp_tool_result" { return true }
                     if case let .bool(b) = obj["is_pitask_tool"] { return b }
@@ -1038,5 +1040,22 @@ public final class StreamSegmentStore: Sendable {
         if startOffset > 0 { snippet = "…" + snippet }
         if endOffset < singleLine.count { snippet += "…" }
         return snippet
+    }
+
+    static func unwrapMCPEnvelopeIfNeeded(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              trimmed.contains("\"content\""),
+              let data = trimmed.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = dict["content"] as? [[String: Any]]
+        else {
+            return text
+        }
+        let texts = content.compactMap { entry -> String? in
+            guard let t = entry["text"] as? String, !t.isEmpty else { return nil }
+            return t
+        }
+        return texts.isEmpty ? text : texts.joined(separator: "\n")
     }
 }

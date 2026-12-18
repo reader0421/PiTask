@@ -51,9 +51,34 @@ public final class MCPServer: Sendable {
     }
 
     private var actorName: String {
-        if let scoped = scope.scopedTaskId { return "acp:\(scoped)" }
-        if let sess = scope.scopedSessionId { return "acp:\(sess)" }
+        if let ownerId = scope.scopedTaskId ?? scope.scopedSessionId {
+            if let envRuntime = ProcessInfo.processInfo.environment["PITASK_RUNTIME"]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased(),
+               !envRuntime.isEmpty
+            {
+                return "\(envRuntime):\(ownerId)"
+            }
+            let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+            let prefix: String
+            switch segStore.runtimeKind(for: ownerId) {
+            case .codexAppServer: prefix = "codex"
+            case .agyACP: prefix = "acp"
+            case .pi: prefix = "pi"
+            }
+            return "\(prefix):\(ownerId)"
+        }
         return "mcp"
+    }
+
+    private func resolveOptionalProjectId(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let project = try? env.projects.resolveProject(trimmed, includeArchived: true) {
+            return project.id
+        }
+        return trimmed
     }
 
     private func resolveTaskId(_ requested: String?, fieldName: String = "task_id") throws -> String {
@@ -198,14 +223,14 @@ public final class MCPServer: Sendable {
 
             // MARK: Tasks
             case "pitask_task_tree":
-                let projectId = stringArg(args, "project_id")
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id"))
                 let includeArchived = boolArg(args, "include_archived") ?? false
                 let tree = try env.tasks.buildTree(projectId: projectId, includeArchived: includeArchived)
                 jsonText = try CanonicalJSON.encodeCompact(tree)
 
             case "pitask_task_search":
                 let query = (stringArg(args, "query") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let projectId = stringArg(args, "project_id")
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id"))
                 let status = try optionalEnumArg(args, "status", TaskStatus.self)
                 let includeArchived = boolArg(args, "include_archived") ?? false
                 let limit = max(1, min(try intArg(args, "limit") ?? 30, 200))
@@ -227,7 +252,8 @@ public final class MCPServer: Sendable {
             case "pitask_create_task":
                 let title = try requireStringArg(args, "title")
                 let parentId = stringArg(args, "parent_id")
-                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId() ?? ""
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
+                let projectSlug = projectId.isEmpty ? nil : (try? env.projects.find(projectId))?.slug
                 let goal = stringArg(args, "goal") ?? ""
                 let status = try optionalEnumArg(args, "status", TaskStatus.self) ?? .active
                 let wakePolicy = try optionalEnumArg(args, "wake_policy", WakePolicy.self)
@@ -236,6 +262,7 @@ public final class MCPServer: Sendable {
                     title: title,
                     parentId: parentId,
                     projectId: projectId,
+                    projectSlug: projectSlug,
                     status: status,
                     wakePolicy: wakePolicy,
                     goal: goal,
@@ -330,7 +357,7 @@ public final class MCPServer: Sendable {
                 let updated = try env.tasks.updateTask(
                     taskId,
                     title: stringArg(args, "title"),
-                    projectId: stringArg(args, "project_id"),
+                    projectId: resolveOptionalProjectId(stringArg(args, "project_id")),
                     status: status,
                     wakePolicy: wakePolicy,
                     archiveNote: stringArg(args, "archive_note")
@@ -443,7 +470,7 @@ public final class MCPServer: Sendable {
             // MARK: Todos
             case "pitask_list_todos":
                 let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
-                let projectId = stringArg(args, "project_id")
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id"))
                 let status = try optionalEnumArg(args, "status", TodoStatus.self)
                 let items = try env.todos.list(taskId: taskId, projectId: projectId, status: status)
                 jsonText = try CanonicalJSON.encodeCompact(items)
@@ -451,7 +478,7 @@ public final class MCPServer: Sendable {
             case "pitask_add_todo":
                 let title = try requireStringArg(args, "title")
                 let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
-                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId() ?? ""
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
                 let dueAt = stringArg(args, "due_at") ?? ""
                 let note = stringArg(args, "note") ?? ""
                 let created = try env.todos.add(title: title, taskId: taskId, projectId: projectId, dueAt: dueAt, note: note, actor: actorName)
@@ -564,7 +591,7 @@ public final class MCPServer: Sendable {
                 let title = try requireStringArg(args, "title")
                 let shellCommand = try requireStringArg(args, "shell_command")
                 let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
-                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId() ?? ""
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
                 let scheduleKind = try optionalEnumArg(args, "schedule_kind", JobScheduleKind.self) ?? .interval
                 let intervalSeconds = try intArg(args, "interval_seconds") ?? 300
                 let workingDir = stringArg(args, "working_directory") ?? ""
@@ -621,7 +648,7 @@ public final class MCPServer: Sendable {
             case "pitask_secret_list":
                 let now = Date()
                 let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
-                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId()
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId()
                 let slots: [EphemeralConfigSlot]
                 if let taskId, !taskId.isEmpty {
                     slots = try env.secrets.listVisibleForTask(taskId: taskId, projectId: projectId, now: now)
@@ -636,7 +663,7 @@ public final class MCPServer: Sendable {
                 let kind = try optionalEnumArg(args, "kind", EphemeralConfigKind.self) ?? .env
                 let slotScope = try optionalEnumArg(args, "scope", EphemeralConfigScope.self) ?? .task
                 let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
-                let projectId = stringArg(args, "project_id") ?? scopedTaskProjectId()
+                let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId()
                 let ttlSeconds = try intArg(args, "ttl_seconds") ?? EphemeralConfigStore.defaultTTLSeconds
                 let purgeOnDone = boolArg(args, "purge_on_task_done") ?? true
                 let waitForFill = boolArg(args, "wait_for_fill") ?? (scope.isTaskScoped || scope.isTemporaryScoped)

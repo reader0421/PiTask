@@ -87,6 +87,12 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private var lastUsage: PiUsageSnapshot?
     private var lastContextTokens: Int = 0
     private var lastContextWindow: Int = 0
+    private var segmentInputTokens: Int = 0
+    private var segmentCacheReadTokens: Int = 0
+    private var segmentCacheWriteTokens: Int = 0
+    private var segmentOutputTokens: Int = 0
+    private var segmentTotalTokens: Int = 0
+    private var pendingTurnUsagePayload: [String: JSONValue]?
     private var lastTurnFailure: String?
 
     // Active turn accumulation & sideband MCP correlation
@@ -98,7 +104,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private var pendingToolCallIds = Set<String>()
     private var pendingToolCallOrder: [String] = []
     private var sidebandHandledCallIds: [String: (isError: Bool, summary: String)] = [:]
-    private var recentlyCompletedPlaceholderCalls: [(callId: String, toolName: String, at: Date)] = []
+    private var recentlyCompletedPiTaskCalls: [(callId: String, toolName: String, at: Date)] = []
     private var unmatchedSidebandResults: [(callId: String, toolName: String, isError: Bool, resultJson: String, at: Date)] = []
     private var queuedFollowUps: [(message: String, images: [PiImageContent])] = []
     private var isAutoWakeTurn = false
@@ -349,6 +355,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
         let envPairs: [(String, String)] = [
             ("PITASK_DATA_DIR", paths.dataDir.path),
             ("PITASK_APP_SUPPORT_DIR", paths.appSupportDir.path),
+            ("PITASK_RUNTIME", "codex"),
             (scopeEnvKey, taskId),
         ]
         let encodedEnv = envPairs
@@ -703,18 +710,33 @@ public actor CodexAppServerSession: AgentStreamDriver {
     public func getSessionStats() async throws -> PiSessionStats {
         let matched = availableModels.first(where: { $0.modelId == currentModelId })
         let ctxWindow = lastContextWindow > 0 ? lastContextWindow : (matched?.contextWindow ?? 0)
-        let usage = lastUsage ?? PiUsageSnapshot()
+        let activeMetrics = segmentStore.activeSegmentMetrics(taskId: taskId)
         let pct: Double = (ctxWindow > 0 && lastContextTokens > 0)
             ? min(100, Double(lastContextTokens) / Double(ctxWindow) * 100.0)
             : 0
+        let hasLiveSegmentTotals = segmentTotalTokens > 0
+            || segmentInputTokens > 0
+            || segmentCacheReadTokens > 0
+            || segmentOutputTokens > 0
+        let inp = hasLiveSegmentTotals ? segmentInputTokens : activeMetrics.usage.inputTokens
+        let out = hasLiveSegmentTotals ? segmentOutputTokens : activeMetrics.usage.outputTokens
+        let cr = hasLiveSegmentTotals ? segmentCacheReadTokens : activeMetrics.usage.cacheReadTokens
+        let cw = hasLiveSegmentTotals ? segmentCacheWriteTokens : activeMetrics.usage.cacheWriteTokens
+        let tot = hasLiveSegmentTotals ? segmentTotalTokens : activeMetrics.usage.totalTokens
         return PiSessionStats(
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            totalTokens: usage.totalTokens,
+            userMessages: activeMetrics.usage.userMessages,
+            toolCalls: activeMetrics.usage.toolCalls,
+            inputTokens: inp,
+            outputTokens: out,
+            cacheReadTokens: cr,
+            cacheWriteTokens: cw,
+            totalTokens: tot,
             cost: 0,
             contextTokens: lastContextTokens,
             contextWindow: ctxWindow,
-            contextPercent: pct
+            contextPercent: pct,
+            compactionCountSinceRelay: activeMetrics.compactionCount,
+            segmentStartedAt: activeMetrics.startedAt
         )
     }
 
@@ -842,6 +864,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
         turnTextBuffer = ""
         turnThinkingBuffer = ""
         turnStreamedText = false
+        pendingTurnUsagePayload = nil
         lastTurnFailure = nil
         activeToolNames.removeAll()
         activeToolSummaries.removeAll()
@@ -1026,7 +1049,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
         let compact = String(resultJson.prefix(24_000))
         let now = Date()
 
-        recentlyCompletedPlaceholderCalls.removeAll { now.timeIntervalSince($0.at) > 10 }
+        recentlyCompletedPiTaskCalls.removeAll { now.timeIntervalSince($0.at) > 10 }
         unmatchedSidebandResults.removeAll { now.timeIntervalSince($0.at) > 10 }
 
         if let idx = pendingToolCallOrder.firstIndex(where: { tcId in
@@ -1049,8 +1072,8 @@ public actor CodexAppServerSession: AgentStreamDriver {
             return
         }
 
-        if let recentIdx = recentlyCompletedPlaceholderCalls.firstIndex(where: { $0.toolName == displayName }) {
-            let matched = recentlyCompletedPlaceholderCalls.remove(at: recentIdx)
+        if let recentIdx = recentlyCompletedPiTaskCalls.firstIndex(where: { $0.toolName == displayName }) {
+            let matched = recentlyCompletedPiTaskCalls.remove(at: recentIdx)
             await onEvent(.toolCompleted(
                 taskId: taskId,
                 toolCallId: matched.callId,
@@ -1406,6 +1429,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
         case "thread/tokenUsage/updated":
             if case let .object(tu) = params["tokenUsage"] {
+                // Codex TokenUsageBreakdown.inputTokens already includes cachedInputTokens.
                 let lastBreakdown: [String: JSONValue]? = {
                     if case let .object(b) = tu["last"] { return b }
                     if case let .object(b) = tu["total"] { return b }
@@ -1414,10 +1438,36 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 if let b = lastBreakdown {
                     let inp = intField(b, "inputTokens") ?? 0
                     let cached = intField(b, "cachedInputTokens") ?? 0
+                    let cacheWrite = intField(b, "cacheWriteInputTokens") ?? 0
+                    let uncached = max(0, inp - cached)
                     let out = intField(b, "outputTokens") ?? 0
-                    let tot = intField(b, "totalTokens") ?? (inp + cached + out)
-                    lastUsage = PiUsageSnapshot(inputTokens: inp + cached, outputTokens: out, totalTokens: tot)
-                    lastContextTokens = inp + cached
+                    let tot = intField(b, "totalTokens") ?? (inp + out)
+                    lastUsage = PiUsageSnapshot(inputTokens: inp, outputTokens: out, totalTokens: tot)
+                    lastContextTokens = inp
+                    pendingTurnUsagePayload = [
+                        "input": .number(Double(uncached)),
+                        "output": .number(Double(out)),
+                        "cacheRead": .number(Double(cached)),
+                        "cacheWrite": .number(Double(cacheWrite)),
+                        "totalTokens": .number(Double(tot)),
+                    ]
+                }
+                let totalBreakdown: [String: JSONValue]? = {
+                    if case let .object(b) = tu["total"] { return b }
+                    if case let .object(b) = tu["last"] { return b }
+                    return nil
+                }()
+                if let tb = totalBreakdown {
+                    let totInp = intField(tb, "inputTokens") ?? 0
+                    let totCached = intField(tb, "cachedInputTokens") ?? 0
+                    let totCacheWrite = intField(tb, "cacheWriteInputTokens") ?? 0
+                    let totOut = intField(tb, "outputTokens") ?? 0
+                    let totAll = intField(tb, "totalTokens") ?? (totInp + totOut)
+                    segmentInputTokens = max(0, totInp - totCached)
+                    segmentCacheReadTokens = totCached
+                    segmentCacheWriteTokens = totCacheWrite
+                    segmentOutputTokens = totOut
+                    segmentTotalTokens = totAll
                 }
                 if let ctxWin = intField(tu, "modelContextWindow"), ctxWin > 0 {
                     lastContextWindow = ctxWin
@@ -1678,20 +1728,26 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private func flushTurnBuffersAsAssistantMessage(segment: StreamSegmentRecord) async -> String {
         let finalText = turnTextBuffer
         let finalThinking = turnThinkingBuffer
+        let turnUsage = pendingTurnUsagePayload
         turnTextBuffer = ""
         turnThinkingBuffer = ""
         turnStreamedText = false
+        pendingTurnUsagePayload = nil
         guard !finalText.isEmpty || !finalThinking.isEmpty else { return "" }
         let entryId = "asst-\(UUID().uuidString.prefix(8))"
         let ts = ISO8601Clock.nowString()
+        var payload: [String: JSONValue] = [
+            "text": .string(finalText),
+            "thinking": .string(finalThinking),
+        ]
+        if let turnUsage {
+            payload["usage"] = .object(turnUsage)
+        }
         try? segmentStore.appendACPEvent(
             to: segment,
             kind: "assistant_message",
             id: entryId,
-            payload: [
-                "text": .string(finalText),
-                "thinking": .string(finalThinking),
-            ],
+            payload: payload,
             timestamp: ts,
             eventType: "pitask_codex_event"
         )
@@ -1735,8 +1791,8 @@ public actor CodexAppServerSession: AgentStreamDriver {
             return
         }
 
-        if isPiTaskTool && (summary == "Done" || summary == "Failed" || summary.isEmpty) {
-            recentlyCompletedPlaceholderCalls.append((callId: callId, toolName: displayName, at: Date()))
+        if isPiTaskTool {
+            recentlyCompletedPiTaskCalls.append((callId: callId, toolName: displayName, at: Date()))
         }
 
         if let segment = currentSegment {
@@ -1942,22 +1998,47 @@ public actor CodexAppServerSession: AgentStreamDriver {
             return (statusErr, statusErr ? "Failed" : "Done")
 
         case "mcpToolCall":
+            let server = (item["server"].flatMap { if case let .string(s) = $0 { return s }; return nil }) ?? ""
+            let tool = (item["tool"].flatMap { if case let .string(s) = $0 { return s }; return nil }) ?? ""
+            let isPiTask = server == "pitask_scoped" || server == "pitask" || tool.hasPrefix("pitask_")
+            let maxLen = isPiTask ? 24_000 : 240
             let hasErrorObj = (item["error"] != nil && item["error"] != .null)
             let isErr = statusErr || hasErrorObj
             if isErr, case let .object(err) = item["error"], case let .string(msg) = err["message"], !msg.isEmpty {
-                return (true, String(msg.prefix(240)))
+                return (true, String(msg.prefix(maxLen)))
             }
-            if case let .object(res) = item["result"],
-               let encoded = try? CanonicalJSON.encodeCompact(JSONValue.object(res)),
-               encoded != "{}"
-            {
-                return (isErr, String(encoded.prefix(240)))
+            if let resVal = item["result"] {
+                if let unwrapped = unwrapMCPResultText(resVal), !unwrapped.isEmpty {
+                    return (isErr, String(unwrapped.prefix(maxLen)))
+                }
+                if case let .object(res) = resVal,
+                   let encoded = try? CanonicalJSON.encodeCompact(JSONValue.object(res)),
+                   encoded != "{}"
+                {
+                    return (isErr, String(encoded.prefix(maxLen)))
+                }
             }
             return (isErr, isErr ? "Failed" : "Done")
 
         default:
             return (statusErr, statusErr ? "Failed" : "Done")
         }
+    }
+
+    private static func unwrapMCPResultText(_ result: JSONValue) -> String? {
+        guard case let .object(res) = result,
+              case let .array(contentArr) = res["content"]
+        else { return nil }
+        var parts: [String] = []
+        for entry in contentArr {
+            if case let .object(obj) = entry,
+               case let .string(text) = obj["text"],
+               !text.isEmpty
+            {
+                parts.append(text)
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
     private func extractReasoningItemText(_ item: [String: JSONValue]) -> String {

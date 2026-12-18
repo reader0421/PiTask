@@ -357,6 +357,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         var envList: [JSONValue] = [
             .object(["name": .string("PITASK_DATA_DIR"), "value": .string(paths.dataDir.path)]),
             .object(["name": .string("PITASK_APP_SUPPORT_DIR"), "value": .string(paths.appSupportDir.path)]),
+            .object(["name": .string("PITASK_RUNTIME"), "value": .string("acp")]),
         ]
         if isTemporary {
             args.append(contentsOf: ["--session", taskId])

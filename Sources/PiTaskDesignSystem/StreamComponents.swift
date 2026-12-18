@@ -206,8 +206,23 @@ public struct PiTaskToolCapsuleView: View {
         self.openSubscription = toolName == "pitask_subscribe" && !isError ? openSubscription : nil
     }
 
-    private var parsedJSON: [String: Any]? {
+    private var unwrappedSummary: String {
         let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              trimmed.contains("\"content\""),
+              let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = obj["content"] as? [[String: Any]]
+        else { return summary }
+        let texts = content.compactMap { entry -> String? in
+            guard let t = entry["text"] as? String, !t.isEmpty else { return nil }
+            return t
+        }
+        return texts.isEmpty ? summary : texts.joined(separator: "\n")
+    }
+
+    private var parsedJSON: [String: Any]? {
+        let trimmed = unwrappedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("{"),
               let data = trimmed.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -283,7 +298,7 @@ public struct PiTaskToolCapsuleView: View {
                         semanticCard(for: json)
                     } else {
                         ScrollView(.horizontal, showsIndicators: true) {
-                            Text(summary)
+                            Text(unwrappedSummary)
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
@@ -816,7 +831,7 @@ public struct PiTaskToolCapsuleView: View {
     }
 
     private var humanReadableSummary: String {
-        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = unwrappedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "" }
         if trimmed == "Running…" { return L10n.t("执行中…", "Running…") }
 
@@ -949,6 +964,16 @@ public struct PiTaskToolCapsuleView: View {
                 return snippet.isEmpty
                     ? "exit=\(exitCode)\(redactTag)"
                     : "exit=\(exitCode) · \(snippet)\(redactTag)"
+            }
+            if let itemKey = json["item_key"] as? String, !itemKey.isEmpty {
+                let dataObj = json["data"] as? [String: Any]
+                let label = (dataObj?["title"] as? String)
+                    ?? (dataObj?["feature"] as? String)
+                    ?? (dataObj?["name"] as? String)
+                    ?? (dataObj?["summary"] as? String)
+                    ?? ""
+                let status = (dataObj?["status"] as? String) ?? ""
+                return [itemKey, label, status].filter { !$0.isEmpty }.joined(separator: " · ")
             }
             if let s = json["summary"] as? String, !s.isEmpty { return s }
             if let m = json["message"] as? String, !m.isEmpty { return m }
