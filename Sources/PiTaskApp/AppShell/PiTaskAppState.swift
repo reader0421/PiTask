@@ -93,6 +93,12 @@ public final class PiTaskAppState {
                 }
                 if let newId = selectedTaskId {
                     if isTemporarySession(newId) { touchTemporarySession(newId, message: nil) }
+                    recordStreamDiag("task_selected", taskId: newId, fields: [
+                        "old_task_id": .string(oldValue ?? ""),
+                        "timeline_count": .number(Double(timelineByTask[newId]?.count ?? 0)),
+                        "is_loaded": .bool(timelineByTask.isLoaded(newId)),
+                        "is_loading": .bool(timelineByTask.isLoading(newId)),
+                    ])
                 }
                 reloadSelectedTaskContext()
                 rememberProjects(referencedProjectIds)
@@ -106,6 +112,7 @@ public final class PiTaskAppState {
     public var activeTaskCheckpoints: [CheckpointRecord] = []
     var listRefreshGeneration: UInt = 0
     @ObservationIgnored var timelineLoads: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored public let streamDiagnostics: StreamDiagnosticsLogger
     public internal(set) var timelineByTask = StreamTimelineCache()
     var retryProgressByTask: [String: String] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
@@ -318,6 +325,21 @@ public final class PiTaskAppState {
         }
     }
 
+    public func recordStreamDiag(_ event: String, taskId: String? = nil, fields: [String: JSONValue] = [:]) {
+        streamDiagnostics.record(event: event, taskId: taskId, fields: fields)
+    }
+
+    public func revealStreamDiagnosticsLog() {
+        let logURL = streamDiagnostics.logFileURL
+        let dirURL = logURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: logURL.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([logURL])
+        } else {
+            NSWorkspace.shared.open(dirURL)
+        }
+    }
+
     public init() {
         var snapshotError: Error?
         do {
@@ -332,6 +354,7 @@ public final class PiTaskAppState {
             ?? Bundle.main.path(forResource: "pitask-bridge", ofType: "ts", inDirectory: "pi-extensions")
 
         self.runtime = PiRuntimeManager(env: env, bridgeExtensionPath: bridgePath)
+        self.streamDiagnostics = StreamDiagnosticsLogger(paths: env.paths)
         self.wakeCoordinator = InboxWakeCoordinator(env: env, runtime: runtime)
         self.hooks = HookDispatcher(paths: env.paths)
         self.scheduler = SchedulerEngine(env: env, wakeCoordinator: wakeCoordinator, hookDispatcher: hooks)
@@ -1515,6 +1538,11 @@ public final class PiTaskAppState {
             streamStatusByTask[taskId] = status
             if status == .running { markReviewed(taskId) }
             if status == .stopped { timelineByTask.clearEchoes(taskId) }
+            recordStreamDiag("status_changed", taskId: taskId, fields: [
+                "status": .string(String(describing: status)),
+                "timeline_count": .number(Double(timelineByTask[taskId]?.count ?? 0)),
+                "is_selected": .bool(selectedTaskId == taskId),
+            ])
 
         case let .deltaBatch(taskId, batch):
             if !batch.textDelta.isEmpty {
@@ -1535,6 +1563,8 @@ public final class PiTaskAppState {
 
         case let .messageCompleted(taskId, role, text, thinking, images, usage):
             guard role == "user" || role == "assistant" || role == "error" else { return }
+            let prevStreamingLen = streamingTextByTask[taskId]?.count ?? 0
+            let prevCount = timelineByTask[taskId]?.count ?? 0
             if role == "assistant" {
                 streamingTextByTask[taskId] = ""
                 streamingThinkingByTask[taskId] = ""
@@ -1542,11 +1572,37 @@ public final class PiTaskAppState {
             if let usage {
                 usageByTask[taskId] = usage
             }
-            if role == "user", timelineByTask.consumeEcho(taskId, text: Self.stripPiImageDimensionNotes(text)) { return }
+            let echoConsumed = (role == "user")
+                && timelineByTask.consumeEcho(taskId, text: Self.stripPiImageDimensionNotes(text))
+            if echoConsumed {
+                recordStreamDiag("message_completed", taskId: taskId, fields: [
+                    "role": .string(role),
+                    "text_len": .number(Double(text.count)),
+                    "thinking_len": .number(Double(thinking.count)),
+                    "image_count": .number(Double(images.count)),
+                    "prev_streaming_len": .number(Double(prevStreamingLen)),
+                    "prev_count": .number(Double(prevCount)),
+                    "new_count": .number(Double(timelineByTask[taskId]?.count ?? 0)),
+                    "echo_consumed": .bool(true),
+                    "is_selected": .bool(selectedTaskId == taskId),
+                ])
+                return
+            }
             if !text.isEmpty || !thinking.isEmpty || !images.isEmpty {
                 timelineByTask.append(to: taskId, .message(id: "msg-\(UUID().uuidString)", segmentIndex: streamSegmentIndex(for: taskId),
                     role: role, text: text, thinking: thinking, images: images, timestamp: ISO8601Clock.nowString()))
             }
+            recordStreamDiag("message_completed", taskId: taskId, fields: [
+                "role": .string(role),
+                "text_len": .number(Double(text.count)),
+                "thinking_len": .number(Double(thinking.count)),
+                "image_count": .number(Double(images.count)),
+                "prev_streaming_len": .number(Double(prevStreamingLen)),
+                "prev_count": .number(Double(prevCount)),
+                "new_count": .number(Double(timelineByTask[taskId]?.count ?? 0)),
+                "echo_consumed": .bool(false),
+                "is_selected": .bool(selectedTaskId == taskId),
+            ])
 
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
             let segIdx = streamSegmentIndex(for: taskId)
@@ -1648,12 +1704,23 @@ public final class PiTaskAppState {
 
         case let .turnEnded(taskId, projectId):
             turnEndedCounter += 1
+            recordStreamDiag("turn_ended", taskId: taskId, fields: [
+                "timeline_count": .number(Double(timelineByTask[taskId]?.count ?? 0)),
+                "streaming_len": .number(Double(streamingTextByTask[taskId]?.count ?? 0)),
+                "is_selected": .bool(selectedTaskId == taskId),
+            ])
             dispatchWorkspaceHook(event: "pi.turn_ended", projectId: projectId, taskId: taskId)
             reloadAll()
             refreshPromptInspectState(for: taskId)
             refreshSessionStats(for: taskId)
 
         case let .agentEnded(taskId, projectId, finalText, failure):
+            recordStreamDiag("agent_ended", taskId: taskId, fields: [
+                "timeline_count": .number(Double(timelineByTask[taskId]?.count ?? 0)),
+                "streaming_len": .number(Double(streamingTextByTask[taskId]?.count ?? 0)),
+                "has_failure": .bool(failure != nil),
+                "is_selected": .bool(selectedTaskId == taskId),
+            ])
             timelineByTask.clearEchoes(taskId)
             retryProgressByTask[taskId] = nil
             if isTemporarySession(taskId) {

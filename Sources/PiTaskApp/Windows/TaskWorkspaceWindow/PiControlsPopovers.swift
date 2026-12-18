@@ -521,6 +521,7 @@ struct PiSessionActionsPopover: View {
     let status: TaskStreamStatus
     @Binding var isPresented: Bool
     var onOpenPromptInspector: (() -> Void)? = nil
+    var onMarkBlankSnapshot: (() -> Void)? = nil
 
     @State private var hoveredKey: String?
 
@@ -665,6 +666,31 @@ struct PiSessionActionsPopover: View {
                     isPresented = false
                     onOpenPromptInspector()
                 }
+            }
+
+            if let onMarkBlankSnapshot {
+                actionRow(
+                    key: "diag-mark-blank",
+                    icon: "camera.viewfinder",
+                    iconColor: PiTaskTheme.accent,
+                    title: L10n.t("标记对话空白现场 (⌥⇧⌘D)", "Mark Blank Stream Snapshot (⌥⇧⌘D)"),
+                    subtitle: L10n.t("立即记录此刻 ScrollView 坐标、条目数与加载状态", "Capture ScrollView geometry, row counts, and load state"),
+                    disabled: false
+                ) {
+                    isPresented = false
+                    onMarkBlankSnapshot()
+                }
+            }
+
+            actionRow(
+                key: "diag-reveal-log",
+                icon: "doc.text.magnifyingglass",
+                title: L10n.t("在访达中查看诊断日志", "Reveal Diagnostics Log in Finder"),
+                subtitle: L10n.t("打开 stream-diag.jsonl（仅含坐标与状态，无聊天正文）", "Open stream-diag.jsonl (metadata only, no message content)"),
+                disabled: false
+            ) {
+                isPresented = false
+                appState.revealStreamDiagnosticsLog()
             }
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 3)

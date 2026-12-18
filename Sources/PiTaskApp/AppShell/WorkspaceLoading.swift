@@ -5,6 +5,7 @@ extension PiTaskAppState {
     // MARK: - Reloading
 
     public func reloadAll() {
+        let startTime = CFAbsoluteTimeGetCurrent()
         do {
             var loadedConfig = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
             let hasLegacyOrMissingBuiltIn = loadedConfig.openers.contains { item in
@@ -49,6 +50,20 @@ extension PiTaskAppState {
             } else {
                 reloadSelectedTaskContext()
             }
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0
+            if elapsedMs >= 50.0 {
+                recordStreamDiag("reload_all_slow", taskId: selectedTaskId, fields: [
+                    "duration_ms": .number((elapsedMs * 10).rounded() / 10),
+                    "tasks_count": .number(Double(allTasks.count)),
+                    "has_brief": .bool(activeBrief != nil),
+                    "timeline_count": .number(Double(selectedTaskId.flatMap { timelineByTask[$0]?.count } ?? 0)),
+                ])
+            }
+            if let tid = selectedTaskId, activeBrief == nil {
+                recordStreamDiag("brief_missing_after_reload", taskId: tid, fields: [
+                    "timeline_count": .number(Double(timelineByTask[tid]?.count ?? 0)),
+                ])
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -67,9 +82,19 @@ extension PiTaskAppState {
             guard let load = try timelineByTask.beginLoading(taskId, snapshot: {
                 try store.timelineSnapshot(taskId: taskId)
             }) else { return }
+            let loadStart = CFAbsoluteTimeGetCurrent()
+            recordStreamDiag("timeline_load_begin", taskId: taskId, fields: [
+                "is_empty_on_disk": .bool(load.snapshot.isEmptyOnDisk),
+            ])
             if load.snapshot.isEmptyOnDisk {
                 _ = timelineByTask.finishLoading(load, history: [])
                 timelineLoads[taskId] = nil
+                recordStreamDiag("timeline_load_finish", taskId: taskId, fields: [
+                    "history_count": .number(0),
+                    "merged_count": .number(Double(timelineByTask[taskId]?.count ?? 0)),
+                    "duration_ms": .number(0),
+                    "failed": .bool(false),
+                ])
                 return
             }
             let read = Task.detached(priority: .userInitiated) {
@@ -81,9 +106,17 @@ extension PiTaskAppState {
                 } onCancel: {
                     read.cancel()
                 }
+                let history = try? result.get()
                 guard let self, !Task.isCancelled,
-                      self.timelineByTask.finishLoading(load, history: try? result.get()) else { return }
+                      self.timelineByTask.finishLoading(load, history: history) else { return }
                 self.timelineLoads[taskId] = nil
+                let loadMs = (CFAbsoluteTimeGetCurrent() - loadStart) * 1000.0
+                self.recordStreamDiag("timeline_load_finish", taskId: taskId, fields: [
+                    "history_count": .number(Double(history?.count ?? 0)),
+                    "merged_count": .number(Double(self.timelineByTask[taskId]?.count ?? 0)),
+                    "duration_ms": .number((loadMs * 10).rounded() / 10),
+                    "failed": .bool(history == nil),
+                ])
                 if case .failure(let error) = result { self.errorBanner = error.localizedDescription }
             }
         } catch {
@@ -92,8 +125,13 @@ extension PiTaskAppState {
     }
 
     func evictTimeline(_ id: String) {
+        let prevCount = timelineByTask[id]?.count ?? 0
         timelineLoads.removeValue(forKey: id)?.cancel()
         timelineByTask.evict(id)
+        recordStreamDiag("timeline_evict", taskId: id, fields: [
+            "prev_count": .number(Double(prevCount)),
+            "is_selected": .bool(selectedTaskId == id),
+        ])
     }
 
     func streamSegmentIndex(for taskId: String) -> Int {

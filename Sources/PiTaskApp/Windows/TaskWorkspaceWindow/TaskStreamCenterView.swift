@@ -7,6 +7,10 @@ import UniformTypeIdentifiers
 private struct ScrollBottomState: Equatable {
     let offset: CGFloat
     let bottom: CGFloat
+    let contentHeight: CGFloat
+    let containerHeight: CGFloat
+    let visibleMinY: CGFloat
+    let visibleMaxY: CGFloat
     var remaining: CGFloat { bottom - offset }
     var hasOverflow: Bool { bottom > 2 }
 }
@@ -50,6 +54,7 @@ struct TaskStreamCenterView: View {
     @State private var sendRevision = 0
     @State private var hasScrollableOverflow: Bool = false
     @State private var visibleRowLimitByTask: [String: Int] = [:]
+    @State private var latestScrollState: ScrollBottomState?
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -126,6 +131,13 @@ struct TaskStreamCenterView: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .padding(.bottom, max(180, floatingComposerTotalHeight + 60))
+                            .onAppear {
+                                appState.recordStreamDiag("loading_placeholder_appear", taskId: taskId, fields: [
+                                    "is_loading": .bool(isLoadingTimeline),
+                                    "is_loaded": .bool(isTimelineLoaded),
+                                    "timeline_count": .number(Double(timeline.count)),
+                                ])
+                            }
                         } else {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -135,6 +147,13 @@ struct TaskStreamCenterView: View {
                                             taskId: taskId,
                                             title: brief.task.title
                                         )
+                                        .onAppear {
+                                            appState.recordStreamDiag("empty_placeholder_appear", taskId: taskId, fields: [
+                                                "is_loaded": .bool(isTimelineLoaded),
+                                                "live_text_len": .number(Double(appState.streamingTextByTask[taskId]?.count ?? 0)),
+                                                "status": .string(String(describing: status)),
+                                            ])
+                                        }
                                     }
 
                                 TimelineHistoryRowsView(
@@ -192,6 +211,20 @@ struct TaskStreamCenterView: View {
                                     failureHint: failureHint
                                 )
                                 .equatable()
+                                .onAppear {
+                                    appState.recordStreamDiag("history_rows_appear", taskId: taskId, fields: [
+                                        "timeline_count": .number(Double(timeline.count)),
+                                        "visible_rows": .number(Double(visibleRows.count)),
+                                        "last_entry_id": .string(timeline.last?.id ?? ""),
+                                    ])
+                                }
+                                .onDisappear {
+                                    appState.recordStreamDiag("history_rows_disappear", taskId: taskId, fields: [
+                                        "timeline_count": .number(Double(timeline.count)),
+                                        "visible_rows": .number(Double(visibleRows.count)),
+                                        "is_selected": .bool(appState.selectedTaskId == taskId),
+                                    ])
+                                }
 
                                 let liveRunningActivity: LiveRunningActivity? = {
                                     guard status == .running, let lastRow = visibleRows.last, lastRow.runningCount > 0 else {
@@ -273,32 +306,86 @@ struct TaskStreamCenterView: View {
                             guard appState.selectedTaskId == taskId else { return }
                             let interacting = phase == .tracking || phase == .interacting || phase == .decelerating
                             follow.setInteracting(interacting)
-                            if phase == .idle && follow.following { scheduleBottom(proxy, taskId) }
+                            if phase == .idle && follow.following { scheduleBottom(proxy, taskId, reason: "phase_idle") }
                         }
                         .onScrollGeometryChange(for: ScrollBottomState.self) { geo in
                             ScrollBottomState(
                                 offset: geo.contentOffset.y + geo.contentInsets.top,
-                                bottom: geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height
+                                bottom: geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height,
+                                contentHeight: geo.contentSize.height,
+                                containerHeight: geo.containerSize.height,
+                                visibleMinY: geo.visibleRect.minY,
+                                visibleMaxY: geo.visibleRect.maxY
                             )
                         } action: { old, next in
                             guard appState.selectedTaskId == taskId else { return }
+                            latestScrollState = next
+                            var anomalies: [String] = []
+                            if !timeline.isEmpty && next.contentHeight < 40 {
+                                anomalies.append("empty_content_with_entries")
+                            }
+                            if next.offset > max(0, next.bottom) + 80 || next.offset < -80 {
+                                anomalies.append("offset_out_of_bounds")
+                            }
+                            if old.contentHeight > 0 && (abs(next.offset - old.offset) > 800 || abs(next.contentHeight - old.contentHeight) > 800) {
+                                anomalies.append("huge_jump")
+                            }
+                            if !timeline.isEmpty && next.contentHeight > 40 && (next.visibleMaxY <= 0 || next.visibleMinY >= next.contentHeight) {
+                                anomalies.append("visible_out_of_content")
+                            }
+                            if !anomalies.isEmpty {
+                                appState.recordStreamDiag("scroll_anomaly", taskId: taskId, fields: [
+                                    "reasons": .string(anomalies.joined(separator: ",")),
+                                    "old_offset": .number(Self.round1(old.offset)),
+                                    "new_offset": .number(Self.round1(next.offset)),
+                                    "old_content_h": .number(Self.round1(old.contentHeight)),
+                                    "new_content_h": .number(Self.round1(next.contentHeight)),
+                                    "container_h": .number(Self.round1(next.containerHeight)),
+                                    "bottom": .number(Self.round1(next.bottom)),
+                                    "remaining": .number(Self.round1(next.remaining)),
+                                    "visible_min_y": .number(Self.round1(next.visibleMinY)),
+                                    "visible_max_y": .number(Self.round1(next.visibleMaxY)),
+                                    "following": .bool(follow.following),
+                                    "interacting": .bool(follow.interacting),
+                                    "composer_h": .number(Self.round1(floatingComposerTotalHeight)),
+                                    "timeline_count": .number(Double(timeline.count)),
+                                    "rows_count": .number(Double(rows.count)),
+                                    "visible_rows": .number(Double(visibleRows.count)),
+                                    "live_text_len": .number(Double(appState.streamingTextByTask[taskId]?.count ?? 0)),
+                                    "status": .string(String(describing: status)),
+                                ])
+                            }
                             follow.moved(by: next.offset - old.offset, remaining: next.remaining, hasOverflow: next.hasOverflow)
                             if hasScrollableOverflow != next.hasOverflow { hasScrollableOverflow = next.hasOverflow }
-                            if next.remaining > 1 && old.bottom != next.bottom { scheduleBottom(proxy, taskId) }
+                            if next.remaining > 1 && old.bottom != next.bottom {
+                                let growthReason = abs(next.bottom - old.bottom) > 200 ? "geometry_growth_large" : nil
+                                scheduleBottom(proxy, taskId, reason: growthReason)
+                            }
                         }
                         .onAppear {
                             guard appState.selectedTaskId == taskId else { return }
                             pendingScroll = nil
                             highlightedEntryId = nil
+                            appState.recordStreamDiag("scroll_view_appear", taskId: taskId, fields: [
+                                "timeline_count": .number(Double(timeline.count)),
+                                "rows_count": .number(Double(rows.count)),
+                                "is_loaded": .bool(isTimelineLoaded),
+                                "is_loading": .bool(isLoadingTimeline),
+                            ])
                             resumeFollow(proxy, taskId)
                         }
                         .onDisappear {
                             if appState.followingTaskId == taskId { appState.followingTaskId = nil }
+                            appState.recordStreamDiag("scroll_view_disappear", taskId: taskId, fields: [
+                                "timeline_count": .number(Double(timeline.count)),
+                                "rows_count": .number(Double(rows.count)),
+                                "is_selected": .bool(appState.selectedTaskId == taskId),
+                            ])
                         }
                         .onChange(of: windowActivity) { _, _ in syncAttention(taskId) }
                         .onChange(of: follow.following) { _, _ in syncAttention(taskId) }
                         .onChange(of: sendRevision) { _, _ in resumeFollow(proxy, taskId) }
-                        .onChange(of: timeline.count) { _, _ in scheduleBottom(proxy, taskId) }
+                        .onChange(of: timeline.count) { _, _ in scheduleBottom(proxy, taskId, reason: "timeline_count_change") }
                         .overlay(alignment: .leading) {
                             if hasAnchorRail {
                                 StreamAnchorRailView(anchors: anchors) { targetId in
@@ -1105,6 +1192,9 @@ struct TaskStreamCenterView: View {
                             isPresented: $showSessionActionsPopover,
                             onOpenPromptInspector: {
                                 showPromptInspectorSheet = true
+                            },
+                            onMarkBlankSnapshot: {
+                                captureBlankSnapshot(taskId: taskId)
                             }
                         )
                     }
@@ -1233,6 +1323,15 @@ struct TaskStreamCenterView: View {
         .sheet(item: $previewFileItem) { item in
             LocalFilePreviewSheet(item: item)
         }
+        .background {
+            Button("") {
+                captureBlankSnapshot(taskId: taskId)
+            }
+            .keyboardShortcut("d", modifiers: [.option, .shift, .command])
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private func openLocalPathInApp(path: String, line: Int?, taskDir: String) {
@@ -1305,10 +1404,10 @@ struct TaskStreamCenterView: View {
     private func resumeFollow(_ proxy: ScrollViewProxy, _ taskId: String) {
         follow.jumpToLatest()
         syncAttention(taskId)
-        scheduleBottom(proxy, taskId)
+        scheduleBottom(proxy, taskId, reason: "resume_follow")
     }
 
-    private func scheduleBottom(_ proxy: ScrollViewProxy, _ taskId: String) {
+    private func scheduleBottom(_ proxy: ScrollViewProxy, _ taskId: String, reason: String? = nil) {
         guard appState.selectedTaskId == taskId, follow.following, !follow.interacting, pendingScroll == nil else { return }
         // A → B → A can queue two different readers for the same task ID.
         let ticket = UUID()
@@ -1317,8 +1416,60 @@ struct TaskStreamCenterView: View {
             guard pendingScroll == ticket else { return }
             pendingScroll = nil
             guard follow.following, !follow.interacting, appState.selectedTaskId == taskId else { return }
+            if let reason {
+                appState.recordStreamDiag("scroll_to_bottom", taskId: taskId, fields: [
+                    "reason": .string(reason),
+                    "offset": .number(latestScrollState.map { Self.round1($0.offset) } ?? -1),
+                    "bottom": .number(latestScrollState.map { Self.round1($0.bottom) } ?? -1),
+                    "content_h": .number(latestScrollState.map { Self.round1($0.contentHeight) } ?? -1),
+                    "container_h": .number(latestScrollState.map { Self.round1($0.containerHeight) } ?? -1),
+                ])
+            }
             proxy.scrollTo("stream-bottom-\(taskId)", anchor: .bottom)
         }
+    }
+
+    private static func round1(_ value: CGFloat) -> Double {
+        (Double(value) * 10.0).rounded() / 10.0
+    }
+
+    private func captureBlankSnapshot(taskId: String) {
+        let timeline = appState.timelineByTask[taskId] ?? []
+        let rows = StreamTimelineRow.make(from: timeline)
+        let visibleLimit = visibleRowLimitByTask[taskId] ?? StreamTimelineWindow.defaultInitialCount
+        let visibleRange = StreamTimelineWindow.visibleRange(totalCount: rows.count, visibleLimit: visibleLimit)
+        let visibleCount = visibleRange.count
+        let hiddenCount = visibleRange.lowerBound
+        let status = appState.streamStatusByTask[taskId] ?? .stopped
+        var fields: [String: JSONValue] = [
+            "timeline_count": .number(Double(timeline.count)),
+            "rows_count": .number(Double(rows.count)),
+            "visible_rows": .number(Double(visibleCount)),
+            "hidden_rows": .number(Double(hiddenCount)),
+            "live_text_len": .number(Double(appState.streamingTextByTask[taskId]?.count ?? 0)),
+            "live_thinking_len": .number(Double(appState.streamingThinkingByTask[taskId]?.count ?? 0)),
+            "status": .string(String(describing: status)),
+            "is_loaded": .bool(appState.timelineByTask.isLoaded(taskId)),
+            "is_loading": .bool(appState.timelineByTask.isLoading(taskId)),
+            "has_brief": .bool(appState.activeBrief != nil),
+            "following": .bool(follow.following),
+            "interacting": .bool(follow.interacting),
+            "has_overflow": .bool(hasScrollableOverflow),
+            "composer_h": .number(Self.round1(floatingComposerTotalHeight)),
+            "stream_pane_w": .number(Self.round1(streamPaneWidth)),
+            "last_entry_id": .string(timeline.last?.id ?? ""),
+        ]
+        if let s = latestScrollState {
+            fields["offset"] = .number(Self.round1(s.offset))
+            fields["bottom"] = .number(Self.round1(s.bottom))
+            fields["remaining"] = .number(Self.round1(s.remaining))
+            fields["content_h"] = .number(Self.round1(s.contentHeight))
+            fields["container_h"] = .number(Self.round1(s.containerHeight))
+            fields["visible_min_y"] = .number(Self.round1(s.visibleMinY))
+            fields["visible_max_y"] = .number(Self.round1(s.visibleMaxY))
+        }
+        appState.recordStreamDiag("user_marked_blank", taskId: taskId, fields: fields)
+        appState.showInfoNotice(L10n.t("已记录此刻对话诊断快照到 stream-diag.jsonl", "Saved stream diagnostic snapshot to stream-diag.jsonl"))
     }
 
     private func clearComposer() {

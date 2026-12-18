@@ -399,4 +399,35 @@ struct SubscriptionTests {
         #expect(recentReport.activeTasks == 2)
         #expect(recentReport.activeDays == 2)
     }
+
+    @Test("StreamDiagnosticsLogger writes structured JSONL and rotates when maxBytes is exceeded")
+    func streamDiagnosticsLoggingAndRotation() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-diag-tests-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let logURL = root.appendingPathComponent("logs/stream-diag.jsonl", isDirectory: false)
+        let prevURL = root.appendingPathComponent("logs/stream-diag.prev.jsonl", isDirectory: false)
+        let logger = StreamDiagnosticsLogger(logFileURL: logURL, maxBytes: 1024)
+
+        for i in 0..<25 {
+            logger.record(event: "scroll_anomaly", taskId: "T-DIAG-1", fields: [
+                "seq": .number(Double(i)),
+                "padding": .string(String(repeating: "x", count: 80)),
+            ])
+        }
+        logger.flushSync()
+
+        #expect(FileManager.default.fileExists(atPath: logURL.path))
+        #expect(FileManager.default.fileExists(atPath: prevURL.path))
+
+        let latestText = try String(contentsOf: logURL, encoding: .utf8)
+        let lines = latestText.split(separator: "\n", omittingEmptySubsequences: true)
+        #expect(!lines.isEmpty)
+        let firstData = Data(String(lines[0]).utf8)
+        let obj = try #require(try JSONSerialization.jsonObject(with: firstData) as? [String: Any])
+        #expect((obj["event"] as? String) == "scroll_anomaly")
+        #expect((obj["task_id"] as? String) == "T-DIAG-1")
+        #expect((obj["ts"] as? String)?.isEmpty == false)
+    }
 }
