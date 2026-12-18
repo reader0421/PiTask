@@ -23,17 +23,15 @@ struct TaskWorkspaceWindowView: View {
             ) {
                 HStack(spacing: 6) {
                     if appState.runningTaskCount > 0 {
-                        PiTaskStatusBadge(
+                        headerStatusPill(
                             L10n.t("运行中 \(appState.runningTaskCount)", "Running \(appState.runningTaskCount)"),
-                            tone: .ok,
-                            showDot: true
+                            color: PiTaskTheme.okColor
                         )
                     }
                     if appState.waitingInputCount > 0 {
-                        PiTaskStatusBadge(
+                        headerStatusPill(
                             L10n.t("待确认 \(appState.waitingInputCount)", "Waiting \(appState.waitingInputCount)"),
-                            tone: .error,
-                            showDot: true
+                            color: PiTaskTheme.errorColor
                         )
                     }
 
@@ -140,7 +138,7 @@ struct TaskWorkspaceWindowView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                     .keyboardShortcut("r", modifiers: .command)
                     .help(L10n.t("刷新 (⌘R)", "Refresh (⌘R)"))
 
@@ -149,7 +147,7 @@ struct TaskWorkspaceWindowView: View {
                     } label: {
                         Image(systemName: "gearshape")
                     }
-                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                     .help(L10n.t("设置 (⌘,)", "Settings (⌘,)"))
 
                     Button {
@@ -160,7 +158,7 @@ struct TaskWorkspaceWindowView: View {
                         Image(systemName: "sidebar.right")
                             .foregroundStyle(showInspector ? PiTaskTheme.accent : .secondary)
                     }
-                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                     .help(L10n.t("切换右侧任务详情快捷栏", "Toggle Task Detail Sidebar"))
                 }
             }
@@ -314,6 +312,29 @@ struct TaskWorkspaceWindowView: View {
         L10n.t(
             "\(appState.projects.count) 个项目 · \(appState.allTasks.count) 个任务",
             "\(appState.projects.count) projects · \(appState.allTasks.count) tasks"
+        )
+    }
+
+    private func headerStatusPill(_ title: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 9)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(color.opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(color.opacity(0.26), lineWidth: 1)
         )
     }
 }

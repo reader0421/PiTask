@@ -468,7 +468,7 @@ struct TaskInspectorPaneView: View {
                     } label: {
                         Image(systemName: "macwindow.badge.plus")
                     }
-                    .buttonStyle(PiTaskGhostButtonStyle())
+                    .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                     .help(L10n.t("在独立窗口打开任务详情", "Open Task Detail in Separate Window"))
                 }
 
@@ -477,7 +477,7 @@ struct TaskInspectorPaneView: View {
                 } label: {
                     Image(systemName: "folder")
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
+                .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                 .help(L10n.t("在访达中打开任务目录", "Open Task Folder in Finder"))
             }
 
@@ -679,7 +679,7 @@ struct TaskInspectorPaneView: View {
                 } label: {
                     Image(systemName: "doc.on.doc")
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
+                .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                 .help(L10n.t("复制 README 路径", "Copy README path"))
 
                 Button {
@@ -687,7 +687,7 @@ struct TaskInspectorPaneView: View {
                 } label: {
                     Image(systemName: "arrow.up.forward.app")
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
+                .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                 .help(L10n.t("外部编辑 README.md", "Open README.md"))
             }
 
@@ -859,7 +859,7 @@ struct TaskInspectorPaneView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .buttonStyle(PiTaskGhostButtonStyle())
+            .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
             .help(L10n.t("刷新文件树", "Refresh Files"))
         }
 

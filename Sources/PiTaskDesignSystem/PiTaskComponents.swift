@@ -494,13 +494,17 @@ public extension View {
 // MARK: - Ghost & Primary Toolbar Button Styles
 
 public struct PiTaskGhostButtonStyle: ButtonStyle {
-    public init() {}
+    private let iconOnly: Bool
+
+    public init(iconOnly: Bool = false) {
+        self.iconOnly = iconOnly
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, iconOnly ? 0 : 10)
+            .frame(width: iconOnly ? 26 : nil, height: 26)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(configuration.isPressed ? PiTaskTheme.surfaceElevated : PiTaskTheme.cardBackground)
@@ -525,7 +529,7 @@ public struct PiTaskPrimaryButtonStyle: ButtonStyle {
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(Color.white)
             .padding(.horizontal, 11)
-            .padding(.vertical, 5)
+            .frame(height: 26)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(accent.opacity(configuration.isPressed ? 0.80 : 0.95))

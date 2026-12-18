@@ -94,7 +94,7 @@ struct TaskTreeSidebarView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(displayMode == .detailed ? PiTaskTheme.accent : .secondary)
                 }
-                .buttonStyle(PiTaskGhostButtonStyle())
+                .buttonStyle(PiTaskGhostButtonStyle(iconOnly: true))
                 .help(
                     displayMode == .compact
                         ? L10n.t("当前：精简模式（点击切换为详细模式）", "Compact mode (click for Detailed)")
@@ -125,29 +125,60 @@ struct TaskTreeSidebarView: View {
                     .onChange(of: appState.projectFilter) { _, _ in appState.reloadAll() }
                 }
                 Spacer(minLength: 0)
-                Menu {
-                    ForEach(AgentRuntimeKind.allCases, id: \.rawValue) { kind in
-                        Button {
-                            appState.createTemporarySession(runtime: kind)
-                        } label: {
-                            Label(
-                                L10n.t("新建 \(kind.shortName) 临时会话", "New \(kind.shortName) Temporary Session"),
-                                systemImage: appState.preferredTemporaryRuntime == kind ? "checkmark" : kind.iconName
-                            )
-                        }
+                HStack(spacing: 0) {
+                    Button {
+                        appState.createTemporarySession()
+                    } label: {
+                        Image(systemName: "plus.bubble")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
                     }
-                } label: {
-                    Image(systemName: "plus.bubble").frame(width: 16, height: 16)
-                } primaryAction: {
-                    appState.createTemporarySession()
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.catalog("New Temporary Session"))
+                    .help(L10n.t(
+                        "单击按默认引擎（\(appState.preferredTemporaryRuntime.shortName)）新建临时会话 (⇧⌘N)",
+                        "Click for \(appState.preferredTemporaryRuntime.shortName) temporary session (⇧⌘N)"
+                    ))
+
+                    Rectangle()
+                        .fill(PiTaskTheme.subtleBorder)
+                        .frame(width: 1, height: 14)
+
+                    Menu {
+                        ForEach(AgentRuntimeKind.allCases, id: \.rawValue) { kind in
+                            Button {
+                                appState.createTemporarySession(runtime: kind)
+                            } label: {
+                                Label(
+                                    L10n.t("新建 \(kind.shortName) 临时会话", "New \(kind.shortName) Temporary Session"),
+                                    systemImage: appState.preferredTemporaryRuntime == kind ? "checkmark" : kind.iconName
+                                )
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(L10n.t("选择临时会话引擎（Pi / Antigravity / Codex）", "Choose runtime for temporary session"))
                 }
-                .menuStyle(.borderlessButton)
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .accessibilityLabel(L10n.catalog("New Temporary Session"))
-                .help(L10n.t(
-                    "单击按默认引擎（\(appState.preferredTemporaryRuntime.shortName)）新建临时会话 (⇧⌘N)，点右侧箭头可切换 Pi / Antigravity / Codex",
-                    "Click for \(appState.preferredTemporaryRuntime.shortName) temporary session (⇧⌘N), or choose Pi / Antigravity / Codex"
-                ))
+                .frame(height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(PiTaskTheme.cardBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(PiTaskTheme.strongBorder, lineWidth: 1)
+                )
+                .fixedSize()
                 Button {
                     newTaskParentId = nil
                     showNewTaskSheet = true
