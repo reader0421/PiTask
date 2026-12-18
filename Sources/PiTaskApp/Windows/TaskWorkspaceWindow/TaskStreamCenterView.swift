@@ -111,17 +111,31 @@ struct TaskStreamCenterView: View {
                 let hiddenRowCount = visibleRange.lowerBound
                 let liveTopGap: CGFloat = rows.last.map { TimelineHistoryRowsView.isCompactActivityRow($0, in: timeline) ? 6 : 14 } ?? 0
 
+                let isLoadingTimeline = appState.timelineByTask.isLoading(taskId)
+                let isTimelineLoaded = appState.timelineByTask.isLoaded(taskId)
+
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottom) {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                if timeline.isEmpty {
-                                    StreamEmptyPlaceholderView(
-                                        appState: appState,
-                                        taskId: taskId,
-                                        title: brief.task.title
-                                    )
-                                }
+                        if (isLoadingTimeline || !isTimelineLoaded) && timeline.isEmpty {
+                            VStack(spacing: 10) {
+                                ProgressView()
+                                    .controlSize(.regular)
+                                Text(L10n.t("正在加载对话记录…", "Loading conversation…"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.bottom, max(120, floatingComposerTotalHeight))
+                        } else {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 0) {
+                                    if timeline.isEmpty && isTimelineLoaded {
+                                        StreamEmptyPlaceholderView(
+                                            appState: appState,
+                                            taskId: taskId,
+                                            title: brief.task.title
+                                        )
+                                    }
 
                                 TimelineHistoryRowsView(
                                     taskId: taskId,
@@ -316,6 +330,7 @@ struct TaskStreamCenterView: View {
                                 }
                                 .padding(.vertical, 12)
                             }
+                        }
                         }
 
                         VStack(spacing: suggestions.visible ? 0 : 8) {
@@ -531,10 +546,11 @@ struct TaskStreamCenterView: View {
             let currentRuntime = appState.runtimeKind(for: taskId)
             let isACPRuntime = currentRuntime == .agyACP
             let compactHeaderActions = streamPaneWidth < 660
-            let isUnstartedEmpty = (appState.timelineByTask[taskId]?.isEmpty ?? true)
+            let isUnstartedEmpty = appState.timelineByTask.isLoaded(taskId)
+                && (appState.timelineByTask[taskId]?.isEmpty ?? true)
                 && (appState.streamingTextByTask[taskId]?.isEmpty ?? true)
                 && (appState.streamingThinkingByTask[taskId]?.isEmpty ?? true)
-                && !appState.runtime.segmentStore.hasConversationActivity(taskId: taskId)
+                && brief.activeSegmentIndex <= 1
             let canSwitchInPlace = isUnstartedEmpty && !status.isBusy && !appState.switchingModelTasks.contains(taskId)
             let runtimeBadgeLabel = HStack(spacing: 4) {
                 Image(systemName: isACPRuntime ? "sparkles" : "bolt.fill")

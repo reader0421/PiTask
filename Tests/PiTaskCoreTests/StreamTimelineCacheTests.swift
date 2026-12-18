@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import PiTaskCore
 
@@ -43,5 +44,39 @@ struct StreamTimelineCacheTests {
         // Pi now processes the steer turn and echoes the user message; cache reorders it to the tail
         #expect(cache.consumeEcho("t", text: "proceed") == true)
         #expect(cache["t"]?.map(\.id) == ["u1", "a1", "u2-local"])
+    }
+
+    @Test func tracksLoadingAndLoadedStatesAcrossBeginFinishAndEvict() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-cache-load-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = PiTaskPaths(
+            dataDir: root.appendingPathComponent("data", isDirectory: true),
+            appSupportDir: root.appendingPathComponent("support", isDirectory: true),
+            cacheDir: root.appendingPathComponent("cache", isDirectory: true)
+        )
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        let task = try env.tasks.createTask(title: "Loading State Task")
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+
+        var cache = StreamTimelineCache()
+        #expect(!cache.isLoading(task.id))
+        #expect(!cache.isLoaded(task.id))
+
+        let load = try #require(try cache.beginLoading(task.id) {
+            try segStore.timelineSnapshot(taskId: task.id)
+        })
+        #expect(load.snapshot.isEmptyOnDisk == true)
+        #expect(cache.isLoading(task.id) == true)
+        #expect(cache.isLoaded(task.id) == false)
+
+        #expect(cache.finishLoading(load, history: [message("m1")]) == true)
+        #expect(cache.isLoading(task.id) == false)
+        #expect(cache.isLoaded(task.id) == true)
+        #expect(cache[task.id]?.map(\.id) == ["m1"])
+
+        cache.evict(task.id)
+        #expect(cache.isLoading(task.id) == false)
+        #expect(cache.isLoaded(task.id) == false)
     }
 }

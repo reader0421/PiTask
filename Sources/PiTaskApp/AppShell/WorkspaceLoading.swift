@@ -67,6 +67,11 @@ extension PiTaskAppState {
             guard let load = try timelineByTask.beginLoading(taskId, snapshot: {
                 try store.timelineSnapshot(taskId: taskId)
             }) else { return }
+            if load.snapshot.isEmptyOnDisk {
+                _ = timelineByTask.finishLoading(load, history: [])
+                timelineLoads[taskId] = nil
+                return
+            }
             let read = Task.detached(priority: .userInitiated) {
                 try store.loadSplicedTimeline(snapshot: load.snapshot)
             }

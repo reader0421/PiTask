@@ -267,6 +267,10 @@ public final class StreamSegmentStore: Sendable {
 
     public struct TimelineSnapshot: Sendable {
         fileprivate let parts: [(segment: StreamSegmentRecord, byteCount: Int)]
+
+        public var isEmptyOnDisk: Bool {
+            parts.count <= 1 && parts.allSatisfy { $0.byteCount == 0 }
+        }
     }
 
     /// Freeze append-only file boundaries before accepting live events. Reading
@@ -358,18 +362,31 @@ public final class StreamSegmentStore: Sendable {
     }
 
     public func hasConversationActivity(taskId: String) -> Bool {
-        if ((try? listSegments(taskId: taskId).count) ?? 0) > 1 {
+        let segments = (try? listSegments(taskId: taskId)) ?? []
+        if segments.count > 1 {
             return true
         }
-        let entries = (try? loadSplicedTimeline(taskId: taskId)) ?? []
-        return entries.contains { entry in
+        guard let seg = segments.first else { return false }
+        let fileURL = absoluteURL(for: seg)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return false }
+
+        let decoder = JSONDecoder()
+        var lineNo = 0
+        var found = false
+        try? ByteLineSplitter.forEachFrameUntilStop(in: fileURL) { frame in
+            defer { lineNo += 1 }
+            guard let obj = try? decoder.decode([String: JSONValue].self, from: frame),
+                  let entry = parseSessionLine(obj, segmentIndex: seg.segmentIndex, lineNo: lineNo)
+            else { return false }
             switch entry {
             case .message, .toolActivity, .compactionDivider:
+                found = true
                 return true
             case .relayDivider:
                 return false
             }
         }
+        return found
     }
 
     @discardableResult

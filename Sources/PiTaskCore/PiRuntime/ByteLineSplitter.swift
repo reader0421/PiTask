@@ -51,6 +51,25 @@ public struct ByteLineSplitter: Sendable {
         if let tail = splitter.finish() { visit(tail) }
     }
 
+    /// Stream frames until `visit` returns `true` (stop) or EOF is reached.
+    static func forEachFrameUntilStop(in url: URL, byteLimit: Int? = nil, _ visit: (Data) -> Bool) throws {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var splitter = ByteLineSplitter()
+        var remaining = byteLimit ?? Int.max
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard let bytes = try file.read(upToCount: min(remaining, 64 * 1024)), !bytes.isEmpty else { break }
+            remaining -= bytes.count
+            for frame in splitter.append(bytes) {
+                if visit(frame) { return }
+            }
+        }
+        if let tail = splitter.finish() {
+            _ = visit(tail)
+        }
+    }
+
     /// Convenience helper to split a complete file/blob strictly by `0x0A`.
     public static func splitAll(_ data: Data) -> [Data] {
         var splitter = ByteLineSplitter()

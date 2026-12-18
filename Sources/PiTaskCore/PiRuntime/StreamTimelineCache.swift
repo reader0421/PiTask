@@ -49,6 +49,14 @@ public struct StreamTimelineCache: Sendable {
 
     public subscript(taskId: String) -> [StreamTimelineEntry]? { loaded[taskId] }
 
+    public func isLoading(_ taskId: String) -> Bool {
+        loading[taskId] != nil
+    }
+
+    public func isLoaded(_ taskId: String) -> Bool {
+        loading[taskId] == nil && loaded[taskId] != nil
+    }
+
     public mutating func loadIfNeeded(_ taskId: String, read: () throws -> [StreamTimelineEntry]) rethrows {
         guard loaded[taskId] == nil else { return }
         loaded[taskId] = try read()
