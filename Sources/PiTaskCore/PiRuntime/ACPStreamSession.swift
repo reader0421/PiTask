@@ -38,6 +38,8 @@ public actor ACPStreamSession: AgentStreamDriver {
     private var stdinHandle: FileHandle?
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
+    private var stdoutReaderTask: Task<Void, Never>?
+    private var stderrReaderTask: Task<Void, Never>?
     private var stdoutSplitter = ByteLineSplitter()
     private var stderrTail = ""
     private var deltaCoalescer: DeltaCoalescer?
@@ -69,6 +71,7 @@ public actor ACPStreamSession: AgentStreamDriver {
     private var currentThinkingLevel: ThinkingLevel = .medium
     private var currentPermissionMode: ACPPermissionMode
     private var desiredPermissionMode: ACPPermissionMode
+    private var serverReportedPermissionMode: ACPPermissionMode?
     private var availableModels: [PiModelInfo] = []
     private var availableThinkingLevels: [ThinkingLevel] = []
 
@@ -219,6 +222,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         self.stdoutSplitter = ByteLineSplitter()
         self.stderrTail = ""
         self.acpSessionId = nil
+        self.serverReportedPermissionMode = nil
 
         let tid = taskId
         let eventCallback = onEvent
@@ -226,24 +230,42 @@ public actor ACPStreamSession: AgentStreamDriver {
             await eventCallback(.deltaBatch(taskId: tid, batch: batch))
         }
 
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard let self else { return }
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-                return
+        let (stdoutStream, stdoutContinuation) = AsyncStream<Data>.makeStream()
+        let (stderrStream, stderrContinuation) = AsyncStream<Data>.makeStream()
+
+        self.stdoutReaderTask?.cancel()
+        self.stderrReaderTask?.cancel()
+        self.stdoutReaderTask = Task { [weak self] in
+            for await chunk in stdoutStream {
+                guard !Task.isCancelled else { return }
+                await self?.handleStdoutChunk(chunk)
             }
-            Task { await self.handleStdoutChunk(data) }
+        }
+        self.stderrReaderTask = Task { [weak self] in
+            for await chunk in stderrStream {
+                guard !Task.isCancelled else { return }
+                await self?.handleStderrChunk(chunk)
+            }
         }
 
-        errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        outPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            guard let self else { return }
             if data.isEmpty {
                 handle.readabilityHandler = nil
-                return
+                stdoutContinuation.finish()
+            } else {
+                stdoutContinuation.yield(data)
             }
-            Task { await self.handleStderrChunk(data) }
+        }
+
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                stderrContinuation.finish()
+            } else {
+                stderrContinuation.yield(data)
+            }
         }
 
         proc.terminationHandler = { [weak self] terminated in
@@ -256,6 +278,12 @@ public actor ACPStreamSession: AgentStreamDriver {
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
+            stdoutContinuation.finish()
+            stderrContinuation.finish()
+            stdoutReaderTask?.cancel()
+            stderrReaderTask?.cancel()
+            stdoutReaderTask = nil
+            stderrReaderTask = nil
             throw PiTaskError.processError("Failed to launch ACP runtime: \(error.localizedDescription)")
         }
 
@@ -380,7 +408,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
 
         // Apply creation-time model / thinking / permission mode preferences
-        if currentPermissionMode != desiredPermissionMode {
+        if serverReportedPermissionMode != desiredPermissionMode {
             try? await setPermissionMode(desiredPermissionMode)
         }
         if let launch = initialLaunchOptions {
@@ -420,7 +448,7 @@ public actor ACPStreamSession: AgentStreamDriver {
             let result = try await sendRPCRequest(method: method, params: .object(resumeParams))
             self.acpSessionId = externalSessionId
             parseSessionStateResult(result)
-            if currentPermissionMode != desiredPermissionMode {
+            if serverReportedPermissionMode != desiredPermissionMode {
                 try? await setPermissionMode(desiredPermissionMode)
             }
         } catch {
@@ -472,6 +500,7 @@ public actor ACPStreamSession: AgentStreamDriver {
                        let parsedMode = ACPPermissionMode(rawValue: curVal)
                     {
                         currentPermissionMode = parsedMode
+                        serverReportedPermissionMode = parsedMode
                     }
                 } else if id == "model" {
                     if case let .string(curVal) = optObj["currentValue"], !curVal.isEmpty {
@@ -504,6 +533,7 @@ public actor ACPStreamSession: AgentStreamDriver {
            let parsedMode = ACPPermissionMode(rawValue: modeId)
         {
             currentPermissionMode = parsedMode
+            serverReportedPermissionMode = parsedMode
         }
 
         if !configOptionModels.isEmpty {
@@ -557,6 +587,10 @@ public actor ACPStreamSession: AgentStreamDriver {
     private func stopProcess() async {
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        stdoutReaderTask?.cancel()
+        stderrReaderTask?.cancel()
+        stdoutReaderTask = nil
+        stderrReaderTask = nil
         if let coalescer = deltaCoalescer {
             await coalescer.flushNow()
             await coalescer.cancel()
@@ -573,6 +607,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         stdoutPipe = nil
         stderrPipe = nil
         acpSessionId = nil
+        serverReportedPermissionMode = nil
         failAllPendingRequests(PiTaskError.processError("ACP process stopped."))
         pendingPermissions.removeAll()
         pendingUIRequests.removeAll()
@@ -874,6 +909,7 @@ public actor ACPStreamSession: AgentStreamDriver {
             ]))
             parseSessionStateResult(result)
             currentPermissionMode = mode
+            serverReportedPermissionMode = mode
         } else {
             currentPermissionMode = mode
         }
@@ -1241,9 +1277,12 @@ public actor ACPStreamSession: AgentStreamDriver {
                 return
             }
 
+            let isAlreadyPending = pendingToolCallIds.contains(callId)
             pendingToolCallIds.insert(callId)
-            pendingToolCallOrder.append(callId)
-            await onEvent(.toolStarted(taskId: taskId, toolCallId: callId, toolName: normalized.displayName, isPiTaskTool: normalized.isPiTaskTool))
+            if !isAlreadyPending {
+                pendingToolCallOrder.append(callId)
+                await onEvent(.toolStarted(taskId: taskId, toolCallId: callId, toolName: normalized.displayName, isPiTaskTool: normalized.isPiTaskTool))
+            }
 
             // Some ACP servers emit a terminal status directly on `tool_call`
             if let statusStr = stringField(updateObj, "status")?.lowercased(),

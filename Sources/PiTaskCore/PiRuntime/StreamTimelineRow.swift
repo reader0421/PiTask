@@ -32,7 +32,7 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
             break
         }
 
-        if trimmed.contains("\n") {
+        if trimmed.contains("\n") || trimmed.contains(" && ") || trimmed.contains(" | ") || trimmed.contains(" ; ") {
             return "bash"
         }
 
@@ -55,7 +55,10 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
             "swift ", "xcodebuild ", "cargo ", "go ", "php ", "composer ",
             "curl ", "wget ", "echo ", "printf ", "mkdir ", "rm ", "cp ", "mv ", "chmod ",
             "sh ", "bash ", "zsh ", "docker ", "kubectl ", "make ", "cmake ",
-            "wb ", "pitask ", "/bin/", "/usr/", "./", "~/",
+            "mysql ", "psql ", "sqlite3 ", "redis-cli ", "wc ", "sort ", "uniq ", "cut ",
+            "tr ", "xargs ", "stat ", "du ", "df ", "ps ", "lsof ", "pgrep ", "pkill ",
+            "kill ", "open ", "which ", "env ", "jq ", "tar ", "zip ", "unzip ",
+            "export ", "test ", "wb ", "pitask ", "/bin/", "/usr/", "./", "~/",
         ] where lower.hasPrefix(prefix) {
             return "bash"
         }

@@ -1434,7 +1434,7 @@ public final class PiTaskAppState {
 
         case let .toolStarted(taskId, callId, toolName, isPiTaskTool):
             let segIdx = streamSegmentIndex(for: taskId)
-            timelineByTask.append(to: taskId,
+            timelineByTask.updateTool(
                 .toolActivity(
                     id: "seg\(segIdx)-tool-\(callId)",
                     segmentIndex: segIdx,
@@ -1444,7 +1444,8 @@ public final class PiTaskAppState {
                     isError: false,
                     images: [],
                     timestamp: ISO8601Clock.nowString()
-                )
+                ),
+                in: taskId
             )
 
         case let .toolCompleted(taskId, callId, toolName, isPiTaskTool, isError, resultText, images):

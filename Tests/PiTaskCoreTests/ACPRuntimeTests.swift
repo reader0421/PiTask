@@ -161,6 +161,11 @@ struct ACPRuntimeTests {
                 current_model = params.get("modelId", current_model)
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"models": {"currentModelId": current_model}}})
             elif method == "session/set_config_option":
+                with open(os.path.join(os.getcwd(), "acp_config_calls.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps({
+                        "configId": params.get("configId"),
+                        "value": params.get("value"),
+                    }) + "\\n")
                 if params.get("configId") == "model":
                     current_model = params.get("value", current_model)
                 elif params.get("configId") == "thought_level":
@@ -185,6 +190,47 @@ struct ACPRuntimeTests {
                 for b in blocks:
                     if isinstance(b, dict) and b.get("type") == "text":
                         prompt_text += b.get("text", "")
+
+                if "DUPE_TOOL_CALL" in prompt_text:
+                    for _ in range(2):
+                        send({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": session_id,
+                                "update": {
+                                    "sessionUpdate": "tool_call",
+                                    "toolCallId": "tc-dupe",
+                                    "title": "File README.md",
+                                    "kind": "read"
+                                }
+                            }
+                        })
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": "tc-dupe",
+                                "status": "completed"
+                            }
+                        }
+                    })
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "dupe tool check done"}
+                            }
+                        }
+                    })
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                    continue
 
                 if "DELAY_TURN" in prompt_text:
                     send({
@@ -1147,6 +1193,59 @@ struct ACPRuntimeTests {
         } catch {
             #expect(error.localizedDescription.contains("Structured Relay"))
         }
+
+        await manager.shutdownAll()
+    }
+
+    @Test("ACP resume syncs default Auto permission mode when omitted and dedupes repeated tool_call events")
+    func resumeSyncsPermissionModeAndDedupesToolCalls() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "ACP Resume Mode & Tool Dedupe")
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let seg = try segStore.ensureActiveSegment(taskId: task.id, runtime: .agyACP)
+        try segStore.updateExternalSessionId(segmentId: seg.id, taskId: task.id, externalSessionId: "acp-mock-session-1")
+
+        let mockACP = try writeMockACPScript(in: root)
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockACP.path] }
+        )
+
+        let startedCount = LockedBox(0)
+        let completedCount = LockedBox(0)
+        let stream = await manager.subscribe()
+        let eventTask = Task {
+            for await ev in stream {
+                switch ev {
+                case let .toolStarted(tid, callId, _, _) where tid == task.id && callId == "tc-dupe":
+                    startedCount.withLock { $0 += 1 }
+                case let .toolCompleted(tid, callId, _, _, _, _, _) where tid == task.id && callId == "tc-dupe":
+                    completedCount.withLock { $0 += 1 }
+                case let .agentEnded(tid, _, _, _) where tid == task.id:
+                    return
+                default:
+                    break
+                }
+            }
+        }
+
+        let sess = try await manager.session(for: task.id)
+        try await sess.startIfNeeded()
+        #expect(await sess.getPermissionMode() == .auto)
+
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let configLogURL = taskDir.appendingPathComponent("acp_config_calls.jsonl")
+        let configLog = try String(contentsOf: configLogURL, encoding: .utf8)
+        #expect(configLog.contains("\"configId\": \"mode\"") || configLog.contains("\"configId\":\"mode\""))
+        #expect(configLog.contains("\"value\": \"auto\"") || configLog.contains("\"value\":\"auto\""))
+
+        _ = try await manager.prompt(taskId: task.id, message: "DUPE_TOOL_CALL")
+        await eventTask.value
+
+        #expect(startedCount.withLock { $0 } == 1)
+        #expect(completedCount.withLock { $0 } == 1)
 
         await manager.shutdownAll()
     }

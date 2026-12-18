@@ -90,13 +90,16 @@ struct StreamTimelineRowTests {
             tool("Run update_steps", "acp-4"),
             tool("git -C /tmp/repo status -sb", "acp-5"),
             tool("for repo in a b; do\n  echo \"$repo\"\ndone", "acp-6"),
+            tool("mysql -e \"SELECT 1\" && wc -l foo.txt", "acp-7"),
             tool("pitask_checkpoint", "cp-1"),
         ]
         let rows = StreamTimelineRow.make(from: chain)
         #expect(rows.count == 2)
-        #expect(rows[0].range == 0..<7)
+        #expect(rows[0].range == 0..<8)
         #expect(rows[0].thoughts == 1)
-        #expect(rows[0].tools == ["read": 1, "mcp": 2, "step": 1, "bash": 2])
-        #expect(rows[1].range == 7..<8)
+        #expect(rows[0].tools == ["read": 1, "mcp": 2, "step": 1, "bash": 3])
+        #expect(rows[1].range == 8..<9)
+        #expect(StreamTimelineRow.classifyActivityBucket("grep -rn \"x\" /tmp && ls -la /tmp") == "bash")
+        #expect(StreamTimelineRow.classifyActivityBucket("other") == nil)
     }
 }
