@@ -27,6 +27,7 @@ struct TaskStreamCenterView: View {
     @State private var isComposerDropTargeted = false
     @State private var showModelPopover = false
     @State private var showThinkingPopover = false
+    @State private var showPermissionModePopover = false
 
     private func failureHint(_ text: String) -> String {
         if text.contains("Missing text") {
@@ -886,21 +887,12 @@ struct TaskStreamCenterView: View {
                         PiThinkingPickerPopover(appState: appState, taskId: taskId, isPresented: $showThinkingPopover)
                     }
 
-                    // Official ACP Permission Mode Pill (Auto / Accept Edits / Ask / Plan)
+                    // Official ACP Permission Mode Pill (Unified Capsule + Custom Popover)
                     if appState.runtimeKind(for: taskId) == .agyACP {
                         let activeMode = appState.effectiveACPPermissionMode(for: taskId)
                         let skipAll = appState.config.agyAutoApprovePermissions
-                        Menu {
-                            ForEach(ACPPermissionMode.allCases, id: \.rawValue) { mode in
-                                Button {
-                                    appState.setACPPermissionMode(mode, for: taskId)
-                                } label: {
-                                    Label(
-                                        L10n.t(mode.descriptionZh, mode.descriptionEn),
-                                        systemImage: activeMode == mode ? "checkmark" : "shield.lefthalf.filled"
-                                    )
-                                }
-                            }
+                        Button {
+                            showPermissionModePopover.toggle()
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: skipAll ? "shield.slash" : "shield.lefthalf.filled")
@@ -913,17 +905,19 @@ struct TaskStreamCenterView: View {
                                     .font(.system(size: 8.5, weight: .semibold))
                                     .foregroundStyle(.tertiary)
                             }
-                            .padding(.horizontal, 9)
+                            .padding(.horizontal, 10)
                             .frame(height: 26)
-                            .background(PiTaskTheme.surfaceElevated.opacity(0.65), in: Capsule())
-                            .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+                            .background(showPermissionModePopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.65))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(showPermissionModePopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                            )
                         }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .help(L10n.t(
-                            "ACP 官方审批策略：推荐「智能自动 (Auto)」自动放行工作区编辑与安全命令，仅高危操作确认",
-                            "ACP Permission Mode: Auto approves workspace edits and safe commands"
-                        ))
+                        .buttonStyle(.plain)
+                        .help(L10n.t("切换 Antigravity (ACP) 审批模式", "Switch Antigravity (ACP) permission mode"))
+                        .popover(isPresented: $showPermissionModePopover, arrowEdge: .top) {
+                            ACPPermissionModePickerPopover(appState: appState, taskId: taskId, isPresented: $showPermissionModePopover)
+                        }
                     }
 
                     // Slash Commands & Skills Picker Pill (only for runtimes supporting slash commands)

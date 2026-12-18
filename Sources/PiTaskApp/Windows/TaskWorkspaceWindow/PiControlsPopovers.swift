@@ -286,6 +286,101 @@ struct PiThinkingPickerPopover: View {
     }
 }
 
+// MARK: - ACP Official Permission Mode Picker Popover
+
+struct ACPPermissionModePickerPopover: View {
+    @Bindable var appState: PiTaskAppState
+    let taskId: String
+    @Binding var isPresented: Bool
+
+    @State private var hoveredMode: ACPPermissionMode?
+
+    var body: some View {
+        let activeMode = appState.effectiveACPPermissionMode(for: taskId)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(L10n.t("审批模式（ACP Mode）", "Permission Mode (ACP)"))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+
+            ForEach(ACPPermissionMode.allCases, id: \.self) { mode in
+                let isSelected = activeMode == mode
+                let isHovered = hoveredMode == mode
+                Button {
+                    appState.setACPPermissionMode(mode, for: taskId)
+                    isPresented = false
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(isSelected ? PiTaskTheme.accent : .clear)
+                            .frame(width: 12, height: 16)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(L10n.t(mode.shortTitleZh, mode.shortTitleEn))
+                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(.primary)
+                                Text(mode.rawValue)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Text(modeSubtitle(mode))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isSelected ? PiTaskTheme.accent.opacity(0.15) : (isHovered ? PiTaskTheme.surfaceElevated : Color.clear))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    if hovering { hoveredMode = mode }
+                    else if hoveredMode == mode { hoveredMode = nil }
+                }
+            }
+
+            if appState.config.agyAutoApprovePermissions {
+                Divider()
+                    .padding(.vertical, 4)
+                Text(L10n.t(
+                    "当前已开启全局全跳过（设置 → 高级），此处模式将在关闭全跳过后生效",
+                    "Global skip-all is enabled in Settings → Advanced"
+                ))
+                .font(.system(size: 10.5))
+                .foregroundStyle(PiTaskTheme.warnColor)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 4)
+            }
+        }
+        .padding(6)
+        .frame(width: 280)
+        .background(PiTaskTheme.cardBackground)
+    }
+
+    private func modeSubtitle(_ mode: ACPPermissionMode) -> String {
+        switch mode {
+        case .auto:
+            return L10n.t("工作区编辑与安全命令自动放行，高危操作确认", "Auto-approve workspace edits & safe commands")
+        case .acceptEdits:
+            return L10n.t("自动放行工作区文件编辑，命令仍需确认", "Auto-approve workspace edits; ask on commands")
+        case .defaultAsk:
+            return L10n.t("所有文件编辑与命令均需手动确认", "Ask before every edit and command")
+        case .plan:
+            return L10n.t("只读规划分析，不修改代码或执行写入", "Read-only planning without modifications")
+        }
+    }
+}
+
 // MARK: - Slash Commands & Skills Picker Popover
 
 struct PiCommandsPickerPopover: View {

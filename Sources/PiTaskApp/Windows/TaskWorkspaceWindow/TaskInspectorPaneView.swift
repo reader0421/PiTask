@@ -651,39 +651,16 @@ struct TaskInspectorPaneView: View {
 
         // Bound Repositories Strip
         if let repos = brief.project?.repositories, !repos.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                PiTaskSectionLabel(L10n.t("关联代码库 (\(repos.count))", "Bound Repositories (\(repos.count))"))
-                ForEach(repos, id: \.id) { repo in
-                    HStack(spacing: 8) {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(PiTaskModuleAccent.code.color)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(repo.name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .lineLimit(1)
-                            Text(repo.path)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer(minLength: 4)
-                        Button {
-                            appState.requestedCodeRepositoryID = repo.id
-                            openWindow(id: "code-workspace")
-                        } label: {
-                            Image(systemName: "arrow.up.forward.square")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.t("在代码窗口中打开", "Open in Code Window"))
-                    }
+            BoundRepositoriesCard(
+                repos: repos,
+                onOpenInCodeWindow: { repo in
+                    appState.requestedCodeRepositoryID = repo.id
+                    openWindow(id: "code-workspace")
+                },
+                onCopyPath: { path in
+                    appState.copyToClipboard(path)
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .pitaskCard(padding: 12)
+            )
         }
 
         // Rendered README.md Card
@@ -1634,5 +1611,110 @@ private struct AddMilestoneSheetView: View {
         .padding(20)
         .frame(width: 440)
         .background(PiTaskTheme.cardBackground)
+    }
+}
+
+private struct BoundRepositoriesCard: View {
+    let repos: [TaskBriefRepoRef]
+    let onOpenInCodeWindow: (TaskBriefRepoRef) -> Void
+    let onCopyPath: (String) -> Void
+
+    @State private var hoveredRepoId: String?
+
+    private var columns: [GridItem] {
+        repos.count == 1
+            ? [GridItem(.flexible())]
+            : [GridItem(.adaptive(minimum: 210, maximum: 420), spacing: 8)]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                PiTaskSectionLabel(L10n.t("关联代码库 (\(repos.count))", "Bound Repositories (\(repos.count))"))
+                Spacer()
+                Text(L10n.t("点击打开代码窗", "Click to open"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(repos, id: \.id) { repo in
+                    let isHovered = hoveredRepoId == repo.id
+                    Button {
+                        onOpenInCodeWindow(repo)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(PiTaskModuleAccent.code.color)
+                                Text(repo.name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Image(systemName: "arrow.up.forward")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(isHovered ? PiTaskTheme.accent : Color.secondary.opacity(0.6))
+                            }
+                            Text(shortenedPath(repo.path))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isHovered ? PiTaskTheme.accent.opacity(0.08) : PiTaskTheme.surfaceElevated.opacity(0.55))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(isHovered ? PiTaskTheme.accent.opacity(0.45) : PiTaskTheme.subtleBorder, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        if hovering {
+                            hoveredRepoId = repo.id
+                        } else if hoveredRepoId == repo.id {
+                            hoveredRepoId = nil
+                        }
+                    }
+                    .help("\(repo.path)\n\(L10n.t("点击在代码窗口中打开", "Click to open in Code Window"))")
+                    .contextMenu {
+                        Button {
+                            onOpenInCodeWindow(repo)
+                        } label: {
+                            Label(L10n.t("在代码窗口中打开", "Open in Code Window"), systemImage: "macwindow")
+                        }
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: repo.path)])
+                        } label: {
+                            Label(L10n.t("在 Finder 中显示", "Reveal in Finder"), systemImage: "folder")
+                        }
+                        Button {
+                            onCopyPath(repo.path)
+                        } label: {
+                            Label(L10n.t("复制仓库路径", "Copy Path"), systemImage: "doc.on.doc")
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pitaskCard(padding: 12)
+    }
+
+    private func shortenedPath(_ raw: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if raw == home { return "~" }
+        if raw.hasPrefix(home + "/") {
+            return "~" + raw.dropFirst(home.count)
+        }
+        return raw
     }
 }
