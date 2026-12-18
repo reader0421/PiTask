@@ -42,7 +42,7 @@
   - `GitDomain` — 多项目/多代码库 Git 状态扫描、完整文件上下文 Diff、提交历史、文件树与检索
   - `SecretDomain` — 降低误泄露的临时环境变量与临时文件注入槽（TTL 自动过期销毁、零落盘 `stdin` 直注与多槽注入、`pitask secret exec` 流式反向脱敏）
   - `SchedulerDomain` — 0-Token 纯脚本定时执行引擎、运行流水与异常入箱投递
-  - `InteropDomain` — 生命周期 `Hooks` 异步分发引擎、`pitask mcp` stdio 协议服务（35 个外部标准工具）、Unix Domain Socket 通知广播与受控远程回复桥接
+  - `InteropDomain` — 生命周期 `Hooks` 异步分发引擎、`pitask mcp` stdio 协议服务（36 个外部标准工具，含 `pitask_log` 托管日志流）、Unix Domain Socket 通知广播与受控远程回复桥接
 - **`PiTaskDesignSystem`**：原生 SwiftUI 共享组件（配色与排版、流式 Markdown、原生结构化状态卡片）+ 仅供独立代码窗口按需加载的本地离线 Monaco 代码/Diff 检视组件（`pitask-monaco://`）
 - **`PiTaskCLI`（`pitask`）**：统一原生命令行工具，供终端、外部软件、Hooks 以及内置 `pitask-bridge.ts` 扩展调用
 - **`PiTaskApp`（`PiTask.app`）**：原生 macOS 多窗口客户端 + `MenuBarExtra` 轻量常驻入口（内置 `Localizable.xcstrings` 中英双语）

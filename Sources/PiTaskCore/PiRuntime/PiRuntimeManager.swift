@@ -179,7 +179,7 @@ public actor PiRuntimeManager {
                 "- Status: \(task.status.rawValue)",
                 "- Task Working Directory (cwd): \(taskDir.path)",
                 "- Isolation Rule: Keep temporary scripts, drafts, and intermediate files inside cwd (`artifacts/`). Only write verified code/docs into bound repositories.",
-                "- Tool Rule: Prefer the preloaded task-scoped `pitask_scoped` MCP tools (`pitask_task_brief`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_handoff`, `pitask_subtask_spawn`, `pitask_manage_subscription`) over any global `pitask` server to persist progress and collaborate.",
+                "- Tool Rule: Prefer the preloaded task-bound `pitask_scoped` MCP tools (`pitask_task_brief`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_log`, `pitask_handoff`, `pitask_subtask_spawn`, `pitask_manage_subscription`, `pitask_create_job`, etc.) over any global `pitask` server. `task_id` defaults to `\(task.id)` when omitted and cross-task collaboration works identically by passing explicit IDs.",
             ]
             if let brief = try? env.briefBuilder.build(taskId: task.id) {
                 lines.append("- Active Segment: #\(brief.activeSegmentIndex)")

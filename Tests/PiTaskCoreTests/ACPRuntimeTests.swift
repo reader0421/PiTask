@@ -471,9 +471,9 @@ struct ACPRuntimeTests {
         await manager.shutdownAll()
     }
 
-    // MARK: - 2. Closed Loop A: Scoped MCP Ownership, Compact Budget & Sideband Capsule Relay (Zero Duplicates)
+    // MARK: - 2. Closed Loop A: Task-Bound Full MCP Catalog, Cross-Task Collaboration, pitask_log & Sideband Capsule Relay
 
-    @Test("Closed Loop A: task-scoped MCP ownership, <20k token budget, and sideband capsule relay without duplicates")
+    @Test("Closed Loop A: task-bound full MCP catalog, cross-task collaboration, pitask_log, and sideband capsule relay")
     func scopedMCPOwnershipAndSidebandCapsuleRelay() async throws {
         let (env, root) = try makeTempEnv()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -483,44 +483,63 @@ struct ACPRuntimeTests {
         let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
         _ = try segStore.ensureActiveSegment(taskId: taskA.id, runtime: .agyACP)
 
-        // Bind a secret slot to taskB to verify taskA cannot execute it
+        // Bind a secret slot & inbox message to taskB to verify cross-task collaboration works cleanly on formal tasks
         let slotB = try env.secrets.requestSlot(id: "slot-b", title: "B Secret", scope: .task, taskId: taskB.id, fields: [.init(key: "TOKEN", label: "TOKEN")])
         _ = try env.secrets.saveHumanInput(id: slotB.id, values: ["TOKEN": "secret-val-b"])
-
-        // Create an inbox item on taskB to verify taskA cannot ack it
         let inboxB = try env.tasks.sendInbox(toTaskId: taskB.id, fromTaskId: "external", kind: .report, summary: "B msg", level: .ok)
 
         let scopedServer = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: taskA.id))
 
-        // 1. tools/list in task-scoped mode stays compact (< 20k eager MCP budget)
+        // 1. tools/list in task-bound mode exposes full 38-tool catalog within < 20k eager MCP budget
         let listReq = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.utf8)
         let listResp = try #require(scopedServer.handleRequestData(listReq))
         let listText = String(data: listResp, encoding: .utf8) ?? ""
-        // ~4 chars/token -> 20k tokens is ~80k chars; our curated schema should be well under 16k chars (~4k tokens)
-        #expect(listText.count < 16_000)
+        // ~4 chars/token -> 20k tokens is ~80k chars; full 38-tool schema stays well under 24k chars (~6k tokens)
+        #expect(listText.count < 24_000)
         #expect(listText.contains("pitask_handoff"))
         #expect(listText.contains("pitask_subtask_spawn"))
         #expect(listText.contains("pitask_secret_request"))
+        #expect(listText.contains("pitask_log"))
+        #expect(listText.contains("pitask_create_job"))
+        #expect(listText.contains("pitask_task_tree"))
 
-        // 2. Ownership enforcement: reject cross-task reads, writes, inbox acks, and secret_exec
+        // 2. Unhobbled formal tasks: cross-task reads, inbox acks, and secret_exec succeed;
+        //    omitting task_id defaults to taskA cleanly, and pitask_log manages live output streams.
         for (reqId, tool, args) in [
             (2, "pitask_task_brief", #"{"task_id":"\#(taskB.id)"}"#),
-            (3, "pitask_add_checkpoint", #"{"task_id":"\#(taskB.id)","summary":"forged"}"#),
-            (4, "pitask_ack_inbox", #"{"inbox_id":\#(inboxB.message.id)}"#),
-            (5, "pitask_secret_exec", #"{"slot_id":"slot-b","command":["echo","hi"]}"#),
+            (3, "pitask_ack_inbox", #"{"inbox_id":\#(inboxB.message.id)}"#),
+            (4, "pitask_secret_exec", #"{"slot_id":"slot-b","command":["/bin/echo","cross-ok"]}"#),
         ] {
             let payload = #"{"jsonrpc":"2.0","id":\#(reqId),"method":"tools/call","params":{"name":"\#(tool)","arguments":\#(args)}}"#
             let resp = try #require(scopedServer.handleRequestData(Data(payload.utf8)))
             let text = String(data: resp, encoding: .utf8) ?? ""
-            #expect(text.contains("Access denied"), "Expected Access denied for \(tool)")
+            #expect(!text.contains(#""isError":true"#), "Expected unhobbled cross-task call for \(tool), got: \(text)")
         }
 
-        // 3. Temporary session read-only scope only exposes project discovery tools
+        // pitask_log lifecycle bound to default taskA
+        let logCreateReq = #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"pitask_log","arguments":{"action":"create","title":"Worker Log","command":"echo hi"}}}"#
+        let logCreateResp = try #require(scopedServer.handleRequestData(Data(logCreateReq.utf8)))
+        let logCreateText = String(data: logCreateResp, encoding: .utf8) ?? ""
+        #expect(logCreateText.contains("Worker Log"))
+        #expect(logCreateText.contains(taskA.id))
+        let taskALogs = try env.logs.list(taskId: taskA.id)
+        let logRecord = try #require(taskALogs.first)
+        try Data("line1\nline2\n".utf8).write(to: URL(fileURLWithPath: logRecord.filePath))
+
+        let logTailReq = #"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"pitask_log","arguments":{"action":"tail","log_id":"\#(logRecord.id)","lines":5}}}"#
+        let logTailResp = try #require(scopedServer.handleRequestData(Data(logTailReq.utf8)))
+        let logTailText = String(data: logTailResp, encoding: .utf8) ?? ""
+        #expect(logTailText.contains("line2"))
+
+        // 3. Temporary session read-only scope ONLY exposes project discovery tools
         let tempServer = MCPServer(env: env, scope: MCPServerScope(scopedSessionId: "S-temp-1"))
         let tempListResp = try #require(tempServer.handleRequestData(listReq))
         let tempListText = String(data: tempListResp, encoding: .utf8) ?? ""
         #expect(tempListText.contains("pitask_project_search"))
         #expect(!tempListText.contains("pitask_add_checkpoint"))
+        let tempDeniedReq = #"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"pitask_log","arguments":{"action":"list"}}}"#
+        let tempDeniedResp = try #require(tempServer.handleRequestData(Data(tempDeniedReq.utf8)))
+        #expect((String(data: tempDeniedResp, encoding: .utf8) ?? "").contains("Access denied"))
 
         // 3b. OpenAPI / Gemini schema integrity: every array property in all 3 catalogs MUST define `items.type`
         let unrestrictedServer = MCPServer(env: env, scope: .unrestricted)
@@ -595,6 +614,10 @@ struct ACPRuntimeTests {
         try ipcServer.start()
         defer { ipcServer.stop() }
 
+        let badCpReq = #"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"pitask_add_checkpoint","arguments":{"summary":"Invalid enum","level":"bad_level"}}}"#
+        let badCpResp = try #require(scopedServer.handleRequestData(Data(badCpReq.utf8)))
+        #expect((String(data: badCpResp, encoding: .utf8) ?? "").contains(#""isError":true"#))
+
         let cpReq = #"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"pitask_add_checkpoint","arguments":{"summary":"Sideband checkpoint reached","level":"ok","pct":65}}}"#
         let cpResp = try #require(scopedServer.handleRequestData(Data(cpReq.utf8)))
         let cpRespText = String(data: cpResp, encoding: .utf8) ?? ""
@@ -603,12 +626,16 @@ struct ACPRuntimeTests {
 
         // Wait briefly for UnixSocketIPCServer to deliver the frame
         for _ in 0..<40 {
-            let hasSideband = receivedFrames.withLock { $0.contains(where: { $0.event == "mcp_tool_completed" }) }
-            if hasSideband { break }
+            let hasSuccessSideband = receivedFrames.withLock {
+                $0.contains(where: { $0.event == "mcp_tool_completed" && $0.toolName == "pitask_checkpoint" && $0.isError == false })
+            }
+            if hasSuccessSideband { break }
             try await Task.sleep(for: .milliseconds(25))
         }
 
-        let sidebandFrame = try #require(receivedFrames.withLock { $0.first(where: { $0.event == "mcp_tool_completed" }) })
+        let sidebandFrame = try #require(receivedFrames.withLock {
+            $0.first(where: { $0.event == "mcp_tool_completed" && $0.toolName == "pitask_checkpoint" && $0.isError == false })
+        })
         #expect(sidebandFrame.taskId == taskA.id)
         #expect(sidebandFrame.toolName == "pitask_checkpoint")
         #expect(sidebandFrame.isError == false)
@@ -643,7 +670,7 @@ struct ACPRuntimeTests {
             }
             return false
         }
-        // Step 2 produced 1 Access-denied error capsule; Step 4 produced 1 rich success capsule,
+        // Invalid enum check produced 1 error capsule; valid call produced 1 rich success capsule,
         // and the generic ACP "Done" placeholder was deduplicated (0 placeholder entries).
         #expect(errorCheckpoints.count == 1)
         #expect(successCheckpoints.count == 1)

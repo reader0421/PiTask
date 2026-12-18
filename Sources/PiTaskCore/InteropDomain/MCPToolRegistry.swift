@@ -247,10 +247,34 @@ extension MCPServer {
             properties: ["action": "string", "task_id": "string", "title": "string", "mode": "string", "ttl_seconds": "integer", "on_timeout": "string", "resume_hint": "string", "match_ref": "string", "max_deliveries": "integer", "subscription_id": "string"],
             enums: ["action": ["create", "cancel"], "mode": ["oneshot", "persistent"], "on_timeout": ["notify", "silent"]]
         ),
+
+        // Managed Live Log Streams
+        toolSpec(
+            name: "pitask_log",
+            description: "Allocate and manage persistent live log streams for long-running scripts or batch jobs (`create` returns a managed `file_path` to redirect `cmd > \"<file_path>\" 2>&1 &`; `list`, `tail`, `update`, `delete`).",
+            required: ["action"],
+            properties: [
+                "action": "string",
+                "task_id": "string",
+                "title": "string",
+                "log_id": "string",
+                "command": "string",
+                "pid": "integer",
+                "status": "string",
+                "note": "string",
+                "lines": "integer",
+                "all_tasks": "boolean",
+                "include_archived": "boolean",
+            ],
+            enums: [
+                "action": ["create", "list", "tail", "update", "delete"],
+                "status": ["active", "finished", "failed", "archived"],
+            ]
+        ),
     ]
 
     /// Additional task-scoped tools exposed to embedded ACP sessions (kept out of the
-    /// unrestricted 35-tool external catalog so existing external MCP contracts stay stable).
+    /// unrestricted 36-tool external catalog so existing external MCP contracts stay stable).
     static let scopedExtraToolDefinitions: [JSONValue] = [
         toolSpec(
             name: "pitask_handoff",
@@ -262,41 +286,14 @@ extension MCPServer {
             name: "pitask_subtask_spawn",
             description: "Create a persistent subtask under the current task (honors global confirm/auto dispatch mode).",
             required: ["title"],
-            properties: ["title": "string", "goal": "string", "milestones": "array", "auto_start": "boolean", "initial_prompt": "string", "runtime": "string", "provider": "string", "model": "string", "thinking_level": "string"],
+            properties: ["parent_id": "string", "title": "string", "goal": "string", "milestones": "array", "auto_start": "boolean", "initial_prompt": "string", "runtime": "string", "provider": "string", "model": "string", "thinking_level": "string"],
             enums: ["runtime": ["pi", "agy_acp"]]
         ),
     ]
 
-    /// Compact curated tool allowlist for task-scoped `pitask mcp --task <id>` sessions.
-    /// Kept well within `agy acp`'s 20k eager MCP schema token budget (~2k tokens total).
-    static let taskScopedAllowedTools: Set<String> = [
-        "pitask_project_list",
-        "pitask_project_search",
-        "pitask_project_context",
-        "pitask_project_path",
-        "pitask_task_brief",
-        "pitask_task_search",
-        "pitask_subtask_spawn",
-        "pitask_handoff",
-        "pitask_add_milestone",
-        "pitask_update_milestone",
-        "pitask_add_checkpoint",
-        "pitask_list_inbox",
-        "pitask_send_inbox",
-        "pitask_ack_inbox",
-        "pitask_add_todo",
-        "pitask_update_todo",
-        "pitask_create_list",
-        "pitask_query_list",
-        "pitask_upsert_list_item",
-        "pitask_history_search",
-        "pitask_history_read",
-        "pitask_secret_list",
-        "pitask_secret_request",
-        "pitask_secret_exec",
-        "pitask_list_subscriptions",
-        "pitask_manage_subscription",
-    ]
+    /// Full 38-tool catalog exposed to formal task-bound `pitask mcp --task <id>` sessions
+    /// (~4k tokens total, well within `agy acp`'s 20k eager MCP schema budget).
+    static let taskScopedToolDefinitions: [JSONValue] = toolDefinitions + scopedExtraToolDefinitions
 
     /// Minimal read-only project discovery tool allowlist for temporary sessions (`--session <id>`).
     static let temporaryAllowedTools: Set<String> = [
@@ -305,16 +302,6 @@ extension MCPServer {
         "pitask_project_context",
         "pitask_project_path",
     ]
-
-    static let taskScopedToolDefinitions: [JSONValue] = {
-        let base = toolDefinitions.filter { item in
-            if case let .object(obj) = item, case let .string(name) = obj["name"] {
-                return taskScopedAllowedTools.contains(name)
-            }
-            return false
-        }
-        return base + scopedExtraToolDefinitions
-    }()
 
     static let temporarySessionToolDefinitions: [JSONValue] = toolDefinitions.filter { item in
         if case let .object(obj) = item, case let .string(name) = obj["name"] {

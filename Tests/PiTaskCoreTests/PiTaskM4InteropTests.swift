@@ -319,7 +319,7 @@ struct PiTaskM4InteropTests {
         return (text, isError)
     }
 
-    @Test("MCPServer exposes all 35 tools and strictly validates enum arguments")
+    @Test("MCPServer exposes all 36 tools and strictly validates enum arguments")
     func mcpToolCatalogAndEnumValidation() throws {
         let (env, root) = try makeTempEnv()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -327,7 +327,7 @@ struct PiTaskM4InteropTests {
         let task = try env.tasks.createTask(id: "T-ENUM", title: "Enum Test")
         let server = MCPServer(env: env)
 
-        // 1. tools/list returns all 35 tools
+        // 1. tools/list returns all 36 tools
         let listReq = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)
         let listResp = try #require(server.handleRequestData(listReq))
         let listObj = try JSONDecoder().decode([String: JSONValue].self, from: listResp)
@@ -337,7 +337,7 @@ struct PiTaskM4InteropTests {
             Issue.record("Expected tools array in tools/list response")
             return
         }
-        #expect(toolsArr.count == 35)
+        #expect(toolsArr.count == 36)
         let toolNames = Set(toolsArr.compactMap { item -> String? in
             guard case let .object(obj) = item, case let .string(name) = obj["name"] else { return nil }
             return name
@@ -351,6 +351,7 @@ struct PiTaskM4InteropTests {
             "pitask_list_jobs", "pitask_create_job", "pitask_manage_job",
             "pitask_secret_list", "pitask_secret_request", "pitask_secret_exec",
             "pitask_list_subscriptions", "pitask_manage_subscription",
+            "pitask_log",
         ] {
             #expect(toolNames.contains(expected), "Missing tool: \(expected)")
         }
