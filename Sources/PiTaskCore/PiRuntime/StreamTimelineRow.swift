@@ -132,11 +132,33 @@ public struct StreamTimelineRow: Identifiable, Sendable, Equatable {
 public enum StreamTimelineWindow: Sendable {
     public static let defaultInitialCount = 60
     public static let loadMoreStep = 60
+    /// Soft ceiling for automatic in-session growth so newly appended rows keep the
+    /// current top visible row anchored instead of evicting older rows and shrinking
+    /// scroll content height while the user is actively viewing a task.
+    public static let sessionGrowthSoftCap = 180
 
     public static func visibleRange(totalCount: Int, visibleLimit: Int) -> Range<Int> {
         guard totalCount > 0 else { return 0..<0 }
         let clampedLimit = max(1, min(totalCount, visibleLimit))
         return (totalCount - clampedLimit)..<totalCount
+    }
+
+    /// Resolves the visible row range using an optional top-row anchor captured when
+    /// the task's timeline first rendered (or was last expanded).
+    /// Preserves the top visible row as new rows append, up to `max(softCap, visibleLimit)` rows.
+    public static func anchoredVisibleRange(
+        totalCount: Int,
+        visibleLimit: Int,
+        anchoredStart: Int?,
+        softCap: Int = sessionGrowthSoftCap
+    ) -> Range<Int> {
+        guard totalCount > 0 else { return 0..<0 }
+        let tailRange = visibleRange(totalCount: totalCount, visibleLimit: visibleLimit)
+        guard let anchoredStart else { return tailRange }
+        let clampedAnchor = max(0, min(anchoredStart, tailRange.lowerBound))
+        let maxAllowedVisible = max(softCap, max(defaultInitialCount, visibleLimit))
+        let minAllowedStart = max(0, totalCount - maxAllowedVisible)
+        return max(clampedAnchor, minAllowedStart)..<totalCount
     }
 
     public static func hiddenCount(totalCount: Int, visibleLimit: Int) -> Int {

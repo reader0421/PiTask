@@ -59,6 +59,33 @@ struct StreamTimelineRowTests {
         #expect(alreadyVisibleLimit == 60)
     }
 
+    @Test func anchoredTimelineWindowPreservesTopRowWhileAppending() {
+        #expect(
+            StreamTimelineWindow.anchoredVisibleRange(totalCount: 0, visibleLimit: 60, anchoredStart: 0)
+                == 0..<0
+        )
+        #expect(
+            StreamTimelineWindow.anchoredVisibleRange(totalCount: 626, visibleLimit: 60, anchoredStart: nil)
+                == 566..<626
+        )
+        #expect(
+            StreamTimelineWindow.anchoredVisibleRange(totalCount: 627, visibleLimit: 60, anchoredStart: 566)
+                == 566..<627
+        )
+        #expect(
+            StreamTimelineWindow.anchoredVisibleRange(totalCount: 630, visibleLimit: 60, anchoredStart: 566)
+                == 566..<630
+        )
+        #expect(
+            StreamTimelineWindow.anchoredVisibleRange(totalCount: 800, visibleLimit: 60, anchoredStart: 566)
+                == 620..<800
+        )
+        #expect(
+            StreamTimelineWindow.anchoredVisibleRange(totalCount: 700, visibleLimit: 240, anchoredStart: 386)
+                == 460..<700
+        )
+    }
+
     @Test func longMarkdownPolicyCollapsesAndSummarizesFast() {
         let short = "Short reply with **bold** text."
         #expect(!LongMarkdownDocumentPolicy.shouldCollapse(short))

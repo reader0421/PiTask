@@ -54,6 +54,7 @@ struct TaskStreamCenterView: View {
     @State private var sendRevision = 0
     @State private var hasScrollableOverflow: Bool = false
     @State private var visibleRowLimitByTask: [String: Int] = [:]
+    @State private var anchoredStartByTask: [String: Int] = [:]
     @State private var latestScrollState: ScrollBottomState?
 
     private let readingColumnMaxWidth: CGFloat = 780
@@ -65,6 +66,9 @@ struct TaskStreamCenterView: View {
             if let oldID {
                 draftTextByTask[oldID] = composerText
                 draftAttachmentsByTask[oldID] = attachedPaths
+                if visibleRowLimitByTask[oldID] == nil {
+                    anchoredStartByTask[oldID] = nil
+                }
             }
             composerText = newID.flatMap { draftTextByTask[$0] } ?? ""
             attachedPaths = newID.flatMap { draftAttachmentsByTask[$0] } ?? []
@@ -111,7 +115,11 @@ struct TaskStreamCenterView: View {
 
                 let rows = StreamTimelineRow.make(from: timeline)
                 let visibleLimit = visibleRowLimitByTask[taskId] ?? StreamTimelineWindow.defaultInitialCount
-                let visibleRange = StreamTimelineWindow.visibleRange(totalCount: rows.count, visibleLimit: visibleLimit)
+                let visibleRange = StreamTimelineWindow.anchoredVisibleRange(
+                    totalCount: rows.count,
+                    visibleLimit: visibleLimit,
+                    anchoredStart: anchoredStartByTask[taskId]
+                )
                 let visibleRows = Array(rows[visibleRange])
                 let hiddenRowCount = visibleRange.lowerBound
                 let liveTopGap: CGFloat = rows.last.map { TimelineHistoryRowsView.isCompactActivityRow($0, in: timeline) ? 6 : 14 } ?? 0
@@ -140,7 +148,7 @@ struct TaskStreamCenterView: View {
                             }
                         } else {
                             ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 0) {
+                                VStack(alignment: .leading, spacing: 0) {
                                     if timeline.isEmpty && isTimelineLoaded {
                                         StreamEmptyPlaceholderView(
                                             appState: appState,
@@ -168,10 +176,15 @@ struct TaskStreamCenterView: View {
                                     onLoadEarlier: {
                                         let anchorId = visibleRows.first.map { timeline[$0.range.lowerBound].id }
                                         follow.browseHistory()
-                                        visibleRowLimitByTask[taskId] = StreamTimelineWindow.expandedLimit(
+                                        let nextLimit = StreamTimelineWindow.expandedLimit(
                                             totalCount: rows.count,
-                                            currentLimit: visibleLimit
+                                            currentLimit: max(visibleLimit, visibleRows.count)
                                         )
+                                        visibleRowLimitByTask[taskId] = nextLimit
+                                        anchoredStartByTask[taskId] = StreamTimelineWindow.visibleRange(
+                                            totalCount: rows.count,
+                                            visibleLimit: nextLimit
+                                        ).lowerBound
                                         if let anchorId {
                                             DispatchQueue.main.async {
                                                 guard appState.selectedTaskId == taskId else { return }
@@ -364,6 +377,9 @@ struct TaskStreamCenterView: View {
                         }
                         .onAppear {
                             guard appState.selectedTaskId == taskId else { return }
+                            if !rows.isEmpty, anchoredStartByTask[taskId] == nil {
+                                anchoredStartByTask[taskId] = visibleRange.lowerBound
+                            }
                             pendingScroll = nil
                             highlightedEntryId = nil
                             appState.recordStreamDiag("scroll_view_appear", taskId: taskId, fields: [
@@ -385,6 +401,12 @@ struct TaskStreamCenterView: View {
                         .onChange(of: windowActivity) { _, _ in syncAttention(taskId) }
                         .onChange(of: follow.following) { _, _ in syncAttention(taskId) }
                         .onChange(of: sendRevision) { _, _ in resumeFollow(proxy, taskId) }
+                        .onChange(of: rows.count) { _, newCount in
+                            guard appState.selectedTaskId == taskId, newCount > 0 else { return }
+                            if anchoredStartByTask[taskId] == nil {
+                                anchoredStartByTask[taskId] = visibleRange.lowerBound
+                            }
+                        }
                         .onChange(of: timeline.count) { _, _ in scheduleBottom(proxy, taskId, reason: "timeline_count_change") }
                         .overlay(alignment: .leading) {
                             if hasAnchorRail {
@@ -393,11 +415,16 @@ struct TaskStreamCenterView: View {
                                     if let rowIdx = rows.firstIndex(where: { timeline[$0.range.lowerBound].id == targetId }),
                                        rowIdx < hiddenRowCount
                                     {
-                                        visibleRowLimitByTask[taskId] = StreamTimelineWindow.limitToInclude(
+                                        let nextLimit = StreamTimelineWindow.limitToInclude(
                                             rowIndex: rowIdx,
                                             totalCount: rows.count,
-                                            currentLimit: visibleLimit
+                                            currentLimit: max(visibleLimit, visibleRows.count)
                                         )
+                                        visibleRowLimitByTask[taskId] = nextLimit
+                                        anchoredStartByTask[taskId] = StreamTimelineWindow.visibleRange(
+                                            totalCount: rows.count,
+                                            visibleLimit: nextLimit
+                                        ).lowerBound
                                         DispatchQueue.main.async {
                                             withAnimation(.easeInOut(duration: 0.25)) {
                                                 proxy.scrollTo(targetId, anchor: .top)
@@ -462,7 +489,7 @@ struct TaskStreamCenterView: View {
                         .animation(.easeOut(duration: 0.16), value: follow.following)
                     }
                 }
-                // The proxy and lazy layout belong to the same conversation. Keep drafts outside.
+                // The proxy and scroll layout belong to the same conversation. Keep drafts outside.
                 .id(taskId)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { streamPaneWidth = $0 }
@@ -1437,7 +1464,11 @@ struct TaskStreamCenterView: View {
         let timeline = appState.timelineByTask[taskId] ?? []
         let rows = StreamTimelineRow.make(from: timeline)
         let visibleLimit = visibleRowLimitByTask[taskId] ?? StreamTimelineWindow.defaultInitialCount
-        let visibleRange = StreamTimelineWindow.visibleRange(totalCount: rows.count, visibleLimit: visibleLimit)
+        let visibleRange = StreamTimelineWindow.anchoredVisibleRange(
+            totalCount: rows.count,
+            visibleLimit: visibleLimit,
+            anchoredStart: anchoredStartByTask[taskId]
+        )
         let visibleCount = visibleRange.count
         let hiddenCount = visibleRange.lowerBound
         let status = appState.streamStatusByTask[taskId] ?? .stopped
