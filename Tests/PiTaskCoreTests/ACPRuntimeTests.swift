@@ -1199,10 +1199,10 @@ struct ACPRuntimeTests {
         #expect(promotedSeg.runtimeKind == .agyACP)
         #expect(promotedSeg.externalSessionId.isEmpty)
 
-        // PiTaskDoctor reports schema v11 & agy fields cleanly
+        // PiTaskDoctor reports current schema version & agy fields cleanly
         let doctor = try PiTaskDoctor.run(env: env)
         #expect(doctor.ok)
-        #expect(doctor.sqliteUserVersion == 11)
+        #expect(doctor.sqliteUserVersion == PiTaskSchema.currentVersion)
         #expect(doctor.agyBinaryConfigured == "agy")
 
         await manager.shutdownAll()

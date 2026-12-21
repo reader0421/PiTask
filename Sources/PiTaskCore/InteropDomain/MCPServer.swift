@@ -469,26 +469,107 @@ public final class MCPServer: Sendable {
 
             // MARK: Todos
             case "pitask_list_todos":
-                let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
+                let unassignedOnly = boolArg(args, "unassigned_only") ?? false
+                let taskId = unassignedOnly ? nil : optionalScopedTaskId(stringArg(args, "task_id"))
                 let projectId = resolveOptionalProjectId(stringArg(args, "project_id"))
                 let status = try optionalEnumArg(args, "status", TodoStatus.self)
-                let items = try env.todos.list(taskId: taskId, projectId: projectId, status: status)
+                let items = try env.todos.list(
+                    taskId: taskId,
+                    projectId: projectId,
+                    status: status,
+                    unassignedTaskOnly: unassignedOnly
+                )
                 jsonText = try CanonicalJSON.encodeCompact(items)
 
             case "pitask_add_todo":
                 let title = try requireStringArg(args, "title")
-                let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
-                let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
+                let rawScope = stringArg(args, "scope")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let rawScope, !rawScope.isEmpty, !["task", "project", "standalone"].contains(rawScope) {
+                    throw PiTaskError.invalidInput("Invalid scope '\(rawScope)'. Expected 'task', 'project', or 'standalone'.")
+                }
+                let rawTaskId = stringArg(args, "task_id")
+                let trimmedTaskId = rawTaskId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isDetachSentinel = trimmedTaskId?.lowercased() == "none" || trimmedTaskId?.lowercased() == "null"
+
+                let taskId: String?
+                let projectId: String
+                let sourceTaskId: String?
+                if rawScope == "project" || (rawScope == nil && isDetachSentinel) {
+                    taskId = nil
+                    projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
+                    sourceTaskId = stringArg(args, "source_task_id") ?? scope.scopedTaskId
+                } else if rawScope == "standalone" {
+                    taskId = nil
+                    projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? ""
+                    sourceTaskId = stringArg(args, "source_task_id") ?? scope.scopedTaskId
+                } else {
+                    taskId = isDetachSentinel ? nil : optionalScopedTaskId(rawTaskId)
+                    let targetTaskProject = taskId.flatMap { (try? env.tasks.getTask($0))?.projectId }.flatMap { $0.isEmpty ? nil : $0 }
+                    projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? targetTaskProject ?? scopedTaskProjectId() ?? ""
+                    let inferredSource = (taskId != nil && scope.scopedTaskId != nil && taskId != scope.scopedTaskId) ? scope.scopedTaskId : nil
+                    sourceTaskId = stringArg(args, "source_task_id") ?? inferredSource
+                }
                 let dueAt = stringArg(args, "due_at") ?? ""
                 let note = stringArg(args, "note") ?? ""
-                let created = try env.todos.add(title: title, taskId: taskId, projectId: projectId, dueAt: dueAt, note: note, actor: actorName)
+                let created = try env.todos.add(
+                    title: title,
+                    taskId: taskId,
+                    sourceTaskId: sourceTaskId,
+                    projectId: projectId,
+                    dueAt: dueAt,
+                    note: note,
+                    actor: actorName
+                )
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
                 jsonText = try CanonicalJSON.encodeCompact(created)
 
             case "pitask_update_todo":
                 let todoId = try requireStringArg(args, "todo_id")
-                let status = try requireEnumArg(args, "status", TodoStatus.self)
-                let updated = try env.todos.updateStatus(id: todoId, status: status, note: stringArg(args, "note"))
+                let status = try optionalEnumArg(args, "status", TodoStatus.self)
+                let titleUpdate = stringArg(args, "title")
+                let noteUpdate = stringArg(args, "note")
+                let dueAtUpdate: String? = {
+                    guard let val = args["due_at"] else { return nil }
+                    if case .null = val { return "" }
+                    if case let .string(raw) = val {
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return (trimmed.lowercased() == "none" || trimmed.lowercased() == "null") ? "" : trimmed
+                    }
+                    return nil
+                }()
+                let taskIdUpdate: String?? = {
+                    guard let val = args["task_id"] else { return nil }
+                    if case .null = val { return .some(nil) }
+                    if case let .string(raw) = val {
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                            return .some(nil)
+                        }
+                        return .some(trimmed)
+                    }
+                    return nil
+                }()
+                let projectIdUpdate: String? = {
+                    guard let val = args["project_id"] else { return nil }
+                    if case .null = val { return "" }
+                    if case let .string(raw) = val {
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                            return ""
+                        }
+                        return resolveOptionalProjectId(trimmed) ?? trimmed
+                    }
+                    return nil
+                }()
+                let updated = try env.todos.update(
+                    id: todoId,
+                    title: titleUpdate,
+                    note: noteUpdate,
+                    dueAt: dueAtUpdate,
+                    status: status,
+                    taskId: taskIdUpdate,
+                    projectId: projectIdUpdate
+                )
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: updated.taskId)
                 jsonText = try CanonicalJSON.encodeCompact(updated)
 

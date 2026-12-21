@@ -1,5 +1,6 @@
 import Foundation
 import PiTaskCore
+import PiTaskDesignSystem
 
 extension PiTaskAppState {
     // MARK: - Live Log Streams
@@ -43,12 +44,19 @@ extension PiTaskAppState {
         }
     }
 
-    public func addTodo(taskId: String?, title: String, projectId: String? = nil, dueAt: String = "") {
+    public func addTodo(
+        taskId: String?,
+        title: String,
+        projectId: String? = nil,
+        dueAt: String = "",
+        sourceTaskId: String? = nil
+    ) {
         do {
             let resolvedProjectId = projectId ?? (taskId != nil ? (activeBrief?.task.projectId ?? "") : "")
             _ = try env.todos.add(
                 title: title,
                 taskId: (taskId?.isEmpty == true) ? nil : taskId,
+                sourceTaskId: (sourceTaskId?.isEmpty == true) ? nil : sourceTaskId,
                 projectId: resolvedProjectId,
                 dueAt: dueAt,
                 actor: "user"
@@ -73,15 +81,113 @@ extension PiTaskAppState {
     }
 
     @discardableResult
-    public func updateTodo(id: String, title: String, note: String? = nil, dueAt: String? = nil) -> Bool {
+    public func updateTodo(
+        id: String,
+        title: String,
+        note: String? = nil,
+        dueAt: String? = nil,
+        taskId: String?? = nil,
+        projectId: String? = nil
+    ) -> Bool {
         do {
-            _ = try env.todos.update(id: id, title: title, note: note, dueAt: dueAt)
+            _ = try env.todos.update(
+                id: id,
+                title: title,
+                note: note,
+                dueAt: dueAt,
+                taskId: taskId,
+                projectId: projectId
+            )
             reloadAll()
             return true
         } catch {
             errorBanner = error.localizedDescription
             return false
         }
+    }
+
+    public func detachTodoToProject(id: String) {
+        do {
+            _ = try env.todos.update(id: id, taskId: .some(nil))
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func detachTodosToProject(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        do {
+            for id in ids {
+                _ = try env.todos.update(id: id, taskId: .some(nil))
+            }
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func moveTodoToTask(id: String, targetTaskId: String) {
+        do {
+            _ = try env.todos.update(id: id, taskId: .some(targetTaskId))
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func triageTaskTodos(
+        fromTaskId: String,
+        action: TodoTriageAction,
+        targetTaskId: String? = nil,
+        targetProjectId: String? = nil,
+        thenSetStatus: TaskStatus? = nil
+    ) {
+        do {
+            _ = try env.todos.triageTaskTodos(
+                fromTaskId: fromTaskId,
+                action: action,
+                targetTaskId: targetTaskId,
+                targetProjectId: targetProjectId
+            )
+            if let thenSetStatus {
+                _ = try env.tasks.updateTask(fromTaskId, status: thenSetStatus)
+            }
+            pendingTaskCloseTriage = nil
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func promoteTodoToTask(todoId: String, closeOriginalTodo: Bool = true) -> String? {
+        guard let todo = allTodos.first(where: { $0.id == todoId }) ?? (try? env.todos.list()).flatMap({ $0.first(where: { $0.id == todoId }) }) else {
+            errorBanner = L10n.t("未找到该待办事项", "Todo item not found")
+            return nil
+        }
+        guard let newTaskId = createTask(
+            title: todo.title,
+            parentId: nil,
+            projectId: todo.projectId,
+            status: .active,
+            goal: todo.note
+        ) else {
+            return nil
+        }
+        if closeOriginalTodo {
+            let suffix = L10n.t("已转为任务 \(newTaskId)", "Promoted to task \(newTaskId)")
+            let updatedNote = todo.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? suffix
+                : "\(todo.note)\n\(suffix)"
+            do {
+                _ = try env.todos.updateStatus(id: todo.id, status: .done, note: updatedNote)
+                reloadAll()
+            } catch {
+                errorBanner = error.localizedDescription
+            }
+        }
+        return newTaskId
     }
 
     @discardableResult

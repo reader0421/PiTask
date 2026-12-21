@@ -191,13 +191,14 @@ extension SnapshotManager {
         for todo in todos {
             try db.execute(
                 """
-                INSERT INTO todos (id, title, task_id, project_id, due_at, status, note, actor, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                INSERT INTO todos (id, title, task_id, source_task_id, project_id, due_at, status, note, actor, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 bindings: [
                     .text(todo.id),
                     .text(todo.title),
                     todo.taskId.map { .text($0) } ?? .null,
+                    todo.sourceTaskId.map { .text($0) } ?? .null,
                     .text(todo.projectId),
                     .text(todo.dueAt),
                     .text(todo.status),

@@ -119,21 +119,22 @@ extension MCPServer {
         // Todos
         toolSpec(
             name: "pitask_list_todos",
-            description: "List cross-task or per-task todos.",
-            properties: ["task_id": "string", "project_id": "string", "status": "string"],
+            description: "List task, project-backlog, or standalone todos. Pass task_id='*' for all tasks, project_id (slug or ID), or unassigned_only=true for todos not bound to any task.",
+            properties: ["task_id": "string", "project_id": "string", "status": "string", "unassigned_only": "boolean"],
             enums: ["status": ["open", "done", "dismissed"]]
         ),
         toolSpec(
             name: "pitask_add_todo",
-            description: "Create a todo reminder (optionally bound to a task or project).",
+            description: "Create a todo reminder. Use scope='project' (with project_id slug or ID) for project-level tech debt or follow-ups discovered during a release/archive that are unrelated to the closing task; this leaves task_id unset and records source_task_id automatically. Use scope='standalone' for global todos, or scope='task' (default) for active task follow-ups.",
             required: ["title"],
-            properties: ["title": "string", "task_id": "string", "project_id": "string", "due_at": "string", "note": "string"]
+            properties: ["title": "string", "scope": "string", "task_id": "string", "project_id": "string", "source_task_id": "string", "due_at": "string", "note": "string"],
+            enums: ["scope": ["task", "project", "standalone"]]
         ),
         toolSpec(
             name: "pitask_update_todo",
-            description: "Update todo status (open, done, dismissed) and optional note.",
-            required: ["todo_id", "status"],
-            properties: ["todo_id": "string", "status": "string", "note": "string"],
+            description: "Update a todo's status, title, note, due_at, project_id, or task_id. Pass task_id='none' to detach from a task into the project backlog (automatically preserving source_task_id), or pass another task_id to reassign/escalate it.",
+            required: ["todo_id"],
+            properties: ["todo_id": "string", "status": "string", "title": "string", "note": "string", "due_at": "string", "task_id": "string", "project_id": "string"],
             enums: ["status": ["open", "done", "dismissed"]]
         ),
 

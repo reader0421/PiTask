@@ -7,6 +7,13 @@ struct GlobalTodosPoolView: View {
     @Bindable var appState: PiTaskAppState
     let onJumpToTask: (String) -> Void
 
+    enum ScopeFilter: String, CaseIterable {
+        case all
+        case projectBacklog
+        case staleClosedTask
+    }
+
+    @State private var selectedScope: ScopeFilter = .all
     @State private var selectedBucket: TodoDueBucket? = nil
     @State private var selectedProjectFilter = "" // "" = all, "__standalone__" = no project, else projectId
     @State private var showClosed = false
@@ -26,6 +33,11 @@ struct GlobalTodosPoolView: View {
         Dictionary(uniqueKeysWithValues: appState.allTasks.map { ($0.id, $0) })
     }
 
+    private func isBoundToClosedTask(_ todo: TodoRecord) -> Bool {
+        guard let tid = todo.taskId, !tid.isEmpty, let task = taskByID[tid] else { return false }
+        return task.status == .done || task.status == .archived
+    }
+
     private var projectFilteredTodos: [TodoRecord] {
         appState.allTodos.filter { todo in
             if selectedProjectFilter == "__standalone__" {
@@ -38,13 +50,33 @@ struct GlobalTodosPoolView: View {
         }
     }
 
+    private var projectBacklogOpenCount: Int {
+        projectFilteredTodos.filter { $0.status == .open && ($0.taskId?.isEmpty ?? true) }.count
+    }
+
+    private var staleOpenTodos: [TodoRecord] {
+        projectFilteredTodos.filter { $0.status == .open && isBoundToClosedTask($0) }
+    }
+
+    private var scopedTodos: [TodoRecord] {
+        switch selectedScope {
+        case .all:
+            return projectFilteredTodos
+        case .projectBacklog:
+            return projectFilteredTodos.filter { $0.taskId?.isEmpty ?? true }
+        case .staleClosedTask:
+            return projectFilteredTodos.filter { $0.status == .open && isBoundToClosedTask($0) }
+        }
+    }
+
     private var openTodos: [TodoRecord] {
-        projectFilteredTodos.filter { $0.status == .open }
+        scopedTodos.filter { $0.status == .open }
     }
 
     private var groupedDisplayedTodos: [(TodoDueBucket, [TodoRecord])] {
-        let base = projectFilteredTodos.filter { todo in
-            guard showClosed || todo.status == .open else { return false }
+        let base = scopedTodos.filter { todo in
+            guard showClosed || todo.status == .open || selectedScope == .staleClosedTask else { return false }
+            if selectedScope == .staleClosedTask && todo.status != .open { return false }
             if let selectedBucket {
                 return todo.dueBucket == selectedBucket
             }
@@ -78,6 +110,40 @@ struct GlobalTodosPoolView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 12)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t("归属视角", "Scope"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+
+                    bucketFilterButton(
+                        title: L10n.t("全部归属", "All Scopes"),
+                        count: projectFilteredTodos.filter { $0.status == .open }.count,
+                        color: PiTaskModuleAccent.task.color,
+                        isSelected: selectedScope == .all
+                    ) { selectedScope = .all }
+
+                    bucketFilterButton(
+                        title: L10n.t("项目待办（未立项）", "Project Backlog"),
+                        count: projectBacklogOpenCount,
+                        color: PiTaskTheme.infoColor,
+                        isSelected: selectedScope == .projectBacklog
+                    ) { selectedScope = .projectBacklog }
+
+                    if !staleOpenTodos.isEmpty || selectedScope == .staleClosedTask {
+                        bucketFilterButton(
+                            title: L10n.t("已滞留（旧任务已关）", "Stale (Closed Task)"),
+                            count: staleOpenTodos.count,
+                            color: PiTaskTheme.warnColor,
+                            isSelected: selectedScope == .staleClosedTask
+                        ) { selectedScope = .staleClosedTask }
+                    }
+                }
+                .padding(.horizontal, 10)
+
+                Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+                    .padding(.horizontal, 10)
 
                 VStack(spacing: 5) {
                     bucketFilterButton(
@@ -114,6 +180,32 @@ struct GlobalTodosPoolView: View {
             }
         } detail: {
             VStack(alignment: .leading, spacing: 12) {
+                if selectedScope == .staleClosedTask, !staleOpenTodos.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(PiTaskTheme.warnColor)
+                        Text(L10n.t(
+                            "以下 \(staleOpenTodos.count) 条未完成待办仍挂在已完成/已归档的任务上，可一键脱离到各自项目（会保留可点击的出处链接）。",
+                            "\(staleOpenTodos.count) open todo(s) are still attached to done/archived tasks. Detach them to their projects (origin links are preserved)."
+                        ))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                        Spacer()
+                        Button {
+                            appState.detachTodosToProject(ids: staleOpenTodos.map(\.id))
+                        } label: {
+                            Label(L10n.t("批量脱离已完结任务", "Detach All"), systemImage: "arrow.uturn.left.circle")
+                        }
+                        .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskTheme.warnColor))
+                    }
+                    .padding(10)
+                    .background(PiTaskTheme.warnColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(PiTaskTheme.warnColor.opacity(0.28), lineWidth: 1)
+                    )
+                }
+
                 // Quick Add Bar
                 VStack(spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
@@ -223,8 +315,18 @@ struct GlobalTodosPoolView: View {
         if editingTodoId == todo.id {
             TodoInlineEditor(
                 todo: todo,
-                onSave: { title, note, dueAt in
-                    if appState.updateTodo(id: todo.id, title: title, note: note, dueAt: dueAt) {
+                projects: appState.projects,
+                tasks: appState.allTasks,
+                parentTaskId: todo.taskId.flatMap { taskByID[$0]?.parentId },
+                onSave: { title, note, dueAt, projectId, taskId in
+                    if appState.updateTodo(
+                        id: todo.id,
+                        title: title,
+                        note: note,
+                        dueAt: dueAt,
+                        taskId: .some(taskId),
+                        projectId: projectId
+                    ) {
                         editingTodoId = nil
                     }
                 },
@@ -232,6 +334,7 @@ struct GlobalTodosPoolView: View {
             )
         } else {
             let isClosed = todo.status != .open
+            let boundTaskClosed = isBoundToClosedTask(todo)
             HStack(alignment: .top, spacing: 10) {
                 Button {
                     appState.updateTodoStatus(id: todo.id, status: isClosed ? .open : .done)
@@ -267,10 +370,24 @@ struct GlobalTodosPoolView: View {
                             Button {
                                 onJumpToTask(tid)
                             } label: {
-                                let label = taskByID[tid].map { "\($0.title) · \(tid)" } ?? tid
-                                PiTaskStatusBadge(label, tone: .info)
+                                let baseLabel = taskByID[tid].map { "\($0.title) · \(tid)" } ?? tid
+                                let label = boundTaskClosed ? L10n.t("已完结 · \(baseLabel)", "Closed · \(baseLabel)") : baseLabel
+                                PiTaskStatusBadge(label, tone: boundTaskClosed ? .warn : .info)
                             }
                             .buttonStyle(.plain)
+                        }
+                        if let sourceId = todo.sourceTaskId, !sourceId.isEmpty, sourceId != todo.taskId {
+                            Button {
+                                onJumpToTask(sourceId)
+                            } label: {
+                                let sourceTitle = taskByID[sourceId]?.title ?? sourceId
+                                Text(L10n.t("源自：\(sourceTitle)", "From: \(sourceTitle)"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.tertiary)
+                                    .underline()
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.t("点击查看发现该待办的原任务（\(sourceId)）", "Jump to origin task (\(sourceId))"))
                         }
                         if !todo.projectId.isEmpty,
                            let proj = appState.projects.first(where: { $0.id == todo.projectId || $0.slug == todo.projectId })
@@ -286,6 +403,33 @@ struct GlobalTodosPoolView: View {
                 }
 
                 HStack(spacing: 6) {
+                    if !isClosed {
+                        if let tid = todo.taskId, !tid.isEmpty {
+                            Button {
+                                appState.detachTodoToProject(id: todo.id)
+                            } label: {
+                                Label(
+                                    boundTaskClosed
+                                        ? L10n.t("脱离旧任务", "Detach")
+                                        : L10n.t("脱离任务", "Detach"),
+                                    systemImage: "arrow.uturn.left.circle"
+                                )
+                            }
+                            .buttonStyle(PiTaskGhostButtonStyle())
+                            .help(L10n.t("解除与当前任务的绑定，转入项目待办池（保留出处链接）", "Detach from task into project backlog (preserves origin link)"))
+                        } else {
+                            Button {
+                                if let newId = appState.promoteTodoToTask(todoId: todo.id) {
+                                    onJumpToTask(newId)
+                                }
+                            } label: {
+                                Label(L10n.t("转为任务", "To Task"), systemImage: "arrow.up.right.square")
+                            }
+                            .buttonStyle(PiTaskGhostButtonStyle())
+                            .help(L10n.t("以该待办创建正式新任务，并将本条标记为已完成", "Create a new task from this todo and mark it done"))
+                        }
+                    }
+
                     Button {
                         editingTodoId = todo.id
                     } label: {

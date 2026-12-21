@@ -272,6 +272,9 @@ struct TaskWorkspaceWindowView: View {
         .sheet(item: $promotion) { session in
             SessionPromotionSheet(appState: appState, session: session)
         }
+        .sheet(item: $appState.pendingTaskCloseTriage) { pending in
+            TaskCloseTodoTriageSheet(appState: appState, pending: pending)
+        }
         .onChange(of: appState.requestedInspectorFileURL) { _, newURL in
             if newURL != nil, !showInspector {
                 withAnimation(.easeInOut(duration: 0.16)) {

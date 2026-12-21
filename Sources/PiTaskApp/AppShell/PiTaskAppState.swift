@@ -22,6 +22,12 @@ public enum TaskStatusFilter: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
+public struct PendingTaskCloseTriage: Identifiable, Sendable, Equatable {
+    public let id = UUID()
+    public let taskId: String
+    public let targetStatus: TaskStatus
+}
+
 public enum ProjectFilter: Hashable {
     case all
     case none
@@ -61,6 +67,7 @@ public final class PiTaskAppState {
     var recentProjectIds = UserDefaults.standard.stringArray(forKey: "PiTask.recentProjects") ?? []
     var referencedProjectIds: [String] = []
     var promotionRequestId: String?
+    public var pendingTaskCloseTriage: PendingTaskCloseTriage?
     var pendingSessionPromotions = Set<String>()
     var changingSessions = Set<String>()
     var pendingTemporaryPrompts = Set<String>()
@@ -521,7 +528,15 @@ public final class PiTaskAppState {
         }
     }
 
-    public func updateTaskStatus(taskId: String, status: TaskStatus) {
+    public func updateTaskStatus(taskId: String, status: TaskStatus, bypassTodoTriage: Bool = false) {
+        if !bypassTodoTriage && (status == .done || status == .archived) {
+            let currentStatus = allTasks.first(where: { $0.id == taskId })?.status
+            let hasOpenTodos = allTodos.contains(where: { $0.taskId == taskId && $0.status == .open })
+            if currentStatus != status && hasOpenTodos {
+                pendingTaskCloseTriage = PendingTaskCloseTriage(taskId: taskId, targetStatus: status)
+                return
+            }
+        }
         do {
             _ = try env.tasks.updateTask(taskId, status: status)
             reloadAll()

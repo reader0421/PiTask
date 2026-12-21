@@ -114,6 +114,7 @@ public struct TodoSnapshotItem: Codable, Sendable, Equatable {
     public var id: String
     public var title: String
     public var taskId: String?
+    public var sourceTaskId: String?
     public var projectId: String
     public var dueAt: String
     public var status: String
@@ -126,6 +127,7 @@ public struct TodoSnapshotItem: Codable, Sendable, Equatable {
         case id
         case title
         case taskId = "task_id"
+        case sourceTaskId = "source_task_id"
         case projectId = "project_id"
         case dueAt = "due_at"
         case status
@@ -493,6 +495,7 @@ public final class SnapshotManager: Sendable {
                 id: try row.string("id"),
                 title: try row.string("title"),
                 taskId: try row.optionalString("task_id"),
+                sourceTaskId: try row.optionalString("source_task_id"),
                 projectId: try row.string("project_id"),
                 dueAt: try row.string("due_at"),
                 status: try row.string("status"),

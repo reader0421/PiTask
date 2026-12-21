@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 11
+    public static let currentVersion: Int32 = 12
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -145,6 +145,17 @@ public enum PiTaskSchema {
                 }
                 try db.execute("PRAGMA user_version = 11;")
             }
+            current = 11
+        }
+        if current < 12 {
+            try db.inTransaction {
+                guard try db.userVersion() < 12 else { return }
+                let todoCols = try db.query("PRAGMA table_info(todos)").map { try $0.string("name") }
+                if !todoCols.contains("source_task_id") {
+                    try db.execute("ALTER TABLE todos ADD COLUMN source_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL;")
+                }
+                try db.execute("PRAGMA user_version = 12;")
+            }
         }
     }
 
@@ -282,6 +293,7 @@ public enum PiTaskSchema {
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        source_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
         project_id TEXT NOT NULL DEFAULT '',
         due_at TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL CHECK (status IN ('open', 'done', 'dismissed')),

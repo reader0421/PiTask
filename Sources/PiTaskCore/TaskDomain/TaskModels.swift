@@ -316,6 +316,7 @@ public struct TodoRecord: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var title: String
     public var taskId: String?
+    public var sourceTaskId: String?
     public var projectId: String
     public var dueAt: String
     public var status: TodoStatus
@@ -323,6 +324,32 @@ public struct TodoRecord: Codable, Sendable, Equatable, Identifiable {
     public var actor: String
     public var createdAt: String
     public var updatedAt: String
+
+    public init(
+        id: String,
+        title: String,
+        taskId: String?,
+        sourceTaskId: String? = nil,
+        projectId: String,
+        dueAt: String,
+        status: TodoStatus,
+        note: String,
+        actor: String,
+        createdAt: String,
+        updatedAt: String
+    ) {
+        self.id = id
+        self.title = title
+        self.taskId = taskId
+        self.sourceTaskId = sourceTaskId
+        self.projectId = projectId
+        self.dueAt = dueAt
+        self.status = status
+        self.note = note
+        self.actor = actor
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
 
     public var dueBucket: TodoDueBucket {
         if status != .open { return .closed }
@@ -366,6 +393,7 @@ public struct TodoRecord: Codable, Sendable, Equatable, Identifiable {
         case id
         case title
         case taskId = "task_id"
+        case sourceTaskId = "source_task_id"
         case projectId = "project_id"
         case dueAt = "due_at"
         case status

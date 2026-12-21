@@ -347,14 +347,21 @@ struct PiTaskCLI {
             pitask todo add — Add a todo item
 
             Usage:
-              pitask todo add [--title <title> | <title>] [--task <task-id>] [--project <project-id>] [--due <iso>] [--note <text>] [--json]
+              pitask todo add [--title <title> | <title>] [--task <task-id|none>] [--project <slug|id|none>] [--source-task <task-id>] [--due <iso>] [--note <text>] [--json]
             """)
         case ("todo", "list"):
             print("""
             pitask todo list — List todo items
 
             Usage:
-              pitask todo list [--task <task-id>] [--project <project-id>] [--status open|done|dismissed] [--json]
+              pitask todo list [--task <task-id>] [--project <slug|id>] [--status open|done|dismissed] [--unassigned] [--json]
+            """)
+        case ("todo", "update"):
+            print("""
+            pitask todo update — Update todo fields or reassign task/project ownership
+
+            Usage:
+              pitask todo update <todo-id> [--title <title>] [--status open|done|dismissed] [--task <task-id|none>] [--project <slug|id|none>] [--due <iso|none>] [--note <text>] [--json]
             """)
         case ("todo", "done"), ("todo", "dismiss"):
             print("""
@@ -365,11 +372,12 @@ struct PiTaskCLI {
             """)
         case ("todo", _):
             print("""
-            pitask todo — Manage task & global todos
+            pitask todo — Manage task, project-backlog & standalone todos
 
             Subcommands:
-              pitask todo list [--task <task-id>] [--project <project-id>] [--status open|done|dismissed] [--json]
-              pitask todo add [--title <title> | <title>] [--task <task-id>] [--project <project-id>] [--due <iso>] [--note <text>] [--json]
+              pitask todo list [--task <task-id>] [--project <slug|id>] [--status open|done|dismissed] [--unassigned] [--json]
+              pitask todo add [--title <title> | <title>] [--task <task-id|none>] [--project <slug|id|none>] [--source-task <task-id>] [--due <iso>] [--note <text>] [--json]
+              pitask todo update <todo-id> [--title <title>] [--status open|done|dismissed] [--task <task-id|none>] [--project <slug|id|none>] [--due <iso|none>] [--note <text>] [--json]
               pitask todo done <todo-id> [--note <text>] [--json]
               pitask todo dismiss <todo-id> [--note <text>] [--json]
             """)
@@ -455,7 +463,7 @@ struct PiTaskCLI {
           pitask milestone list|add|update|dep-add|dep-remove [--json]
           pitask checkpoint list|add <task-id> --summary "..." [--level ok|warn|error] [--pct 0..100] [--json]
           pitask inbox list|send|ack [--json]
-          pitask todo list|add|done|dismiss [--json]
+          pitask todo list|add|update|done|dismiss [--json]
           pitask list create|show|items|upsert|archive|stats [--json]
           pitask secret request|status|list|set|exec|extend|delete|clean [--json]
           pitask job list|add|run-now|pause|resume|runs [--json]

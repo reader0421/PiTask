@@ -929,32 +929,76 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_todo",
     label: "PiTask Todo",
-    description: "List, add, complete, or dismiss todos bound to the current task (or across all tasks when all_tasks=true).",
+    description:
+      "List, add, update, complete, or dismiss todos. For action='add', use scope='project' (with project_id slug or ID) for project-level tech debt/follow-ups unrelated to the current closing task so task_id stays unset and source_task_id records origin; use scope='standalone' for global todos or scope='task' (default) for active task follow-ups. For action='update', pass task_id='none' to detach a todo into the project backlog while preserving source_task_id.",
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "add", "done", "dismiss"] },
-        title: { type: "string", description: "Todo title (required when action=add)" },
-        todo_id: { type: "string", description: "Todo ID (required when action=done or dismiss)" },
-        status: { type: "string", enum: ["open", "done", "dismissed"], description: "Optional status filter for action=list" },
-        due: { type: "string", description: "Optional due date/time string for action=add" },
-        note: { type: "string", description: "Optional note for add/done/dismiss" },
+        action: { type: "string", enum: ["list", "add", "update", "done", "dismiss"] },
+        title: { type: "string", description: "Todo title (required for add, optional for update)" },
+        todo_id: { type: "string", description: "Todo ID (required for update, done, or dismiss)" },
+        scope: { type: "string", enum: ["task", "project", "standalone"], description: "Ownership scope for action=add (default 'task')" },
+        task_id: { type: "string", description: "Target task ID, or 'none' to detach into project backlog" },
+        project_id: { type: "string", description: "Project slug or ID, or 'none' to clear project on update" },
+        status: { type: "string", enum: ["open", "done", "dismissed"], description: "Status filter for list or new status for update" },
+        due: { type: "string", description: "Optional due date/time string for add/update" },
+        note: { type: "string", description: "Optional note for add/update/done/dismiss" },
         all_tasks: { type: "boolean", description: "When action=list, list todos across all tasks instead of only the current task" },
+        unassigned_only: { type: "boolean", description: "When action=list, return only project-backlog / standalone todos not bound to any task" },
       },
       required: ["action"],
     },
     async execute(_id: string, params: any) {
       if (params.action === "list") {
         const args = ["todo", "list"];
-        if (!params.all_tasks) args.push("--task", PITASK_TASK_ID);
+        if (params.unassigned_only) {
+          args.push("--unassigned");
+        } else if (params.task_id) {
+          if (params.task_id !== "*" && String(params.task_id).toLowerCase() !== "all") {
+            args.push("--task", params.task_id);
+          }
+        } else if (!params.all_tasks && !params.project_id) {
+          args.push("--task", PITASK_TASK_ID);
+        }
+        if (params.project_id) args.push("--project", params.project_id);
         if (params.status) args.push("--status", params.status);
         return textResult(await runPiTask(args));
       }
       if (params.action === "add") {
-        const args = ["todo", "add", "--title", params.title, "--task", PITASK_TASK_ID];
-        if (PITASK_PROJECT_ID) args.push("--project", PITASK_PROJECT_ID);
+        const args = ["todo", "add", "--title", params.title];
+        const scope = typeof params.scope === "string" ? params.scope.toLowerCase() : "task";
+        const requestedTask = typeof params.task_id === "string" ? params.task_id.trim() : "";
+        const isDetach = requestedTask.toLowerCase() === "none" || requestedTask.toLowerCase() === "null";
+        if (scope === "project" || (scope === "task" && isDetach)) {
+          args.push("--task", "none");
+          const proj = params.project_id || PITASK_PROJECT_ID;
+          if (proj) args.push("--project", proj);
+          if (PITASK_TASK_ID) args.push("--source-task", PITASK_TASK_ID);
+        } else if (scope === "standalone") {
+          args.push("--task", "none");
+          if (params.project_id) args.push("--project", params.project_id);
+          if (PITASK_TASK_ID) args.push("--source-task", PITASK_TASK_ID);
+        } else {
+          const targetTask = requestedTask || PITASK_TASK_ID;
+          if (targetTask) args.push("--task", targetTask);
+          const proj = params.project_id || (targetTask === PITASK_TASK_ID ? PITASK_PROJECT_ID : "");
+          if (proj) args.push("--project", proj);
+          if (targetTask && PITASK_TASK_ID && targetTask !== PITASK_TASK_ID) {
+            args.push("--source-task", PITASK_TASK_ID);
+          }
+        }
         if (params.due) args.push("--due", params.due);
         if (params.note) args.push("--note", params.note);
+        return textResult(await runPiTask(args));
+      }
+      if (params.action === "update") {
+        const args = ["todo", "update", params.todo_id];
+        if (params.title !== undefined) args.push("--title", params.title);
+        if (params.status !== undefined) args.push("--status", params.status);
+        if (params.task_id !== undefined) args.push("--task", params.task_id);
+        if (params.project_id !== undefined) args.push("--project", params.project_id);
+        if (params.due !== undefined) args.push("--due", params.due);
+        if (params.note !== undefined) args.push("--note", params.note);
         return textResult(await runPiTask(args));
       }
       const args = ["todo", params.action, params.todo_id];

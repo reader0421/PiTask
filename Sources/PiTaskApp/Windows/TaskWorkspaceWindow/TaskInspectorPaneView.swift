@@ -1287,17 +1287,59 @@ struct TaskInspectorPaneView: View {
         }
 
         if !taskTodos.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                PiTaskSegmentedBar(
-                    selection: $todoFilter,
-                    items: [
-                        PiTaskSegmentedItem(InspectorTodoFilter.all, title: L10n.t("全部", "All"), badge: "\(taskTodos.count)"),
-                        PiTaskSegmentedItem(InspectorTodoFilter.open, title: L10n.t("未完成", "Open"), badge: openCount > 0 ? "\(openCount)" : nil),
-                        PiTaskSegmentedItem(InspectorTodoFilter.done, title: L10n.t("已完成", "Done"), badge: doneCount > 0 ? "\(doneCount)" : nil),
-                        PiTaskSegmentedItem(InspectorTodoFilter.dismissed, title: L10n.t("已取消", "Dismissed"), badge: dismissedCount > 0 ? "\(dismissedCount)" : nil),
-                    ],
-                    compact: true
-                )
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    PiTaskSegmentedBar(
+                        selection: $todoFilter,
+                        items: [
+                            PiTaskSegmentedItem(InspectorTodoFilter.all, title: L10n.t("全部", "All"), badge: "\(taskTodos.count)"),
+                            PiTaskSegmentedItem(InspectorTodoFilter.open, title: L10n.t("未完成", "Open"), badge: openCount > 0 ? "\(openCount)" : nil),
+                            PiTaskSegmentedItem(InspectorTodoFilter.done, title: L10n.t("已完成", "Done"), badge: doneCount > 0 ? "\(doneCount)" : nil),
+                            PiTaskSegmentedItem(InspectorTodoFilter.dismissed, title: L10n.t("已取消", "Dismissed"), badge: dismissedCount > 0 ? "\(dismissedCount)" : nil),
+                        ],
+                        compact: true
+                    )
+                }
+
+                if openCount > 0 {
+                    Menu {
+                        let projName = brief.project?.name
+                        Button {
+                            appState.triageTaskTodos(
+                                fromTaskId: brief.task.id,
+                                action: .moveToProject,
+                                targetProjectId: brief.task.projectId
+                            )
+                        } label: {
+                            Label(
+                                projName.map { L10n.t("全部转为「\($0)」项目待办", "Move All to \"\($0)\" Backlog") }
+                                    ?? L10n.t("全部脱离任务（转为独立待办）", "Detach All (Standalone)"),
+                                systemImage: "folder.badge.plus"
+                            )
+                        }
+                        if let parentId = brief.task.parentId, !parentId.isEmpty {
+                            let parentTitle = appState.allTasks.first(where: { $0.id == parentId })?.title ?? parentId
+                            Button {
+                                appState.triageTaskTodos(
+                                    fromTaskId: brief.task.id,
+                                    action: .moveToTask,
+                                    targetTaskId: parentId
+                                )
+                            } label: {
+                                Label(
+                                    L10n.t("全部上移至父任务（\(parentTitle)）", "Move All to Parent (\(parentTitle))"),
+                                    systemImage: "arrow.up.to.line"
+                                )
+                            }
+                        }
+                    } label: {
+                        Label(L10n.t("整理", "Triage"), systemImage: "tray.and.arrow.up")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(L10n.t("批量将未完成待办转为项目待办或上移至父任务（保留出处链接）", "Batch move open todos to project backlog or parent task"))
+                }
             }
         }
 
@@ -1315,8 +1357,18 @@ struct TaskInspectorPaneView: View {
                 if editingTodoId == td.id {
                     TodoInlineEditor(
                         todo: td,
-                        onSave: { title, note, dueAt in
-                            if appState.updateTodo(id: td.id, title: title, note: note, dueAt: dueAt) {
+                        projects: appState.projects,
+                        tasks: appState.allTasks,
+                        parentTaskId: brief.task.parentId,
+                        onSave: { title, note, dueAt, projectId, taskId in
+                            if appState.updateTodo(
+                                id: td.id,
+                                title: title,
+                                note: note,
+                                dueAt: dueAt,
+                                taskId: .some(taskId),
+                                projectId: projectId
+                            ) {
                                 editingTodoId = nil
                             }
                         },
@@ -1363,6 +1415,19 @@ struct TaskInspectorPaneView: View {
                                         .font(.system(size: 10, design: .monospaced))
                                         .foregroundStyle(.tertiary)
                                 }
+                                if let sourceId = td.sourceTaskId, !sourceId.isEmpty, sourceId != td.taskId {
+                                    Button {
+                                        appState.selectedTaskId = sourceId
+                                    } label: {
+                                        let sourceTitle = appState.allTasks.first(where: { $0.id == sourceId })?.title ?? sourceId
+                                        Text(L10n.t("源自：\(sourceTitle)", "From: \(sourceTitle)"))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.tertiary)
+                                            .underline()
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(L10n.t("点击查看发现该待办的原任务（\(sourceId)）", "Jump to origin task (\(sourceId))"))
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1372,6 +1437,18 @@ struct TaskInspectorPaneView: View {
                         }
 
                         HStack(spacing: 6) {
+                            if td.status == .open {
+                                Button {
+                                    appState.detachTodoToProject(id: td.id)
+                                } label: {
+                                    Image(systemName: "arrow.uturn.left.circle")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(L10n.t("脱离任务，转入项目待办池（保留出处链接）", "Detach into project backlog (preserves origin link)"))
+                            }
+
                             Button {
                                 editingTodoId = td.id
                             } label: {

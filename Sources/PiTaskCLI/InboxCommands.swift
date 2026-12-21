@@ -140,6 +140,29 @@ enum InboxCommands {
     static func handleTodo(_ parsed: ParsedArgs, env: PiTaskEnvironment) throws {
         let sub = try parsed.requirePositional(1, label: "subcommand")
 
+        func resolveProjectId(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                return ""
+            }
+            if let project = try? env.projects.resolveProject(trimmed, includeArchived: true) {
+                return project.id
+            }
+            return trimmed
+        }
+
+        func normalizeTaskArg(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                return nil
+            }
+            return trimmed
+        }
+
         switch sub {
         case "list":
             let status = try parsed.option("status").map { raw -> TodoStatus in
@@ -148,10 +171,13 @@ enum InboxCommands {
                 }
                 return s
             }
+            let unassignedOnly = parsed.hasFlag("unassigned")
+            let projectOpt = resolveProjectId(parsed.option("project"))
             let todos = try env.todos.list(
-                taskId: parsed.option("task"),
-                projectId: parsed.option("project"),
-                status: status
+                taskId: unassignedOnly ? nil : normalizeTaskArg(parsed.option("task")),
+                projectId: projectOpt,
+                status: status,
+                unassignedTaskOnly: unassignedOnly
             )
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(todos)
@@ -165,10 +191,14 @@ enum InboxCommands {
 
         case "add":
             let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
+            let taskId = normalizeTaskArg(parsed.option("task"))
+            let projectId = resolveProjectId(parsed.option("project")) ?? ""
+            let sourceTaskId = normalizeTaskArg(parsed.option("source-task"))
             let todo = try env.todos.add(
                 title: title,
-                taskId: parsed.option("task"),
-                projectId: parsed.option("project") ?? "",
+                taskId: taskId,
+                sourceTaskId: sourceTaskId,
+                projectId: projectId,
                 dueAt: parsed.option("due") ?? "",
                 note: parsed.option("note") ?? "",
                 actor: parsed.option("actor") ?? "cli"
@@ -178,6 +208,42 @@ enum InboxCommands {
                 try CLIOutput.printJSON(todo)
             } else {
                 print("Added todo \(todo.id): \(todo.title)")
+            }
+
+        case "update":
+            let id = try parsed.requirePositional(2, label: "todo-id")
+            let status = try parsed.option("status").map { raw -> TodoStatus in
+                guard let s = TodoStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid todo status '\(raw)'.")
+                }
+                return s
+            }
+            let taskUpdate: String?? = parsed.option("task").map { raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                    return nil
+                }
+                return trimmed
+            }
+            let projectUpdate: String? = resolveProjectId(parsed.option("project"))
+            let dueUpdate: String? = parsed.option("due").map { raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (trimmed.lowercased() == "none" || trimmed.lowercased() == "null") ? "" : trimmed
+            }
+            let todo = try env.todos.update(
+                id: id,
+                title: parsed.option("title"),
+                note: parsed.option("note"),
+                dueAt: dueUpdate,
+                status: status,
+                taskId: taskUpdate,
+                projectId: projectUpdate
+            )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(todo)
+            } else {
+                print("Updated todo \(todo.id): \(todo.title)")
             }
 
         case "done":

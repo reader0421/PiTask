@@ -814,4 +814,128 @@ struct PiTaskM4InteropTests {
         #expect(PiTaskURLRoute.parse(URL(string: "pitask://scheduler")!) == .scheduler)
         #expect(PiTaskURLRoute.parse(URL(string: "https://example.com")!) == nil)
     }
+
+    @Test("Decoupled todos preserve structured source_task_id across moves, triage, MCP, and snapshot restore")
+    func decoupledTodoOwnershipProvenanceTriageAndLegacySnapshot() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(try env.db.userVersion() == PiTaskSchema.currentVersion)
+        #expect(PiTaskSchema.currentVersion == 12)
+
+        let project = try env.projects.create(slug: "demo-app", name: "Demo App")
+        let parent = try env.tasks.createTask(id: "T-PARENT", title: "Parent Program")
+        let child = try env.tasks.createTask(id: "T-CHILD", title: "Release Bundle", parentId: parent.id, projectId: project.id)
+
+        // 1. Move child -> parent -> detach to project backlog: source_task_id stays T-CHILD
+        let created = try env.todos.add(title: "Refactor upload queue", taskId: child.id, projectId: project.id)
+        #expect(created.sourceTaskId == nil)
+
+        let movedToParent = try env.todos.update(id: created.id, taskId: .some(parent.id))
+        #expect(movedToParent.taskId == parent.id)
+        #expect(movedToParent.sourceTaskId == child.id)
+
+        let detached = try env.todos.update(id: created.id, taskId: .some(nil))
+        #expect(detached.taskId == nil)
+        #expect(detached.projectId == project.id)
+        #expect(detached.sourceTaskId == child.id)
+
+        // 2. Batch triage affects only open todos, fills empty project_id, keeps existing project_id
+        let openWithEmptyProj = try env.todos.add(title: "Fix retry backoff", taskId: child.id, projectId: "")
+        let alreadyDone = try env.todos.add(title: "Already shipped note", taskId: child.id, projectId: project.id)
+        try env.todos.updateStatus(id: alreadyDone.id, status: .done)
+
+        let triaged = try env.todos.triageTaskTodos(
+            fromTaskId: child.id,
+            action: .moveToProject,
+            targetProjectId: project.id
+        )
+        #expect(triaged.count == 1)
+        #expect(triaged.first?.id == openWithEmptyProj.id)
+        #expect(triaged.first?.taskId == nil)
+        #expect(triaged.first?.projectId == project.id)
+        #expect(triaged.first?.sourceTaskId == child.id)
+
+        let stillOnChild = try env.todos.list(taskId: child.id)
+        #expect(stillOnChild.map(\.id) == [alreadyDone.id])
+
+        // 3. Move remaining open todo between tasks via triage
+        let childOpen2 = try env.todos.add(title: "Verify migration metrics", taskId: child.id, projectId: project.id)
+        let escalated = try env.todos.triageTaskTodos(
+            fromTaskId: child.id,
+            action: .moveToTask,
+            targetTaskId: parent.id
+        )
+        #expect(escalated.map(\.id) == [childOpen2.id])
+        #expect(escalated.first?.taskId == parent.id)
+        #expect(escalated.first?.sourceTaskId == child.id)
+
+        // 4. Scoped MCP: scope='project' sets task_id=nil, resolves slug, records source_task_id
+        let scopedServer = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: child.id))
+        let addProjRes = try callMCP(scopedServer, name: "pitask_add_todo", arguments: [
+            "title": .string("Clean legacy API"),
+            "scope": .string("project"),
+            "project_id": .string("demo-app"),
+        ])
+        #expect(!addProjRes.isError)
+        #expect(addProjRes.text.contains("\"task_id\":null") || !addProjRes.text.contains("\"task_id\":\"T-CHILD\""))
+        #expect(addProjRes.text.contains("\"source_task_id\":\"T-CHILD\""))
+        #expect(addProjRes.text.contains("\"project_id\":\"\(project.id)\""))
+
+        // Scoped MCP update without status detaches task_id='none' and preserves source_task_id
+        let mcpTaskTodo = try env.todos.add(title: "Audit cache keys", taskId: child.id, projectId: project.id)
+        let detachRes = try callMCP(scopedServer, name: "pitask_update_todo", arguments: [
+            "todo_id": .string(mcpTaskTodo.id),
+            "task_id": .string("none"),
+        ])
+        #expect(!detachRes.isError)
+        #expect(detachRes.text.contains("\"source_task_id\":\"T-CHILD\""))
+        #expect(detachRes.text.contains("\"status\":\"open\""))
+
+        let unassignedRes = try callMCP(scopedServer, name: "pitask_list_todos", arguments: [
+            "project_id": .string("demo-app"),
+            "unassigned_only": .bool(true),
+        ])
+        #expect(!unassignedRes.isError)
+        #expect(unassignedRes.text.contains("Clean legacy API"))
+        #expect(unassignedRes.text.contains("Audit cache keys"))
+        #expect(!unassignedRes.text.contains("Verify migration metrics"))
+
+        // 5. Snapshot round-trip preserves source_task_id
+        let report = try env.snapshots.rebuild(into: env.db)
+        #expect(report.todos >= 5)
+        let rebuiltDetached = try env.todos.list(unassignedTaskOnly: true).first(where: { $0.id == created.id })
+        #expect(rebuiltDetached?.sourceTaskId == child.id)
+        #expect(rebuiltDetached?.projectId == project.id)
+
+        // 6. Legacy todos.json without source_task_id still decodes cleanly
+        let legacyJSON = """
+        {
+          "schema_version": 1,
+          "items": [
+            {
+              "id": "TD-LEGACY1",
+              "title": "Legacy item",
+              "task_id": null,
+              "project_id": "\(project.id)",
+              "due_at": "",
+              "status": "open",
+              "note": "",
+              "actor": "cli",
+              "created_at": "2026-12-01T00:00:00Z",
+              "updated_at": "2026-12-01T00:00:00Z"
+            }
+          ]
+        }
+        """
+        try legacyJSON.write(
+            to: env.paths.snapshotsDir.appendingPathComponent("todos.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        _ = try env.snapshots.rebuild(into: env.db)
+        let legacyLoaded = try env.todos.list().first(where: { $0.id == "TD-LEGACY1" })
+        #expect(legacyLoaded?.title == "Legacy item")
+        #expect(legacyLoaded?.sourceTaskId == nil)
+    }
 }
