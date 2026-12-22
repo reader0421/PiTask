@@ -56,6 +56,9 @@ struct TaskStreamCenterView: View {
     @State private var visibleRowLimitByTask: [String: Int] = [:]
     @State private var anchoredStartByTask: [String: Int] = [:]
     @State private var latestScrollState: ScrollBottomState?
+    @State private var renderedTaskId: String?
+    @State private var renderRevealTask: Task<Void, Never>?
+    @State private var deferredCapabilitiesTask: Task<Void, Never>?
 
     private let readingColumnMaxWidth: CGFloat = 780
 
@@ -73,6 +76,7 @@ struct TaskStreamCenterView: View {
             composerText = newID.flatMap { draftTextByTask[$0] } ?? ""
             attachedPaths = newID.flatMap { draftAttachmentsByTask[$0] } ?? []
             isComposerIMEComposing = false
+            scheduleTimelineReveal(for: newID)
         }
         .onChange(of: appState.temporarySessions.map(\.id)) { oldIDs, newIDs in
             for removed in Set(oldIDs).subtracting(newIDs) {
@@ -92,6 +96,31 @@ struct TaskStreamCenterView: View {
         }
     }
 
+    private func scheduleTimelineReveal(for targetId: String?) {
+        renderRevealTask?.cancel()
+        renderRevealTask = nil
+        guard let targetId else {
+            renderedTaskId = nil
+            return
+        }
+        guard renderedTaskId != targetId else { return }
+        renderRevealTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            guard !Task.isCancelled, appState.selectedTaskId == targetId else { return }
+            renderedTaskId = targetId
+        }
+    }
+
+    private func scheduleDeferredCapabilities(for targetId: String) {
+        deferredCapabilitiesTask?.cancel()
+        deferredCapabilitiesTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            guard !Task.isCancelled, appState.selectedTaskId == targetId else { return }
+            appState.loadPiCapabilities(for: targetId)
+            appState.refreshPromptInspectState(for: targetId)
+        }
+    }
+
     @ViewBuilder
     private var streamContent: some View {
         if let taskId = appState.selectedTaskId, let brief = appState.activeBrief {
@@ -99,9 +128,13 @@ struct TaskStreamCenterView: View {
             let timeline = appState.timelineByTask[taskId] ?? []
             let uiRequests = appState.pendingUIRequestsByTask[taskId] ?? []
             let pendingSecrets = appState.pendingSecretSlotsForSelectedTask
-            let anchors = StreamAnchorItem.extract(from: timeline)
+            let isLoadingTimeline = appState.timelineByTask.isLoading(taskId)
+            let isTimelineLoaded = appState.timelineByTask.isLoaded(taskId)
+            let isSwitchingTransition = (renderedTaskId != taskId)
+            let showLoadingState = isSwitchingTransition || ((isLoadingTimeline || !isTimelineLoaded) && timeline.isEmpty)
+            let anchors = showLoadingState ? [] : StreamAnchorItem.extract(from: timeline)
             let hasAnchorRail = anchors.count >= 2
-            let lastContextBoundaryIndex: Int? = timeline.lastIndex { entry in
+            let lastContextBoundaryIndex: Int? = showLoadingState ? nil : timeline.lastIndex { entry in
                 switch entry {
                 case .relayDivider, .compactionDivider: return true
                 default: return false
@@ -113,23 +146,20 @@ struct TaskStreamCenterView: View {
                 ProjectReferenceBar(appState: appState, taskId: taskId, primary: brief.task.projectId)
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-                let rows = StreamTimelineRow.make(from: timeline)
+                let rows = showLoadingState ? [] : StreamTimelineRow.make(from: timeline)
                 let visibleLimit = visibleRowLimitByTask[taskId] ?? StreamTimelineWindow.defaultInitialCount
                 let visibleRange = StreamTimelineWindow.anchoredVisibleRange(
                     totalCount: rows.count,
                     visibleLimit: visibleLimit,
                     anchoredStart: anchoredStartByTask[taskId]
                 )
-                let visibleRows = Array(rows[visibleRange])
-                let hiddenRowCount = visibleRange.lowerBound
-                let liveTopGap: CGFloat = rows.last.map { TimelineHistoryRowsView.isCompactActivityRow($0, in: timeline) ? 6 : 14 } ?? 0
-
-                let isLoadingTimeline = appState.timelineByTask.isLoading(taskId)
-                let isTimelineLoaded = appState.timelineByTask.isLoaded(taskId)
+                let visibleRows = showLoadingState ? [] : Array(rows[visibleRange])
+                let hiddenRowCount = showLoadingState ? 0 : visibleRange.lowerBound
+                let liveTopGap: CGFloat = showLoadingState ? 0 : (rows.last.map { TimelineHistoryRowsView.isCompactActivityRow($0, in: timeline) ? 6 : 14 } ?? 0)
 
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottom) {
-                        if (isLoadingTimeline || !isTimelineLoaded) && timeline.isEmpty {
+                        if showLoadingState {
                             VStack(spacing: 10) {
                                 ProgressView()
                                     .controlSize(.regular)
@@ -143,6 +173,7 @@ struct TaskStreamCenterView: View {
                                 appState.recordStreamDiag("loading_placeholder_appear", taskId: taskId, fields: [
                                     "is_loading": .bool(isLoadingTimeline),
                                     "is_loaded": .bool(isTimelineLoaded),
+                                    "is_switching": .bool(isSwitchingTransition),
                                     "timeline_count": .number(Double(timeline.count)),
                                 ])
                             }
@@ -494,12 +525,11 @@ struct TaskStreamCenterView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { streamPaneWidth = $0 }
             .onAppear {
-                appState.loadPiCapabilities(for: taskId)
-                appState.refreshPromptInspectState(for: taskId)
+                scheduleTimelineReveal(for: taskId)
+                scheduleDeferredCapabilities(for: taskId)
             }
             .onChange(of: taskId) { _, newTaskId in
-                appState.loadPiCapabilities(for: newTaskId)
-                appState.refreshPromptInspectState(for: newTaskId)
+                scheduleDeferredCapabilities(for: newTaskId)
             }
             .sheet(isPresented: $showPromptInspectorSheet) {
                 PromptInspectorSheetView(

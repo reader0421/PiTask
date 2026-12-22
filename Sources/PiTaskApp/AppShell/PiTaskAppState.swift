@@ -87,6 +87,7 @@ public final class PiTaskAppState {
     public var allSubscriptions: [TaskSubscriptionRecord] = []
     public var allTodos: [TodoRecord] = []
     public var allLists: [GlobalListSummary] = []
+    public var allJobs: [JobRecord] = []
     public var lastRefreshedAt: String?
     public var projectFilter: ProjectFilter = .all
     public var statusFilter: TaskStatusFilter = .activeAndTodo
@@ -99,7 +100,6 @@ public final class PiTaskAppState {
                     evictTimeline(oldValue)
                 }
                 if let newId = selectedTaskId {
-                    if isTemporarySession(newId) { touchTemporarySession(newId, message: nil) }
                     recordStreamDiag("task_selected", taskId: newId, fields: [
                         "old_task_id": .string(oldValue ?? ""),
                         "timeline_count": .number(Double(timelineByTask[newId]?.count ?? 0)),
@@ -107,9 +107,7 @@ public final class PiTaskAppState {
                         "is_loading": .bool(timelineByTask.isLoading(newId)),
                     ])
                 }
-                reloadSelectedTaskContext()
-                rememberProjects(referencedProjectIds)
-                presentPendingPromotion()
+                switchSelectedTaskContextImmediately(to: selectedTaskId)
             }
         }
     }
@@ -119,6 +117,7 @@ public final class PiTaskAppState {
     public var activeTaskCheckpoints: [CheckpointRecord] = []
     var listRefreshGeneration: UInt = 0
     @ObservationIgnored var timelineLoads: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var selectedTaskContextLoadTask: Task<Void, Never>?
     @ObservationIgnored public let streamDiagnostics: StreamDiagnosticsLogger
     public internal(set) var timelineByTask = StreamTimelineCache()
     var retryProgressByTask: [String: String] = [:]
@@ -788,7 +787,7 @@ public final class PiTaskAppState {
     }
 
     public func loadPiCapabilities(for taskId: String, force: Bool = false) {
-        let kind = runtime.segmentStore.runtimeKind(for: taskId)
+        let kind = force ? runtime.segmentStore.runtimeKind(for: taskId) : runtimeKind(for: taskId)
         runtimeKindByTask[taskId] = kind
         if selectedTaskId == taskId {
             switch kind {

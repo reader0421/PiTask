@@ -38,6 +38,7 @@ extension PiTaskAppState {
             allSubscriptions = (try? env.subscriptions.list(limit: 500)) ?? []
             allTodos = (try? env.todos.list()) ?? []
             allLists = (try? env.lists.listAll(includeArchived: true)) ?? []
+            allJobs = (try? scheduler.listJobs()) ?? []
             listRefreshGeneration &+= 1
             syncPersistedNeedsReview()
             let rawTree = includeArchived ? fullTree : navigation.tree(includeArchived: false)
@@ -139,7 +140,190 @@ extension PiTaskAppState {
         return (try? runtime.segmentStore.activeSegment(taskId: taskId)?.segmentIndex) ?? 1
     }
 
+    func findTreeNode(id: String, in nodes: [TaskTreeNode]) -> TaskTreeNode? {
+        for node in nodes {
+            if node.task.id == id { return node }
+            if let found = findTreeNode(id: id, in: node.children) { return found }
+        }
+        return nil
+    }
+
+    func makeOptimisticBrief(for taskId: String) -> TaskBrief? {
+        let now = Date()
+        if let session = temporarySessions.first(where: { $0.id == taskId }) {
+            let presentation = TaskRecord(
+                id: session.id,
+                parentId: nil,
+                projectId: "",
+                title: session.title,
+                status: .active,
+                wakePolicy: .manual,
+                path: session.path,
+                archiveNote: "",
+                sortOrder: 0,
+                createdAt: session.createdAt,
+                updatedAt: session.updatedAt
+            )
+            let secrets = allSecretSlots
+                .filter { $0.taskId == nil || $0.taskId?.isEmpty == true || $0.taskId == taskId }
+                .map { $0.aiSafeSummary(asOf: now) }
+            return TaskBrief(
+                task: presentation,
+                taskDir: env.paths.resolveRelativeDataPath(session.path).path,
+                readmeExcerpt: "",
+                project: nil,
+                parent: nil,
+                children: [],
+                milestones: [],
+                recentCheckpoints: [],
+                unreadInbox: [],
+                activeLists: [],
+                openTodos: [],
+                availableSecrets: secrets,
+                activeSegmentIndex: 1,
+                lastHandoffNote: nil,
+                lastHandoff: nil,
+                lastHandoffSource: nil
+            )
+        }
+
+        guard let task = allTasks.first(where: { $0.id == taskId })
+            ?? taskDirectory.first(where: { $0.id == taskId })
+        else {
+            return nil
+        }
+        let matchingPrevious = activeBrief?.task.id == taskId ? activeBrief : nil
+        let projectRef: TaskBriefProjectRef? = {
+            guard !task.projectId.isEmpty,
+                  let proj = projects.first(where: { $0.id == task.projectId || $0.slug == task.projectId })
+            else { return nil }
+            return TaskBriefProjectRef(
+                id: proj.id,
+                slug: proj.slug,
+                name: proj.name,
+                description: proj.description,
+                repositories: proj.repositories.map {
+                    TaskBriefRepoRef(id: $0.id, slug: $0.slug, name: $0.name, path: $0.path)
+                }
+            )
+        }()
+        let parentRef: TaskBriefRelationRef? = {
+            guard let pid = task.parentId, !pid.isEmpty,
+                  let parent = allTasks.first(where: { $0.id == pid }) ?? taskDirectory.first(where: { $0.id == pid })
+            else { return nil }
+            return TaskBriefRelationRef(id: parent.id, title: parent.title, status: parent.status)
+        }()
+        let childRefs = allTasks
+            .filter { $0.parentId == task.id }
+            .map { TaskBriefRelationRef(id: $0.id, title: $0.title, status: $0.status) }
+        let latestCkpt = findTreeNode(id: task.id, in: allTaskTree)?.latestCheckpoint
+        let unreadInbox = allInboxItems.filter { $0.toTaskId == task.id && $0.state == .unread }
+        let openTodos = allTodos.filter { $0.taskId == task.id && $0.status == .open }
+        let activeLists = allLists
+            .filter { $0.list.taskId == task.id && $0.list.state == .active }
+            .map {
+                TaskBriefListSummary(
+                    id: $0.list.id,
+                    key: $0.list.key,
+                    title: $0.list.title,
+                    fields: $0.list.fields,
+                    activeRecordCount: $0.activeRecords
+                )
+            }
+        let secrets = allSecretSlots
+            .filter { slot in
+                let matchesTask = slot.taskId == task.id
+                let noTask = (slot.taskId == nil || slot.taskId?.isEmpty == true)
+                let noProject = (slot.projectId == nil || slot.projectId?.isEmpty == true)
+                let matchesGlobal = noTask && noProject
+                let matchesProject = noTask && !task.projectId.isEmpty && slot.projectId == task.projectId
+                return matchesTask || matchesGlobal || matchesProject
+            }
+            .map { $0.aiSafeSummary(asOf: now) }
+
+        return TaskBrief(
+            task: task,
+            taskDir: env.paths.resolveRelativeDataPath(task.path).path,
+            readmeExcerpt: matchingPrevious?.readmeExcerpt ?? "",
+            project: projectRef,
+            parent: parentRef,
+            children: childRefs,
+            milestones: matchingPrevious?.milestones ?? [],
+            recentCheckpoints: matchingPrevious?.recentCheckpoints ?? (latestCkpt.map { [$0] } ?? []),
+            unreadInbox: unreadInbox,
+            activeLists: activeLists,
+            openTodos: openTodos,
+            availableSecrets: secrets,
+            activeSegmentIndex: matchingPrevious?.activeSegmentIndex ?? 1,
+            lastHandoffNote: matchingPrevious?.lastHandoffNote,
+            lastHandoff: matchingPrevious?.lastHandoff,
+            lastHandoffSource: matchingPrevious?.lastHandoffSource
+        )
+    }
+
+    func switchSelectedTaskContextImmediately(to newTaskId: String?) {
+        selectedTaskContextLoadTask?.cancel()
+        selectedTaskContextLoadTask = nil
+
+        guard let taskId = newTaskId else {
+            activeBrief = nil
+            activeTaskCheckpoints = []
+            referencedProjectIds = []
+            return
+        }
+
+        // Frame 0: zero-I/O optimistic brief so header, sidebar highlight, and loading spinner paint instantly.
+        if let optimistic = makeOptimisticBrief(for: taskId) {
+            activeBrief = optimistic
+            activeTaskCheckpoints = optimistic.recentCheckpoints
+            if let session = temporarySessions.first(where: { $0.id == taskId }) {
+                referencedProjectIds = session.projectIds
+            } else {
+                referencedProjectIds = optimistic.task.projectId.isEmpty ? [] : [optimistic.task.projectId]
+            }
+        }
+
+        selectedTaskContextLoadTask = Task { @MainActor [weak self] in
+            // Yield one 60Hz frame so AppKit commits the selection highlight and loading spinner first.
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            guard let self, !Task.isCancelled, self.selectedTaskId == taskId else { return }
+
+            if self.isTemporarySession(taskId) {
+                self.touchTemporarySession(taskId, message: nil)
+            }
+            self.loadTimelineIfNeeded(taskId)
+
+            let env = self.env
+            let isTemp = self.isTemporarySession(taskId)
+            let loaded: (brief: TaskBrief, extraProjects: [String], checkpoints: [CheckpointRecord])?
+            do {
+                loaded = try await Task.detached(priority: .userInitiated) {
+                    let brief = try env.workspaceBrief(taskId)
+                    let extra = (try? env.sessions.projectIds(for: taskId)) ?? []
+                    let ckpts = isTemp ? [] : ((try? env.tasks.listCheckpoints(taskId: taskId, limit: 500)) ?? brief.recentCheckpoints)
+                    return (brief, extra, ckpts)
+                }.value
+            } catch {
+                guard !Task.isCancelled, self.selectedTaskId == taskId else { return }
+                if self.activeBrief?.task.id != taskId { self.activeBrief = nil }
+                self.errorBanner = error.localizedDescription
+                return
+            }
+
+            guard !Task.isCancelled, self.selectedTaskId == taskId, let loaded else { return }
+            self.selectedTaskContextLoadTask = nil
+            self.activeBrief = loaded.brief
+            self.referencedProjectIds = (loaded.brief.task.projectId.isEmpty ? [] : [loaded.brief.task.projectId])
+                + loaded.extraProjects.filter { $0 != loaded.brief.task.projectId }
+            self.activeTaskCheckpoints = loaded.checkpoints
+            self.rememberProjects(self.referencedProjectIds)
+            self.presentPendingPromotion()
+        }
+    }
+
     public func reloadSelectedTaskContext() {
+        selectedTaskContextLoadTask?.cancel()
+        selectedTaskContextLoadTask = nil
         referencedProjectIds = []
         guard let taskId = selectedTaskId else {
             activeBrief = nil

@@ -5,7 +5,7 @@ import SwiftUI
 
 // MARK: - Task File Tree Model (Ported from Workbench TaskFileExplorerView)
 
-struct TaskFileNode: Identifiable, Hashable {
+struct TaskFileNode: Identifiable, Hashable, Sendable {
     let url: URL
     let name: String
     let relativePath: String

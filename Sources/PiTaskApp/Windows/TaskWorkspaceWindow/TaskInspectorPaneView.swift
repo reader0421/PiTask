@@ -69,6 +69,10 @@ struct TaskInspectorPaneView: View {
     @State private var tab: InspectorTab = .overview
     @State private var fileTreeNodes: [TaskFileNode] = []
     @State private var scannedTaskDir: String = ""
+    @State private var fileScanTask: Task<Void, Never>?
+    @State private var loadedReadmeDir: String = ""
+    @State private var loadedReadmeText: String? = nil
+    @State private var readmeLoadTask: Task<Void, Never>?
     @State private var selectedFileURL: URL?
     @State private var showStandaloneFileTree = true
     @State private var selectedListID: Int64?
@@ -200,6 +204,7 @@ struct TaskInspectorPaneView: View {
             }
             .onAppear {
                 syncFileTreeIfNeeded(taskDir: brief.taskDir)
+                loadReadmeAsync(taskDir: brief.taskDir, force: false)
                 consumeRequestedInspectorFile(taskDir: brief.taskDir)
             }
             .onChange(of: appState.outputRequest, initial: true) { _, request in
@@ -215,12 +220,14 @@ struct TaskInspectorPaneView: View {
                 selectedListID = nil
                 checkpointVisibleLimit = 20
                 syncFileTreeIfNeeded(taskDir: newDir)
+                loadReadmeAsync(taskDir: newDir, force: false)
             }
             .onChange(of: appState.requestedInspectorFileURL) { _, _ in
                 consumeRequestedInspectorFile(taskDir: brief.taskDir)
             }
             .onChange(of: appState.turnEndedCounter) { _, _ in
                 rescanFileTree(taskDir: brief.taskDir)
+                loadReadmeAsync(taskDir: brief.taskDir, force: true)
             }
             .sheet(item: $inboxDraft) { draft in
                 TaskInboxComposeSheet(appState: appState, draft: draft)
@@ -256,14 +263,47 @@ struct TaskInspectorPaneView: View {
     }
 
     private func rescanFileTree(taskDir: String) {
-        if scannedTaskDir != taskDir { selectedFileURL = nil }
-        let dirURL = URL(fileURLWithPath: taskDir, isDirectory: true)
-        if FileManager.default.fileExists(atPath: dirURL.path) {
-            fileTreeNodes = TaskFileNode.scan(rootURL: dirURL)
-        } else {
+        if scannedTaskDir != taskDir {
+            selectedFileURL = nil
             fileTreeNodes = []
         }
-        scannedTaskDir = taskDir
+        fileScanTask?.cancel()
+        let dirURL = URL(fileURLWithPath: taskDir, isDirectory: true)
+        fileScanTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            guard !Task.isCancelled else { return }
+            let nodes = await Task.detached(priority: .utility) {
+                if FileManager.default.fileExists(atPath: dirURL.path) {
+                    return TaskFileNode.scan(rootURL: dirURL)
+                }
+                return []
+            }.value
+            guard !Task.isCancelled else { return }
+            fileTreeNodes = nodes
+            scannedTaskDir = taskDir
+        }
+    }
+
+    private func loadReadmeAsync(taskDir: String, force: Bool) {
+        if !force && loadedReadmeDir == taskDir { return }
+        if loadedReadmeDir != taskDir {
+            loadedReadmeText = nil
+        }
+        readmeLoadTask?.cancel()
+        let readmeURL = URL(fileURLWithPath: taskDir, isDirectory: true).appendingPathComponent("README.md")
+        readmeLoadTask = Task { @MainActor in
+            if !force {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            let content = await Task.detached(priority: .utility) { () -> String? in
+                guard let full = try? String(contentsOf: readmeURL, encoding: .utf8) else { return nil }
+                return String(full.prefix(16_000))
+            }.value
+            guard !Task.isCancelled else { return }
+            loadedReadmeText = content
+            loadedReadmeDir = taskDir
+        }
     }
 
     private func tabBadge(_ item: InspectorTab, brief: TaskBrief) -> String? {
@@ -279,7 +319,7 @@ struct TaskInspectorPaneView: View {
             if active > 0 { return "\(active)" }
             return total > 0 ? "\(total)" : nil
         case .jobs:
-            let taskJobs = ((try? appState.scheduler.listJobs()) ?? []).filter { $0.taskId == brief.task.id }
+            let taskJobs = appState.allJobs.filter { $0.taskId == brief.task.id }
             let active = taskJobs.filter { $0.status == .active }.count
             if active > 0 { return "\(active)" }
             return taskJobs.isEmpty ? nil : "\(taskJobs.count)"
@@ -663,9 +703,10 @@ struct TaskInspectorPaneView: View {
             )
         }
 
-        // Rendered README.md Card
+        // Rendered README.md Card (loaded asynchronously off the main thread)
         let readmeURL = URL(fileURLWithPath: brief.taskDir, isDirectory: true).appendingPathComponent("README.md")
-        let readmeFull = (try? String(contentsOf: readmeURL, encoding: .utf8)) ?? brief.readmeExcerpt
+        let isReadmeLoaded = (loadedReadmeDir == brief.taskDir)
+        let readmeFull = isReadmeLoaded ? (loadedReadmeText ?? brief.readmeExcerpt) : brief.readmeExcerpt
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "doc.richtext")
@@ -693,12 +734,21 @@ struct TaskInspectorPaneView: View {
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-            if readmeFull.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !isReadmeLoaded {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(L10n.t("正在加载文档…", "Loading README…"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
+            } else if readmeFull.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(L10n.t("（暂无内容）", "(Empty)"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
-                StreamingMarkdownView(String(readmeFull.prefix(16_000)))
+                StreamingMarkdownView(readmeFull)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

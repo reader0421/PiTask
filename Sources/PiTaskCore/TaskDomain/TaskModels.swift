@@ -623,6 +623,14 @@ public struct TaskBriefProjectRef: Codable, Sendable, Equatable {
     public var name: String
     public var description: String
     public var repositories: [TaskBriefRepoRef]
+
+    public init(id: String, slug: String, name: String, description: String, repositories: [TaskBriefRepoRef]) {
+        self.id = id
+        self.slug = slug
+        self.name = name
+        self.description = description
+        self.repositories = repositories
+    }
 }
 
 public struct TaskBriefRepoRef: Codable, Sendable, Equatable {
@@ -630,12 +638,25 @@ public struct TaskBriefRepoRef: Codable, Sendable, Equatable {
     public var slug: String
     public var name: String
     public var path: String
+
+    public init(id: String, slug: String, name: String, path: String) {
+        self.id = id
+        self.slug = slug
+        self.name = name
+        self.path = path
+    }
 }
 
 public struct TaskBriefRelationRef: Codable, Sendable, Equatable {
     public var id: String
     public var title: String
     public var status: TaskStatus
+
+    public init(id: String, title: String, status: TaskStatus) {
+        self.id = id
+        self.title = title
+        self.status = status
+    }
 }
 
 public struct TaskBriefListSummary: Codable, Sendable, Equatable {
@@ -644,6 +665,14 @@ public struct TaskBriefListSummary: Codable, Sendable, Equatable {
     public var title: String
     public var fields: [String: ListFieldDefinition]
     public var activeRecordCount: Int
+
+    public init(id: Int64, key: String, title: String, fields: [String: ListFieldDefinition], activeRecordCount: Int) {
+        self.id = id
+        self.key = key
+        self.title = title
+        self.fields = fields
+        self.activeRecordCount = activeRecordCount
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -672,6 +701,42 @@ public struct TaskBrief: Codable, Sendable, Equatable {
     public var lastHandoffNote: String?
     public var lastHandoff: StructuredHandoff?
     public var lastHandoffSource: String?
+
+    public init(
+        task: TaskRecord,
+        taskDir: String,
+        readmeExcerpt: String,
+        project: TaskBriefProjectRef?,
+        parent: TaskBriefRelationRef?,
+        children: [TaskBriefRelationRef],
+        milestones: [MilestoneRecord],
+        recentCheckpoints: [CheckpointRecord],
+        unreadInbox: [InboxMessage],
+        activeLists: [TaskBriefListSummary],
+        openTodos: [TodoRecord],
+        availableSecrets: [EphemeralConfigSummary],
+        activeSegmentIndex: Int,
+        lastHandoffNote: String?,
+        lastHandoff: StructuredHandoff?,
+        lastHandoffSource: String?
+    ) {
+        self.task = task
+        self.taskDir = taskDir
+        self.readmeExcerpt = readmeExcerpt
+        self.project = project
+        self.parent = parent
+        self.children = children
+        self.milestones = milestones
+        self.recentCheckpoints = recentCheckpoints
+        self.unreadInbox = unreadInbox
+        self.activeLists = activeLists
+        self.openTodos = openTodos
+        self.availableSecrets = availableSecrets
+        self.activeSegmentIndex = activeSegmentIndex
+        self.lastHandoffNote = lastHandoffNote
+        self.lastHandoff = lastHandoff
+        self.lastHandoffSource = lastHandoffSource
+    }
 
     enum CodingKeys: String, CodingKey {
         case task
