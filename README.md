@@ -21,8 +21,8 @@ Different AI coding tools excel at different workflows: if you mainly build sing
 **PiTask is built for engineers hitting real friction on multi-repo, multi-day, stateful engineering work:**
 
 - **Full-Stack, Backend & Systems Engineers**
-  - *The pain*: One feature touches 3–4 repos (API, admin UI, mobile, infra). Single-repo tools force constant window switching, messy Git worktrees, or agents dumping scratch scripts and migration logs directly into clean working trees.
-  - *With PiTask*: Bind `0..N` repos under one logical Project, run agents in an isolated task directory, and review all cross-repo diffs in one dedicated Code window.
+  - *The pain*: One feature touches 3–4 repos (API, admin UI, mobile, infra). Single-repo tools force you to open 4–5 heavy IDE windows, constantly `⌘Tab` across desktop clutter, manage messy Git worktrees, or watch agents dump scratch scripts and migration logs into clean repos.
+  - *With PiTask*: Manage all projects (`0..N` repos each) and parallel tasks from **one unified Task Workspace window**, keep agent scratch files isolated from Git trees, and review every repo's diff inside one on-demand Code window.
 - **Heavy [`pi`](https://github.com/earendil-works/pi) Users**
   - *The pain*: You love `pi`'s minimal CLI and `~/.pi` setup, but once a task spans multiple days, terminal scrollback overflows, long-running build/migration logs drown out the conversation, and parallel terminal tabs make it hard to see what is done, blocked, or waiting for input.
   - *With PiTask*: Reuse `~/.pi` (auth, providers, skills, MCP, `AGENTS.md`) with zero reconfiguration inside a lightweight native macOS GUI with structured progress, aggregated live output, and instant attention badges.
@@ -84,7 +84,7 @@ Different AI coding tools excel at different workflows: if you mainly build sing
 
 ## Key Features at a Glance
 
-- **Pure Native macOS Multi-Window App**: Swift 6 + SwiftUI (`macOS 15+`) + system `libsqlite3`. Lightweight memory footprint for daily work; offline Monaco (`WKURLSchemeHandler`) loads only inside the Code Workspace window.
+- **Single Main Workspace + Purpose-Built Singleton Windows**: Built with Swift 6 + SwiftUI (`macOS 15+`) and system `libsqlite3`. Instead of spawning a heavy IDE window for every repository or worktree, **one unified Task Workspace window** coordinates all projects and parallel tasks, while lightweight singleton utility windows (Code Workspace, Live Output, Structured Lists, Ephemeral Secrets, Scheduler) open on demand for multi-monitor setups (with optional pop-out for individual repos, task details, or long Markdown docs). Offline Monaco (`WKURLSchemeHandler`) loads only inside the Code window and unloads when closed.
 - **First-Party Structured Runtimes Only**: Integrates `pi --mode rpc`, Google Antigravity `agy acp --stdio`, and `codex app-server` over structured stdio JSON protocols—zero terminal ANSI scraping or tmux glue.
 - **Zero-Config Native Auth Reuse**: Inherits `~/.pi`, `~/.gemini/antigravity-cli`, and `~/.codex` directly.
 - **Quick Temporary Sessions (`⌘⇧N`)**: Ask ad-hoc questions without picking a project, reference registered projects/tasks/files on demand (`@project:`, `@task:`, `@file:`), and promote to a full persistent task (`⌘⇧P`) whenever the work grows.

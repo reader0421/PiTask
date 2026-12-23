@@ -14,9 +14,10 @@ Sources/
 └── PiTaskApp/            # Native macOS multi-window SwiftUI app + MenuBarExtra
 ```
 
-### Pure Native Shell + On-Demand Offline Monaco
-- `TaskWorkspaceWindow`, `ProjectManagerWindow`, `EphemeralSecretWindow`, `SchedulerWindow`, `GlobalLogsWindow`, and `GlobalListsWindow` are **100% native SwiftUI** (zero `WKWebView` overhead during daily task execution).
-- **Only `CodeWorkspaceWindow`** mounts a local offline Monaco bundle via a custom `WKURLSchemeHandler` (`pitask-monaco://`, zero external network requests). Closing the Code window terminates its WebContent process automatically.
+### Single Main Workspace + Purpose-Built Singleton Windows
+- Instead of opening one heavy IDE window per repository or worktree (which quickly causes window sprawl and high RAM usage), PiTask uses **one unified singleton `TaskWorkspaceWindow`** to manage all projects and parallel tasks.
+- Companion workspaces (`CodeWorkspaceWindow`, `GlobalLogsWindow`, `GlobalListsWindow`, `EphemeralSecretWindow`, `SchedulerWindow`, `ProjectManagerWindow`) are **purpose-built singleton windows** designed for multi-monitor workflows—open only when needed, with optional pop-out windows for individual repositories (`code-repo`), task details (`task-detail`), or long Markdown documents (`markdown-reader`).
+- All task and management windows are **100% native SwiftUI** (zero `WKWebView` overhead during daily task execution). **Only `CodeWorkspaceWindow`** mounts a local offline Monaco bundle via a custom `WKURLSchemeHandler` (`pitask-monaco://`, zero external network requests). Closing the Code window terminates its WebContent process automatically.
 
 ---
 
