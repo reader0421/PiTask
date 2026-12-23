@@ -6,7 +6,7 @@
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15%2B-blue)](#requirements--license)
 [![Swift 6](https://img.shields.io/badge/Swift-6.0-orange)](#requirements--license)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-green)](LICENSE)
 
 PiTask is a pure native macOS (Swift 6 + SwiftUI) client and task harness designed for engineers who run **multi-day, multi-repository, and stateful workflows** with coding agents. Instead of organizing work around ephemeral chat threads or single-repo Git worktrees, PiTask anchors every agent session to a **Project (`0..N` repos)** and a **persistent Task** with structured memory, a single continuous timeline, and a dedicated multi-repo code window.
 
@@ -162,4 +162,4 @@ Deep-dive technical and architectural specifications (currently in Chinese):
 - **OS**: macOS 15.0+ (Sequoia)
 - **Toolchain**: Swift 6.0+ / Xcode 16+
 - **Runtimes**: [`pi`](https://github.com/earendil-works/pi) (`pi --mode rpc`), with optional support for `agy acp --stdio` and `codex app-server`
-- **License**: [MIT](LICENSE)
+- **License**: [MITNC-1.0 (MIT + No Claude)](LICENSE)

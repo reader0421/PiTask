@@ -6,7 +6,7 @@
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15%2B-blue)](#环境要求与协议)
 [![Swift 6](https://img.shields.io/badge/Swift-6.0-orange)](#环境要求与协议)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-green)](LICENSE)
 
 PiTask 是一款纯原生 macOS（Swift 6 + SwiftUI）桌面端与任务运行时，专为**跨天/跨周、多代码库协作、有状态推进**的工程研发与运维场景设计。它以**逻辑项目（`0..N` 个代码库）**与**持久化任务**为组织主轴，为每个任务提供结构化记忆、单条连续时间线以及独立的多仓代码审阅窗口。
 
@@ -155,4 +155,4 @@ open ~/Applications/PiTask.app
 - **系统**：macOS 15.0+ (Sequoia)
 - **编译环境**：Swift 6.0+ / Xcode 16+
 - **运行时**：[`pi`](https://github.com/earendil-works/pi)（`pi --mode rpc`），可选支持 `agy acp --stdio` 与 `codex app-server`
-- **开源协议**：[MIT](LICENSE)
+- **许可协议**：[MITNC-1.0 (MIT + No Claude)](LICENSE)
