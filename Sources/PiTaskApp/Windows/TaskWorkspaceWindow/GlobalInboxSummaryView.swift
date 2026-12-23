@@ -13,8 +13,8 @@ struct GlobalInboxSummaryView: View {
     @State private var selectedGroupTaskID: String?
 
     private enum InboxFilterMode: String, CaseIterable, Identifiable {
-        case unread = "未读"
-        case all = "全部"
+        case unread
+        case all
         var id: String { rawValue }
     }
 

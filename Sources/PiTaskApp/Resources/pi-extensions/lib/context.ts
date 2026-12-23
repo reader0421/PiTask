@@ -4,7 +4,7 @@ import { join } from "node:path";
 export const PITASK_RULES_TEXT = [
   "## PiTask Operating Boundaries",
   "1. Artifact placement: keep task-scoped drafts, notes, logs, probe scripts, and one-off exports in the Task Dir (cwd / artifacts/). Write to a bound repository (e.g. docs/, AGENTS.md, specs/ADRs) only for finalized, long-lived project truths, without keeping duplicate copies in the Task Dir.",
-  "2. Persist structured state at real transitions via pitask_milestone (supports optional inline checkpoint & inbox ack), pitask_checkpoint, pitask_todo, and pitask_list.",
+  "2. Progress discipline — treat milestones and checkpoints as distinct tiers: use `pitask_milestone` for concrete deliverable DAG stages & outcome notes (batch-create upfront via `milestones: [...]` with `depends_on` for multi-step tasks, never vague labels like 'Research'/'Coding'; keep the active stage `active`, and update `status`/`note`/`depends_on` at real stage transitions — optionally with inline `checkpoint_summary` & `ack_inbox_ids`); use `pitask_checkpoint` only for step/diagnostic heartbeats within a stage; persist actionable follow-ups/tables via `pitask_todo` and `pitask_list`.",
   "3. Spawn a persistent child task via pitask_subtask_spawn only for genuinely independent or parallelizable sub-goals.",
   "4. Use 0-Token scheduled shell jobs via pitask_job for recurring/delayed checks, and managed stdout streams via pitask_log(action='create') for live-tailed background scripts.",
   "5. Read a bound repository's AGENTS.md once per segment before modifying code or running commands in that repository.",
@@ -101,9 +101,20 @@ export function formatIdentitySection(brief: any): string {
 }
 
 export function formatProgressSection(brief: any): string {
-  const milestones = (brief.milestones || [])
-    .map((m: any) => `- ${m.id} [${m.status}${m.ready ? ", ready" : ""}]: ${m.title}`)
-    .join("\n") || "- (none)";
+  const milestonesArr = Array.isArray(brief.milestones) ? brief.milestones : [];
+  const milestones = milestonesArr.length > 0
+    ? milestonesArr
+        .map((m: any) => {
+          const blocked = Array.isArray(m.blocked_by) && m.blocked_by.length > 0
+            ? ` [blocked_by: ${m.blocked_by.join(",")}]`
+            : "";
+          const ready = m.status === "pending" && m.ready ? " [ready]" : "";
+          const rawNote = typeof m.note === "string" ? m.note.replace(/\s+/g, " ").trim() : "";
+          const noteSnippet = rawNote ? ` — ${rawNote.length > 120 ? rawNote.slice(0, 120) + "…" : rawNote}` : "";
+          return `- ${m.id} [${m.status}]${ready}${blocked} ${m.title}${noteSnippet}`;
+        })
+        .join("\n")
+    : "- (0 defined — for multi-step work, batch-define concrete deliverable milestones with depends_on via pitask_milestone(action='add', milestones=[...]) and mark the current stage active.)";
 
   const indexLines: string[] = [];
   const checkpoints = Array.isArray(brief.recent_checkpoints) ? brief.recent_checkpoints : [];

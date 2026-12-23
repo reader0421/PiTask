@@ -308,7 +308,7 @@ public actor ACPStreamSession: AgentStreamDriver {
                 ]),
                 "clientInfo": .object([
                     "name": .string("PiTask"),
-                    "version": .string("0.6.0"),
+                    "version": .string("0.7.0"),
                 ]),
             ]))
             parseInitializeCapabilities(initResult)
@@ -1123,7 +1123,7 @@ public actor ACPStreamSession: AgentStreamDriver {
             let flushInstruction = """
             [PiTask Structured Relay — Step 1/3: Flush]
             Before rotating to a fresh context segment:
-            1. Persist any unrecorded milestones, checkpoints, or structured list updates via pitask_add_checkpoint / pitask_update_milestone / pitask_upsert_list_item.
+            1. Sync milestone `status`, outcome `note`, and `depends_on` (creating missing deliverable milestones via `pitask_add_milestone` if multi-step work has none), plus any unrecorded checkpoints or structured list updates via `pitask_update_milestone` / `pitask_add_checkpoint` / `pitask_upsert_list_item`.
             2. Update the current task's `README.md` (in Task Dir cwd) to concisely reflect the current goal, confirmed decisions, key artifact paths, and next steps.
             3. Call `pitask_handoff` ONCE with `current_state`, `next_action`, and any `blockers`, `open_questions`, or `key_refs`.
             """

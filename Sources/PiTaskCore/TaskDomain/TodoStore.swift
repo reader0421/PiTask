@@ -7,6 +7,65 @@ public enum TodoTriageAction: String, Codable, Sendable, CaseIterable {
     case dismiss = "dismiss"
 }
 
+public struct TodoAddSpec: Sendable, Equatable {
+    public var id: String?
+    public var title: String
+    public var taskId: String?
+    public var sourceTaskId: String?
+    public var projectId: String
+    public var dueAt: String
+    public var note: String
+
+    public init(
+        id: String? = nil,
+        title: String,
+        taskId: String? = nil,
+        sourceTaskId: String? = nil,
+        projectId: String = "",
+        dueAt: String = "",
+        note: String = ""
+    ) {
+        self.id = id
+        self.title = title
+        self.taskId = taskId
+        self.sourceTaskId = sourceTaskId
+        self.projectId = projectId
+        self.dueAt = dueAt
+        self.note = note
+    }
+}
+
+public struct TodoUpdateSpec: Sendable, Equatable {
+    public var id: String
+    public var title: String?
+    public var note: String?
+    public var dueAt: String?
+    public var status: TodoStatus?
+    public var taskId: String??
+    public var projectId: String?
+    public var sourceTaskId: String??
+
+    public init(
+        id: String,
+        title: String? = nil,
+        note: String? = nil,
+        dueAt: String? = nil,
+        status: TodoStatus? = nil,
+        taskId: String?? = nil,
+        projectId: String? = nil,
+        sourceTaskId: String?? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.note = note
+        self.dueAt = dueAt
+        self.status = status
+        self.taskId = taskId
+        self.projectId = projectId
+        self.sourceTaskId = sourceTaskId
+    }
+}
+
 /// Store for cross-task todos (`todos` table + `snapshots/todos.json`).
 public final class TodoStore: Sendable {
     public let db: SQLiteDatabase
@@ -56,42 +115,75 @@ public final class TodoStore: Sendable {
         actor: String = "cli",
         now: Date = Date()
     ) throws -> TodoRecord {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty else {
-            throw PiTaskError.invalidInput("Todo title cannot be empty.")
+        let spec = TodoAddSpec(
+            id: customId,
+            title: title,
+            taskId: taskId,
+            sourceTaskId: sourceTaskId,
+            projectId: projectId,
+            dueAt: dueAt,
+            note: note
+        )
+        return try addBatch([spec], actor: actor, now: now)[0]
+    }
+
+    @discardableResult
+    public func addBatch(_ specs: [TodoAddSpec], actor: String = "cli", now: Date = Date()) throws -> [TodoRecord] {
+        guard !specs.isEmpty else {
+            throw PiTaskError.invalidInput("Batch todos array cannot be empty.")
         }
-        let id = (customId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "TD-\(String(UUID().uuidString.prefix(8)).uppercased())"
         let nowStr = ISO8601Clock.nowString(date: now)
-        let cleanTaskId = normalizeOptionalId(taskId)
-        let cleanSourceTaskId = normalizeOptionalId(sourceTaskId)
+        var prepared: [(id: String, title: String, taskId: String?, sourceTaskId: String?, projectId: String, dueAt: String, note: String)] = []
+        prepared.reserveCapacity(specs.count)
+        for spec in specs {
+            let cleanTitle = spec.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanTitle.isEmpty else {
+                throw PiTaskError.invalidInput("Todo title cannot be empty.")
+            }
+            let id = (spec.id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "TD-\(String(UUID().uuidString.prefix(8)).uppercased())"
+            prepared.append((
+                id: id,
+                title: cleanTitle,
+                taskId: normalizeOptionalId(spec.taskId),
+                sourceTaskId: normalizeOptionalId(spec.sourceTaskId),
+                projectId: spec.projectId.trimmingCharacters(in: .whitespacesAndNewlines),
+                dueAt: spec.dueAt.trimmingCharacters(in: .whitespacesAndNewlines),
+                note: spec.note
+            ))
+        }
 
         try snapshots.mutate(.todos, in: db) {
             try snapshots.checkFirstTodoWrite(db)
-            try db.execute(
-                """
-                INSERT INTO todos (id, title, task_id, source_task_id, project_id, due_at, status, note, actor, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?);
-                """,
-                bindings: [
-                    .text(id),
-                    .text(cleanTitle),
-                    cleanTaskId.map { .text($0) } ?? .null,
-                    cleanSourceTaskId.map { .text($0) } ?? .null,
-                    .text(projectId.trimmingCharacters(in: .whitespacesAndNewlines)),
-                    .text(dueAt.trimmingCharacters(in: .whitespacesAndNewlines)),
-                    .text(note),
-                    .text(actor),
-                    .text(nowStr),
-                    .text(nowStr),
-                ]
-            )
+            for item in prepared {
+                try db.execute(
+                    """
+                    INSERT INTO todos (id, title, task_id, source_task_id, project_id, due_at, status, note, actor, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?);
+                    """,
+                    bindings: [
+                        .text(item.id),
+                        .text(item.title),
+                        item.taskId.map { .text($0) } ?? .null,
+                        item.sourceTaskId.map { .text($0) } ?? .null,
+                        .text(item.projectId),
+                        .text(item.dueAt),
+                        .text(item.note),
+                        .text(actor),
+                        .text(nowStr),
+                        .text(nowStr),
+                    ]
+                )
+            }
         }
-        let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(id)])
-        guard let first = rows.first else {
-            throw PiTaskError.notFound("Todo '\(id)' not found after insert.")
+
+        return try prepared.map { item in
+            let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(item.id)])
+            guard let first = rows.first else {
+                throw PiTaskError.notFound("Todo '\(item.id)' not found after insert.")
+            }
+            return try decodeTodo(first)
         }
-        return try decodeTodo(first)
     }
 
     @discardableResult
@@ -132,15 +224,49 @@ public final class TodoStore: Sendable {
         sourceTaskId: String?? = nil,
         now: Date = Date()
     ) throws -> TodoRecord {
-        let existingRows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(id)])
+        let spec = TodoUpdateSpec(
+            id: id,
+            title: title,
+            note: note,
+            dueAt: dueAt,
+            status: status,
+            taskId: taskId,
+            projectId: projectId,
+            sourceTaskId: sourceTaskId
+        )
+        return try updateBatch([spec], now: now)[0]
+    }
+
+    @discardableResult
+    public func updateBatch(_ specs: [TodoUpdateSpec], now: Date = Date()) throws -> [TodoRecord] {
+        guard !specs.isEmpty else {
+            throw PiTaskError.invalidInput("Batch todos array cannot be empty.")
+        }
+        let nowStr = ISO8601Clock.nowString(date: now)
+        try snapshots.mutate(.todos, in: db) {
+            for spec in specs {
+                try applyUpdate(spec, nowStr: nowStr)
+            }
+        }
+        return try specs.map { spec in
+            let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(spec.id)])
+            guard let first = rows.first else {
+                throw PiTaskError.notFound("Todo '\(spec.id)' not found.")
+            }
+            return try decodeTodo(first)
+        }
+    }
+
+    private func applyUpdate(_ spec: TodoUpdateSpec, nowStr: String) throws {
+        let existingRows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(spec.id)])
         guard let existingRow = existingRows.first else {
-            throw PiTaskError.notFound("Todo not found: '\(id)'")
+            throw PiTaskError.notFound("Todo not found: '\(spec.id)'")
         }
         let existing = try decodeTodo(existingRow)
 
         var sets: [String] = []
         var bindings: [SQLiteValue] = []
-        if let title {
+        if let title = spec.title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 throw PiTaskError.invalidInput("Todo title cannot be empty.")
@@ -148,29 +274,29 @@ public final class TodoStore: Sendable {
             sets.append("title = ?")
             bindings.append(.text(trimmed))
         }
-        if let note {
+        if let note = spec.note {
             sets.append("note = ?")
             bindings.append(.text(note.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        if let dueAt {
+        if let dueAt = spec.dueAt {
             sets.append("due_at = ?")
             bindings.append(.text(dueAt.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        if let status {
+        if let status = spec.status {
             sets.append("status = ?")
             bindings.append(.text(status.rawValue))
         }
-        if let projectId {
+        if let projectId = spec.projectId {
             sets.append("project_id = ?")
             bindings.append(.text(projectId.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        if let rawNewTaskId = taskId {
+        if let rawNewTaskId = spec.taskId {
             let normalizedNewTaskId = normalizeOptionalId(rawNewTaskId)
             sets.append("task_id = ?")
             bindings.append(normalizedNewTaskId.map { .text($0) } ?? .null)
 
             // Automatically preserve the original task as structured provenance when moving/detaching.
-            if sourceTaskId == nil,
+            if spec.sourceTaskId == nil,
                existing.sourceTaskId == nil,
                let oldTaskId = existing.taskId,
                oldTaskId != normalizedNewTaskId
@@ -179,32 +305,24 @@ public final class TodoStore: Sendable {
                 bindings.append(.text(oldTaskId))
             }
         }
-        if let rawSourceTaskId = sourceTaskId {
+        if let rawSourceTaskId = spec.sourceTaskId {
             let normalizedSource = normalizeOptionalId(rawSourceTaskId)
             sets.append("source_task_id = ?")
             bindings.append(normalizedSource.map { .text($0) } ?? .null)
         }
         guard !sets.isEmpty else {
-            return existing
+            return
         }
-        let nowStr = ISO8601Clock.nowString(date: now)
         sets.append("updated_at = ?")
         bindings.append(.text(nowStr))
-        bindings.append(.text(id))
-        try snapshots.mutate(.todos, in: db) {
-            try db.execute(
-                "UPDATE todos SET \(sets.joined(separator: ", ")) WHERE id = ?;",
-                bindings: bindings
-            )
-            guard try db.changes() > 0 else {
-                throw PiTaskError.notFound("Todo not found: '\(id)'")
-            }
+        bindings.append(.text(spec.id))
+        try db.execute(
+            "UPDATE todos SET \(sets.joined(separator: ", ")) WHERE id = ?;",
+            bindings: bindings
+        )
+        guard try db.changes() > 0 else {
+            throw PiTaskError.notFound("Todo not found: '\(spec.id)'")
         }
-        let rows = try db.query("SELECT * FROM todos WHERE id = ?;", bindings: [.text(id)])
-        guard let first = rows.first else {
-            throw PiTaskError.notFound("Todo '\(id)' not found.")
-        }
-        return try decodeTodo(first)
     }
 
     @discardableResult

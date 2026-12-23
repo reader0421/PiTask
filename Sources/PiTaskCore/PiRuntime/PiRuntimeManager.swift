@@ -250,7 +250,9 @@ public actor PiRuntimeManager {
                 "- Status: \(task.status.rawValue)",
                 "- Task Working Directory (cwd): \(taskDir.path)",
                 "- Isolation Rule: Keep temporary scripts, drafts, and intermediate files inside cwd (`artifacts/`). Only write verified code/docs into bound repositories.",
-                "- Tool Rule: Prefer the preloaded task-bound `pitask_scoped` MCP tools (`pitask_task_brief`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_log`, `pitask_handoff`, `pitask_subtask_spawn`, `pitask_manage_subscription`, `pitask_create_job`, etc.) over any global `pitask` server. `task_id` defaults to `\(task.id)` when omitted and cross-task collaboration works identically by passing explicit IDs.",
+                "- Tool Rule: Prefer the preloaded task-bound `pitask_scoped` MCP tools (`pitask_task_brief`, `pitask_add_milestone`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_log`, `pitask_handoff`, `pitask_subtask_spawn`, `pitask_manage_subscription`, `pitask_create_job`, etc.) over any global `pitask` server. `task_id` defaults to `\(task.id)` when omitted and cross-task collaboration works identically by passing explicit IDs.",
+                "- Progress Discipline: Milestones = concrete deliverable DAG stages & outcome notes; Checkpoints = execution/diagnostic pulse logs. For multi-step work, batch-create concrete deliverable milestones with `depends_on` via `pitask_add_milestone(milestones: [...])` upfront (never vague labels like 'Research'/'Coding'), keep the active stage `active`, and sync milestone `status`/`note`/`depends_on` at real stage transitions via `pitask_update_milestone` (supports inline `checkpoint_summary` & `checkpoint_pct`).",
+                "- Async Wait Rule: Never block a turn with `sleep` loops or repeated polling when waiting >20s (e.g. post-release DB/log/metric verification, cron/FC windows, or CI pipelines). Schedule a 0-Token check via `pitask_create_job(schedule_kind: \"once\", delay_seconds: ...)` (or `pitask_manage_subscription` for external callbacks) and end the turn — PiTask executes it at 0 token cost and automatically wakes this task with the result.",
             ]
             if let brief = try? env.briefBuilder.build(taskId: task.id) {
                 lines.append("- Active Segment: #\(brief.activeSegmentIndex)")
@@ -300,6 +302,9 @@ public actor PiRuntimeManager {
                         let notePart = ms.note.isEmpty ? "" : " — \(ms.note)"
                         lines.append("- \(ms.id) [\(ms.status.rawValue)]\(ready)\(blocked) \(ms.title)\(notePart)")
                     }
+                } else {
+                    lines.append("## Milestones (0 defined)")
+                    lines.append("- None yet. For multi-step work, batch-create concrete deliverable milestones with `depends_on` via `pitask_add_milestone(milestones: [...])` and mark the active stage `active`.")
                 }
 
                 if !brief.recentCheckpoints.isEmpty {

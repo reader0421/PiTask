@@ -29,18 +29,19 @@ struct TaskFileNode: Identifiable, Hashable, Sendable {
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
             at: dirURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
         }
 
-        let ignoredNames: Set<String> = [".DS_Store", ".git", "node_modules", ".build", "segments"]
+        let ignoredNames: Set<String> = [".DS_Store", ".git", "node_modules", ".build", "segments", "subtasks"]
         var nodes: [TaskFileNode] = []
         for url in urls {
             let name = url.lastPathComponent
             if ignoredNames.contains(name) { continue }
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
             let isDir = values?.isDirectory ?? false
             let stdPath = url.standardizedFileURL.path
             let rel = stdPath.hasPrefix(rootPath + "/")

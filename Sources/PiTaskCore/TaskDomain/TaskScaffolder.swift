@@ -34,20 +34,20 @@ public enum TaskScaffolder {
         "\(id)-\(sanitizeTitle(title))"
     }
 
-    /// Computes relative path under `<PiTaskData>`:
-    /// - Root task: `tasks/<status>/<id>-<sanitized-title>`
-    /// - Subtask: `<parentRelativePath>/subtasks/<id>-<sanitized-title>`
+    /// Immutable flat relative path under `<PiTaskData>`: `tasks/<task-id>`.
+    public static func flatRelativePath(id: String) -> String {
+        "tasks/\(id)"
+    }
+
+    /// Computes relative path under `<PiTaskData>`.
+    /// All newly created tasks and subtasks use the immutable flat path `tasks/<task-id>`.
     public static func relativePath(
         id: String,
         title: String,
         status: TaskStatus,
         parentRelativePath: String?
     ) -> String {
-        let leaf = folderName(id: id, title: title)
-        if let parentRelativePath, !parentRelativePath.isEmpty {
-            return "\(parentRelativePath)/subtasks/\(leaf)"
-        }
-        return "tasks/\(status.rawValue)/\(leaf)"
+        flatRelativePath(id: id)
     }
 
     /// Creates `<taskDir>/`, `<taskDir>/artifacts/`, and `<taskDir>/README.md`.

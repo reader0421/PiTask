@@ -78,7 +78,7 @@ struct CodeCommitGraphView: View {
                 CodeDiffWorkspaceView(
                     entries: opened.entries,
                     initialPath: opened.initialPath,
-                    title: "提交 \(opened.hash.prefix(8)) 改动文件",
+                    title: L10n.t("提交 \(opened.hash.prefix(8)) 改动文件", "Commit \(opened.hash.prefix(8)) Changes"),
                     loadDiff: { entry in
                         try await appState.gitService().commitFilePair(
                             repoPath: repository.path,
@@ -119,13 +119,13 @@ struct CodeCommitGraphView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            let branchOptions: [PiTaskSelectOption<String>] = [PiTaskSelectOption("", title: "全部分支")]
+            let branchOptions: [PiTaskSelectOption<String>] = [PiTaskSelectOption("", title: L10n.t("全部分支", "All Branches"))]
                 + localBranches.map { PiTaskSelectOption($0, title: $0) }
-                + remoteBranches.map { PiTaskSelectOption($0, title: "远端 · \($0)") }
+                + remoteBranches.map { PiTaskSelectOption($0, title: L10n.t("远端 · \($0)", "Remote · \($0)")) }
             PiTaskSelect(
                 selection: $selectedBranch,
                 options: branchOptions,
-                placeholder: "全部分支",
+                placeholder: L10n.t("全部分支", "All Branches"),
                 icon: "arrow.triangle.branch",
                 compact: true
             )
@@ -138,7 +138,7 @@ struct CodeCommitGraphView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                TextField("搜索提交信息，回车开始", text: $query)
+                TextField(L10n.t("搜索提交信息，回车开始", "Search commit messages, press Enter"), text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .onSubmit {
@@ -176,7 +176,7 @@ struct CodeCommitGraphView: View {
                 if isFetching {
                     ProgressView().controlSize(.small)
                 } else {
-                    Label("Fetch 并刷新", systemImage: "arrow.clockwise")
+                    Label(L10n.t("Fetch 并刷新", "Fetch & Refresh"), systemImage: "arrow.clockwise")
                 }
             }
             .buttonStyle(PiTaskGhostButtonStyle())
@@ -196,11 +196,11 @@ struct CodeCommitGraphView: View {
 
     private var summaryText: String {
         if searchActive {
-            return "搜索命中 \(commits.count) 条提交（搜索结果不显示分支线）"
+            return L10n.t("搜索命中 \(commits.count) 条提交（搜索结果不显示分支线）", "Matched \(commits.count) commits (graph hidden during search)")
         }
-        var parts = ["已加载 \(commits.count) 个提交"]
+        var parts = [L10n.t("已加载 \(commits.count) 个提交", "Loaded \(commits.count) commits")]
         if unpulledCount > 0 {
-            parts.append("\(unpulledCount) 个未拉取（浅色）")
+            parts.append(L10n.t("\(unpulledCount) 个未拉取（浅色）", "\(unpulledCount) unpulled (dimmed)"))
         }
         return parts.joined(separator: " · ")
     }
@@ -212,13 +212,13 @@ struct CodeCommitGraphView: View {
             } else if isLoading && commits.isEmpty {
                 VStack(spacing: 8) {
                     ProgressView()
-                    Text("正在读取提交图谱…").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.t("正在读取提交图谱…", "Loading commit graph…")).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if commits.isEmpty {
                 PiTaskEmptyState(
                     icon: "point.3.connected.trianglepath.dotted",
-                    title: searchActive ? "没有匹配的提交" : "暂无提交历史",
+                    title: searchActive ? L10n.t("没有匹配的提交", "No matching commits") : L10n.t("暂无提交历史", "No commit history"),
                     accent: PiTaskModuleAccent.code.color
                 )
             } else {
@@ -237,7 +237,7 @@ struct CodeCommitGraphView: View {
                                     if isLoadingMore {
                                         ProgressView().controlSize(.small)
                                     } else {
-                                        Text("加载更多提交…")
+                                        Text(L10n.t("加载更多提交…", "Load more commits…"))
                                     }
                                 }
                                 .buttonStyle(PiTaskGhostButtonStyle())
@@ -387,12 +387,12 @@ struct CodeCommitGraphView: View {
     private var detailInspectorPane: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("提交详情")
+                Text(L10n.t("提交详情", "Commit Details"))
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
                 if let detail = commitDetail {
                     Button {
-                        appState.copyToClipboard(detail.hash, label: "已复制提交哈希")
+                        appState.copyToClipboard(detail.hash, label: L10n.t("已复制提交哈希", "Commit hash copied"))
                     } label: {
                         Label(String(detail.hash.prefix(8)), systemImage: "doc.on.doc")
                     }
@@ -408,14 +408,14 @@ struct CodeCommitGraphView: View {
             if selectedHash == nil {
                 PiTaskEmptyState(
                     icon: "cursorarrow.click",
-                    title: "点击左侧提交",
-                    subtitle: "查看提交信息、所在分支和改动文件",
+                    title: L10n.t("点击左侧提交", "Select a Commit"),
+                    subtitle: L10n.t("查看提交信息、所在分支和改动文件", "Inspect commit metadata, branches, and changed files"),
                     accent: PiTaskModuleAccent.code.color
                 )
             } else if loadingDetail {
                 VStack(spacing: 8) {
                     ProgressView()
-                    Text("正在读取提交详情…").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.t("正在读取提交详情…", "Loading commit details…")).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let detail = commitDetail {
@@ -434,14 +434,14 @@ struct CodeCommitGraphView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 5) {
-                            detailMetaRow("提交", value: detail.hash, mono: true)
-                            detailMetaRow("作者", value: "\(detail.author) · \(Self.shortDate(detail.authoredAt))")
+                            detailMetaRow(L10n.t("提交", "Commit"), value: detail.hash, mono: true)
+                            detailMetaRow(L10n.t("作者", "Author"), value: "\(detail.author) · \(Self.shortDate(detail.authoredAt))")
                             if detail.committer != detail.author {
-                                detailMetaRow("提交者", value: detail.committer)
+                                detailMetaRow(L10n.t("提交者", "Committer"), value: detail.committer)
                             }
                             detailMetaRow(
-                                "父提交",
-                                value: detail.parents.isEmpty ? "无（首次提交）" : detail.parents.map { String($0.prefix(8)) }.joined(separator: ", "),
+                                L10n.t("父提交", "Parents"),
+                                value: detail.parents.isEmpty ? L10n.t("无（首次提交）", "None (initial commit)") : detail.parents.map { String($0.prefix(8)) }.joined(separator: ", "),
                                 mono: !detail.parents.isEmpty
                             )
                         }
@@ -449,27 +449,27 @@ struct CodeCommitGraphView: View {
                         Divider()
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("包含此提交的分支")
+                            Text(L10n.t("包含此提交的分支", "Branches Containing Commit"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
 
                             branchChipsRow(
-                                label: "本地",
+                                label: L10n.t("本地", "Local"),
                                 items: detail.localBranches,
                                 current: detail.currentBranch,
                                 type: .local,
-                                empty: "无"
+                                empty: L10n.t("无", "None")
                             )
                             branchChipsRow(
-                                label: "远端",
+                                label: L10n.t("远端", "Remote"),
                                 items: detail.remoteBranches,
                                 current: nil,
                                 type: .remote,
-                                empty: "无（尚未推送或未 Fetch）"
+                                empty: L10n.t("无（尚未推送或未 Fetch）", "None (not pushed or fetched)")
                             )
                             if !detail.tags.isEmpty {
                                 branchChipsRow(
-                                    label: "标签",
+                                    label: L10n.t("标签", "Tags"),
                                     items: detail.tags,
                                     current: nil,
                                     type: .tag,
@@ -482,19 +482,19 @@ struct CodeCommitGraphView: View {
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
-                                Text("改动文件")
+                                Text(L10n.t("改动文件", "Changed Files"))
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(.secondary)
                                 PiTaskStatusBadge("\(detail.changedFiles.count)", tone: .neutral)
                                 if detail.parents.count > 1 {
-                                    Text("与第一父提交比较")
+                                    Text(L10n.t("与第一父提交比较", "Compared against first parent"))
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.tertiary)
                                 }
                             }
 
                             if detail.changedFiles.isEmpty {
-                                Text("这个提交没有文件改动")
+                                Text(L10n.t("这个提交没有文件改动", "No file changes in this commit"))
                                     .font(.caption)
                                     .foregroundStyle(.tertiary)
                             } else {
@@ -618,7 +618,7 @@ struct CodeCommitGraphView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("点击查看 \(entry.path) 的 Monaco Diff")
+            .help(L10n.t("点击查看 \(entry.path) 的 Monaco Diff", "Click to view Monaco diff for \(entry.path)"))
         }
     }
 

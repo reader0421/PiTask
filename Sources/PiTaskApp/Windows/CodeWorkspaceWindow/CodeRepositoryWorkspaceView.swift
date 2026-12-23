@@ -4,14 +4,25 @@ import PiTaskCore
 import PiTaskDesignSystem
 
 enum CodeWorkspaceTab: String, CaseIterable, Identifiable {
-    case code = "代码"
-    case commits = "提交历史"
-    case changes = "未提交"
-    case unpushed = "未推送"
-    case unpulled = "未拉取"
-    case compare = "分支对比"
+    case code
+    case commits
+    case changes
+    case unpushed
+    case unpulled
+    case compare
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .code: return L10n.t("代码", "Code")
+        case .commits: return L10n.t("提交历史", "Commits")
+        case .changes: return L10n.t("未提交", "Changes")
+        case .unpushed: return L10n.t("未推送", "Unpushed")
+        case .unpulled: return L10n.t("未拉取", "Unpulled")
+        case .compare: return L10n.t("分支对比", "Compare")
+        }
+    }
 }
 
 /// Complete single-repository workspace embedded directly inside the main Code window
@@ -149,9 +160,9 @@ struct CodeRepositoryWorkspaceView: View {
                             .foregroundStyle(.secondary)
                         if let statusReport {
                             if !statusReport.isGitRepo {
-                                PiTaskStatusBadge("非 Git", tone: .warn)
+                                PiTaskStatusBadge(L10n.t("非 Git", "Not Git"), tone: .warn)
                             } else if statusReport.dirty {
-                                PiTaskStatusBadge("未提交 \(statusReport.changes.count)", tone: .warn, showDot: true)
+                                PiTaskStatusBadge(L10n.t("未提交 \(statusReport.changes.count)", "\(statusReport.changes.count) dirty"), tone: .warn, showDot: true)
                             } else {
                                 PiTaskStatusBadge("clean", tone: .ok, showDot: true)
                             }
@@ -217,7 +228,7 @@ struct CodeRepositoryWorkspaceView: View {
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
                 .disabled(isBusy)
-                .help("刷新当前仓库")
+                .help(L10n.t("刷新当前仓库", "Refresh repository"))
 
                 Menu {
                     let effectiveOpenerName = appState.config.openers.first(where: {
@@ -231,11 +242,11 @@ struct CodeRepositoryWorkspaceView: View {
                             appState.openRepositoryInTerminal(repository, project: project)
                         }
                     }
-                    Button("在 Finder 中显示") {
+                    Button(L10n.t("在 Finder 中显示", "Reveal in Finder")) {
                         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: repository.path)
                     }
-                    Button("复制仓库路径") {
-                        appState.copyToClipboard(repository.path, label: "已复制仓库路径")
+                    Button(L10n.t("复制仓库路径", "Copy Repository Path")) {
+                        appState.copyToClipboard(repository.path, label: L10n.t("已复制仓库路径", "Repository path copied"))
                     }
                     if !appState.config.openers.isEmpty {
                         Divider()
@@ -245,15 +256,15 @@ struct CodeRepositoryWorkspaceView: View {
                             }
                         }
                         Divider()
-                        Menu("设置本仓库默认 Opener") {
+                        Menu(L10n.t("设置本仓库默认 Opener", "Set Default Opener for Repo")) {
                             let globalName = appState.config.openers.first(where: { $0.id == appState.config.defaultOpenerId })?.name ?? appState.config.defaultOpenerId
                             Button {
                                 appState.setRepositoryDefaultOpener(projectRef: project.id, repoID: repository.id, openerID: nil)
                             } label: {
                                 if repository.defaultOpenerId == nil {
-                                    Label("跟随全局默认 (\(globalName))", systemImage: "checkmark")
+                                    Label(L10n.t("跟随全局默认 (\(globalName))", "Follow Global Default (\(globalName))"), systemImage: "checkmark")
                                 } else {
-                                    Text("跟随全局默认 (\(globalName))")
+                                    Text(L10n.t("跟随全局默认 (\(globalName))", "Follow Global Default (\(globalName))"))
                                 }
                             }
                             Divider()
@@ -271,11 +282,11 @@ struct CodeRepositoryWorkspaceView: View {
                         }
                     }
                     Divider()
-                    Button("管理 Opener 设置…") {
+                    Button(L10n.t("管理 Opener 设置…", "Manage Opener Settings…")) {
                         showOpenerSettingsSheet = true
                     }
                 } label: {
-                    Label("打开", systemImage: "arrow.up.forward.app")
+                    Label(L10n.t("打开", "Open"), systemImage: "arrow.up.forward.app")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -287,7 +298,7 @@ struct CodeRepositoryWorkspaceView: View {
                         Image(systemName: "macwindow.badge.plus")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help("在独立窗口打开此仓库")
+                    .help(L10n.t("在独立窗口打开此仓库", "Open repository in separate window"))
                 }
             }
 
@@ -295,7 +306,7 @@ struct CodeRepositoryWorkspaceView: View {
                 HStack {
                     PiTaskStatusBadge(localError, tone: .error, showDot: true)
                     Spacer()
-                    Button("关闭") { self.localError = nil }
+                    Button(L10n.t("关闭", "Dismiss")) { self.localError = nil }
                         .buttonStyle(.borderless)
                         .font(.caption)
                 }
@@ -303,7 +314,7 @@ struct CodeRepositoryWorkspaceView: View {
                 HStack(spacing: 8) {
                     PiTaskStatusBadge(bannerMessage, tone: .ok, showDot: true)
                     Spacer()
-                    Button("关闭") {
+                    Button(L10n.t("关闭", "Dismiss")) {
                         self.bannerMessage = nil
                     }
                     .buttonStyle(.borderless)
@@ -323,14 +334,14 @@ struct CodeRepositoryWorkspaceView: View {
                     get: { selectedBranchName },
                     set: { target in
                         guard !target.isEmpty, target != selectedBranchName else { return }
-                        runAsync(label: "切换分支 \(target)") {
+                        runAsync(label: L10n.t("切换分支 \(target)", "Checkout \(target)")) {
                             try await appState.gitService().checkout(repoPath: repository.path, branch: target, create: false)
                             await refreshAll()
                         }
                     }
                 ),
                 options: branches.map { PiTaskSelectOption($0.name, title: $0.name) },
-                placeholder: "分支",
+                placeholder: L10n.t("分支", "Branch"),
                 icon: "arrow.triangle.branch",
                 compact: true
             )
@@ -343,7 +354,7 @@ struct CodeRepositoryWorkspaceView: View {
                 Image(systemName: "plus")
             }
             .buttonStyle(PiTaskGhostButtonStyle())
-            .help("基于当前 HEAD 新建并切换分支")
+            .help(L10n.t("基于当前 HEAD 新建并切换分支", "Create and checkout new branch from HEAD"))
         }
     }
 
@@ -359,7 +370,7 @@ struct CodeRepositoryWorkspaceView: View {
                     openedSyncCommit = nil
                 } label: {
                     HStack(spacing: 5) {
-                        Text(tab.rawValue)
+                        Text(tab.title)
                             .font(.system(size: 12, weight: active ? .semibold : .medium))
                         if let badge, badge > 0 {
                             Text("\(badge)")
@@ -417,7 +428,9 @@ struct CodeRepositoryWorkspaceView: View {
         case .changes:
             CodeDiffWorkspaceView(
                 entries: workingDiffEntries,
-                emptyMessage: stagedDiffMode ? "暂存区没有改动" : "工作区干净，没有未提交修改",
+                emptyMessage: stagedDiffMode
+                    ? L10n.t("暂存区没有改动", "No staged changes")
+                    : L10n.t("工作区干净，没有未提交修改", "Working tree is clean"),
                 loadDiff: { entry in
                     try await appState.gitService().workingFilePair(
                         repoPath: repository.path,
@@ -435,35 +448,35 @@ struct CodeRepositoryWorkspaceView: View {
                     stagedDiffMode = staged
                 },
                 onStagePath: { path in
-                    runAsync(label: "暂存 \(path)") {
+                    runAsync(label: L10n.t("暂存 \(path)", "Stage \(path)")) {
                         try await appState.gitService().stage(repoPath: repository.path, paths: [path])
                         await refreshStatusOnly()
                     }
                 },
                 onUnstagePath: { path in
-                    runAsync(label: "取消暂存 \(path)") {
+                    runAsync(label: L10n.t("取消暂存 \(path)", "Unstage \(path)")) {
                         try await appState.gitService().unstage(repoPath: repository.path, paths: [path])
                         await refreshStatusOnly()
                     }
                 },
                 onStageAll: {
-                    runAsync(label: "全部暂存") {
+                    runAsync(label: L10n.t("全部暂存", "Stage all")) {
                         try await appState.gitService().stage(repoPath: repository.path)
                         stagedDiffMode = true
                         await refreshStatusOnly()
                     }
                 },
                 onUnstageAll: {
-                    runAsync(label: "全部取消暂存") {
+                    runAsync(label: L10n.t("全部取消暂存", "Unstage all")) {
                         try await appState.gitService().unstage(repoPath: repository.path)
                         stagedDiffMode = false
                         await refreshStatusOnly()
                     }
                 },
                 onCommit: { message in
-                    runAsync(label: "提交") {
+                    runAsync(label: L10n.t("提交", "Commit")) {
                         let hash = try await appState.gitService().commit(repoPath: repository.path, message: message, stageAll: false)
-                        bannerMessage = "已创建提交 \(hash)"
+                        bannerMessage = L10n.t("已创建提交 \(hash)", "Committed \(hash)")
                         await refreshAll()
                     }
                 }
@@ -472,11 +485,11 @@ struct CodeRepositoryWorkspaceView: View {
         case .unpushed:
             syncCommitsPane(
                 commits: statusReport?.unpushedCommits ?? [],
-                emptyTitle: "没有未推送的提交",
-                actionTitle: "推送到远端",
+                emptyTitle: L10n.t("没有未推送的提交", "No unpushed commits"),
+                actionTitle: L10n.t("推送到远端", "Push to Remote"),
                 actionIcon: "arrow.up.circle",
                 action: {
-                    runAsync(label: "推送") {
+                    runAsync(label: L10n.t("推送", "Push")) {
                         try await appState.gitService().push(repoPath: repository.path)
                         await refreshAll()
                     }
@@ -486,11 +499,11 @@ struct CodeRepositoryWorkspaceView: View {
         case .unpulled:
             syncCommitsPane(
                 commits: statusReport?.remoteCommits ?? [],
-                emptyTitle: "没有未拉取的远端提交",
-                actionTitle: "安全拉取 (ff-only)",
+                emptyTitle: L10n.t("没有未拉取的远端提交", "No unpulled remote commits"),
+                actionTitle: L10n.t("安全拉取 (ff-only)", "Safe Pull (ff-only)"),
                 actionIcon: "arrow.down.circle",
                 action: {
-                    runAsync(label: "拉取") {
+                    runAsync(label: L10n.t("拉取", "Pull")) {
                         try await appState.gitService().pull(repoPath: repository.path)
                         await refreshAll()
                     }
@@ -556,7 +569,7 @@ struct CodeRepositoryWorkspaceView: View {
         } else {
             VStack(spacing: 0) {
                 HStack {
-                    Text("共 \(commits.count) 个提交")
+                    Text(L10n.t("共 \(commits.count) 个提交", "\(commits.count) commits"))
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
                     Button(action: action) {
@@ -629,23 +642,23 @@ struct CodeRepositoryWorkspaceView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 PiTaskModuleIconBadge(.code, size: 26)
-                Text("新建并切换分支")
+                Text(L10n.t("新建并切换分支", "Create & Checkout Branch"))
                     .font(.system(size: 15, weight: .semibold))
                 Spacer()
             }
-            PiTaskFormField("分支名称", hint: "将基于当前 HEAD 创建本地分支") {
-                PiTaskTextField("例如 feat/my-feature", text: $newBranchName, monospaced: true)
+            PiTaskFormField(L10n.t("分支名称", "Branch Name"), hint: L10n.t("将基于当前 HEAD 创建本地分支", "Creates a local branch from current HEAD")) {
+                PiTaskTextField(L10n.t("例如 feat/my-feature", "e.g. feat/my-feature"), text: $newBranchName, monospaced: true)
             }
             HStack {
                 Spacer()
-                Button("取消") { showNewBranchSheet = false }
+                Button(L10n.t("取消", "Cancel")) { showNewBranchSheet = false }
                     .buttonStyle(PiTaskGhostButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                Button("创建并切换") {
+                Button(L10n.t("创建并切换", "Create & Checkout")) {
                     let branch = newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !branch.isEmpty else { return }
                     showNewBranchSheet = false
-                    runAsync(label: "创建分支 \(branch)") {
+                    runAsync(label: L10n.t("创建分支 \(branch)", "Create branch \(branch)")) {
                         try await appState.gitService().checkout(repoPath: repository.path, branch: branch, create: true)
                         await refreshAll()
                     }
@@ -744,10 +757,10 @@ struct CodeRepositoryWorkspaceView: View {
             do {
                 try await work()
                 if bannerMessage == nil {
-                    bannerMessage = "\(label)完成"
+                    bannerMessage = L10n.t("\(label)完成", "\(label) completed")
                 }
             } catch {
-                localError = "\(label)失败：\(error.localizedDescription)"
+                localError = L10n.t("\(label)失败：\(error.localizedDescription)", "\(label) failed: \(error.localizedDescription)")
             }
         }
     }

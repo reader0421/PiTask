@@ -55,6 +55,10 @@ enum HistoryCommands {
             let since = parsed.option("since")
             let limit = parsed.option("limit").flatMap(Int.init) ?? 10
             let offset = parsed.option("offset").flatMap(Int.init) ?? 0
+            let expandTop = parsed.option("expand-top").flatMap(Int.init) ?? 0
+            let before = parsed.option("before").flatMap(Int.init) ?? 1
+            let after = parsed.option("after").flatMap(Int.init) ?? 1
+            let maxChars = parsed.option("max-chars").flatMap(Int.init) ?? 4000
 
             let result = try segStore.searchHistory(
                 taskId: taskId,
@@ -63,7 +67,11 @@ enum HistoryCommands {
                 segment: segment,
                 since: since,
                 limit: limit,
-                offset: offset
+                offset: offset,
+                expandTop: expandTop,
+                before: before,
+                after: after,
+                maxCharsPerEntry: maxChars
             )
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(result)

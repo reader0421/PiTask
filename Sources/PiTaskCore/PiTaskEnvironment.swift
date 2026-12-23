@@ -55,6 +55,7 @@ public final class PiTaskEnvironment: Sendable {
         }
         do {
             try snapshots.initializeIfNeeded(from: db)
+            _ = try TaskDirectoryMigrator.migrateIfNeeded(db: db, paths: paths, snapshots: snapshots)
         } catch {
             guard let onSnapshotError else { throw error }
             onSnapshotError(error)

@@ -186,7 +186,7 @@ public final class TaskStore: Sendable {
 
         let config = (try? PiTaskConfig.load(from: paths)) ?? PiTaskConfig()
         let resolvedWake = wakePolicy ?? config.defaultWakePolicy
-        let taskId = try resolveOrGenerateTaskId(customId: customId, parentId: parentTask?.id, now: now)
+        let taskId = try resolveOrGenerateTaskId(customId: customId)
         let relPath = TaskScaffolder.relativePath(
             id: taskId,
             title: cleanTitle,
@@ -221,6 +221,7 @@ public final class TaskStore: Sendable {
     public func updateTask(
         _ id: String,
         title: String? = nil,
+        parentId: String?? = nil,
         projectId: String? = nil,
         status: TaskStatus? = nil,
         wakePolicy: WakePolicy? = nil,
@@ -228,35 +229,20 @@ public final class TaskStore: Sendable {
         sortOrder: Int? = nil,
         now: Date = Date()
     ) throws -> TaskRecord {
-        var moved: (source: String, destination: String)?
-        let task: TaskRecord
-        let oldStatus: TaskStatus
-        do {
-            (task, oldStatus) = try db.inTransaction {
-                let (updated, original) = try applyTaskUpdate(
-                    id, title: title, projectId: projectId, status: status, wakePolicy: wakePolicy,
-                    archiveNote: archiveNote, sortOrder: sortOrder, now: now
-                )
-                try snapshots.markPending(.tasks, in: db)
-                // Perform the rename last. A failed rename rolls back every SQL
-                // update. If COMMIT fails, undo only a rename we actually made.
-                if original.path != updated.path,
-                   try TaskScaffolder.moveRootTaskDirectoryIfNeeded(
-                       paths: paths, fromRelativePath: original.path, toRelativePath: updated.path
-                   ) {
-                    moved = (original.path, updated.path)
-                }
-                return (updated, original.status)
-            }
-        } catch {
-            if let moved {
-                guard try TaskScaffolder.moveRootTaskDirectoryIfNeeded(
-                    paths: paths, fromRelativePath: moved.destination, toRelativePath: moved.source
-                ) else {
-                    throw PiTaskError.ioError("Cannot restore task directory after rollback: \(moved.destination)")
-                }
-            }
-            throw error
+        let (task, oldStatus) = try db.inTransaction {
+            let (updated, original) = try applyTaskUpdate(
+                id,
+                title: title,
+                parentId: parentId,
+                projectId: projectId,
+                status: status,
+                wakePolicy: wakePolicy,
+                archiveNote: archiveNote,
+                sortOrder: sortOrder,
+                now: now
+            )
+            try snapshots.markPending(.tasks, in: db)
+            return (updated, original.status)
         }
 
         // Purge task-scoped secrets marked purge_on_task_done when transitioning to done/archived
@@ -276,18 +262,30 @@ public final class TaskStore: Sendable {
         }
 
         try snapshots.exportTasks(from: db)
+
+        if task.status == .archived && oldStatus != .archived {
+            _ = TaskDirectoryMigrator.cleanupArchivedJumpSymlinks(db: db, paths: paths)
+        }
+
         return try resolvingProject(task).task
     }
 
     private func applyTaskUpdate(
-        _ id: String, title: String?, projectId: String?, status: TaskStatus?, wakePolicy: WakePolicy?,
-        archiveNote: String?, sortOrder: Int?, now: Date
+        _ id: String,
+        title: String?,
+        parentId: String??,
+        projectId: String?,
+        status: TaskStatus?,
+        wakePolicy: WakePolicy?,
+        archiveNote: String?,
+        sortOrder: Int?,
+        now: Date
     ) throws -> (updated: TaskRecord, original: TaskRecord) {
         guard var task = try storedTask(id) else {
             throw PiTaskError.notFound("Task not found: '\(id)'")
         }
         let original = task
-        let oldPath = task.path
+        let oldParentId: String? = (original.parentId?.isEmpty == true) ? nil : original.parentId
 
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -295,6 +293,62 @@ public final class TaskStore: Sendable {
                 throw PiTaskError.invalidInput("Task title cannot be empty.")
             }
             task.title = trimmed
+        }
+        if let parentId {
+            let rawNewParent = parentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedNewParent: String? = (rawNewParent?.isEmpty == true) ? nil : rawNewParent
+
+            if normalizedNewParent != oldParentId {
+                if let pid = normalizedNewParent {
+                    guard pid != id else {
+                        throw PiTaskError.invalidInput("Cannot set task '\(id)' as its own parent.")
+                    }
+                    _ = try requireTask(pid)
+                    // Cycle check: walk ancestors of target parent
+                    var cursor: String? = pid
+                    var visited = Set<String>([id])
+                    while let currentId = cursor, !currentId.isEmpty {
+                        guard visited.insert(currentId).inserted else {
+                            throw PiTaskError.invalidInput("Cannot move task '\(id)' under its own descendant '\(pid)'.")
+                        }
+                        cursor = try storedTask(currentId)?.parentId
+                    }
+                }
+
+                // Preserve effective inherited project when moving an inheriting task to a parent without one.
+                if projectId == nil && original.projectId.isEmpty {
+                    let oldResolvedProject = try resolvingProject(original).task.projectId
+                    if !oldResolvedProject.isEmpty {
+                        let newInheritedProject: String
+                        if let pid = normalizedNewParent {
+                            newInheritedProject = try requireTask(pid).projectId
+                        } else {
+                            newInheritedProject = ""
+                        }
+                        if newInheritedProject.isEmpty {
+                            task.projectId = oldResolvedProject
+                        }
+                    }
+                }
+
+                task.parentId = normalizedNewParent
+
+                if sortOrder == nil {
+                    let maxOrderRows: [SQLiteRow]
+                    if let pid = normalizedNewParent {
+                        maxOrderRows = try db.query(
+                            "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM tasks WHERE parent_id = ?;",
+                            bindings: [.text(pid)]
+                        )
+                    } else {
+                        maxOrderRows = try db.query(
+                            "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM tasks WHERE parent_id IS NULL OR parent_id = '';"
+                        )
+                    }
+                    let maxOrder = maxOrderRows.first.map { try? $0.int("max_order") } ?? nil
+                    task.sortOrder = (maxOrder ?? -1) + 1
+                }
+            }
         }
         if let projectId {
             task.projectId = projectId
@@ -312,47 +366,27 @@ public final class TaskStore: Sendable {
             task.sortOrder = sortOrder
         }
 
-        var newPath = oldPath
-        if task.parentId == nil, task.status != original.status {
-            let folderName = URL(fileURLWithPath: oldPath).lastPathComponent
-            newPath = "tasks/\(task.status.rawValue)/\(folderName)"
-            task.path = newPath
-        }
-
         let nowStr = ISO8601Clock.nowString(date: now)
         task.updatedAt = nowStr
 
         try db.execute(
             """
             UPDATE tasks
-            SET title = ?, project_id = ?, status = ?, wake_policy = ?, path = ?, archive_note = ?, sort_order = ?, updated_at = ?
+            SET title = ?, parent_id = ?, project_id = ?, status = ?, wake_policy = ?, archive_note = ?, sort_order = ?, updated_at = ?
             WHERE id = ?;
             """,
             bindings: [
                 .text(task.title),
+                task.parentId.map(SQLiteValue.text) ?? .null,
                 .text(task.projectId),
                 .text(task.status.rawValue),
                 .text(task.wakePolicy.rawValue),
-                .text(task.path),
                 .text(task.archiveNote),
                 .integer(Int64(task.sortOrder)),
                 .text(nowStr),
                 .text(task.id),
             ]
         )
-
-        if newPath != oldPath {
-            // Literal prefix, including titles containing SQL LIKE metacharacters.
-            let prefix = oldPath + "/"
-            try db.execute(
-                """
-                UPDATE tasks
-                SET path = ? || substr(path, length(?) + 1), updated_at = ?
-                WHERE substr(path, 1, length(?)) = ?;
-                """,
-                bindings: [.text(newPath + "/"), .text(prefix), .text(nowStr), .text(prefix), .text(prefix)]
-            )
-        }
         return (task, original)
     }
 
@@ -476,12 +510,146 @@ public final class TaskStore: Sendable {
     }
 
     @discardableResult
+    public func addMilestonesBatch(
+        taskId: String,
+        specs: [MilestoneCreateSpec],
+        now: Date = Date()
+    ) throws -> [MilestoneRecord] {
+        _ = try requireTask(taskId)
+        guard !specs.isEmpty else {
+            throw PiTaskError.invalidInput("At least one milestone is required.")
+        }
+
+        let existing = try listMilestones(taskId: taskId)
+        var allocatedIds = Set(existing.map(\.id))
+        var nextAutoNum = 0
+        for m in existing {
+            if m.id.hasPrefix("M-"), let n = Int(m.id.dropFirst(2)), n > nextAutoNum {
+                nextAutoNum = n
+            } else if m.id.hasPrefix("M"), let n = Int(m.id.dropFirst(1)), n > nextAutoNum {
+                nextAutoNum = n
+            }
+        }
+
+        struct ResolvedItem {
+            let id: String
+            let title: String
+            let status: MilestoneStatus
+            let note: String
+            var dependsOn: [String]
+            let sortOrder: Int
+        }
+
+        // Pass 1: allocate IDs and validate titles so cross-references inside the batch work.
+        var resolved: [ResolvedItem] = []
+        resolved.reserveCapacity(specs.count)
+        for (idx, spec) in specs.enumerated() {
+            let cleanTitle = spec.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanTitle.isEmpty else {
+                throw PiTaskError.invalidInput("Milestone title cannot be empty.")
+            }
+            let resolvedId: String
+            if let custom = spec.id?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+                if allocatedIds.contains(custom) {
+                    throw PiTaskError.conflict("Milestone '\(custom)' already exists on task '\(taskId)'.")
+                }
+                resolvedId = custom
+            } else {
+                var candidate = ""
+                repeat {
+                    nextAutoNum += 1
+                    candidate = "M-\(nextAutoNum)"
+                } while allocatedIds.contains(candidate)
+                resolvedId = candidate
+            }
+            allocatedIds.insert(resolvedId)
+            resolved.append(ResolvedItem(
+                id: resolvedId,
+                title: cleanTitle,
+                status: spec.status,
+                note: spec.note,
+                dependsOn: spec.dependsOn,
+                sortOrder: existing.count + idx
+            ))
+        }
+
+        // Pass 2: normalize dependencies and validate existence + DAG acyclicity.
+        var adjacency: [String: [String]] = [:]
+        for m in existing {
+            adjacency[m.id] = m.dependsOn
+        }
+        for i in resolved.indices {
+            let mid = resolved[i].id
+            let normalizedDeps = Array(
+                Set(
+                    resolved[i].dependsOn
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                )
+            ).sorted()
+            for dep in normalizedDeps {
+                if dep == mid {
+                    throw PiTaskError.validationError("Milestone '\(mid)' cannot depend on itself.")
+                }
+                if !allocatedIds.contains(dep) {
+                    throw PiTaskError.notFound("Dependency milestone '\(dep)' not found on task '\(taskId)'.")
+                }
+            }
+            resolved[i].dependsOn = normalizedDeps
+            adjacency[mid] = normalizedDeps
+        }
+        for item in resolved {
+            for dep in item.dependsOn {
+                if reaches(from: dep, target: item.id, adjacency: adjacency) {
+                    throw PiTaskError.validationError("Adding dependency '\(item.id) -> \(dep)' would create a cycle.")
+                }
+            }
+        }
+
+        let nowStr = ISO8601Clock.nowString(date: now)
+        try snapshots.mutate(.milestones, in: db) {
+            // Insert all milestone rows first so forward intra-batch FK references succeed.
+            for item in resolved {
+                try db.execute(
+                    """
+                    INSERT INTO milestones (id, task_id, title, status, note, sort_order, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    bindings: [
+                        .text(item.id),
+                        .text(taskId),
+                        .text(item.title),
+                        .text(item.status.rawValue),
+                        .text(item.note),
+                        .integer(Int64(item.sortOrder)),
+                        .text(nowStr),
+                        .text(nowStr),
+                    ]
+                )
+            }
+            for item in resolved {
+                for dep in item.dependsOn {
+                    try db.execute(
+                        "INSERT INTO milestone_deps (task_id, milestone_id, depends_on_id) VALUES (?, ?, ?);",
+                        bindings: [.text(taskId), .text(item.id), .text(dep)]
+                    )
+                }
+            }
+        }
+
+        let all = try listMilestones(taskId: taskId)
+        let byId = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+        return resolved.compactMap { byId[$0.id] }
+    }
+
+    @discardableResult
     public func updateMilestone(
         taskId: String,
         id: String,
         title: String? = nil,
         status: MilestoneStatus? = nil,
         note: String? = nil,
+        dependsOn: [String]? = nil,
         sortOrder: Int? = nil,
         now: Date = Date()
     ) throws -> MilestoneRecord {
@@ -507,6 +675,38 @@ public final class TaskStore: Sendable {
             target.sortOrder = sortOrder
         }
 
+        let normalizedDeps: [String]?
+        if let dependsOn {
+            let idSet = Set(milestones.map(\.id))
+            let cleaned = Array(
+                Set(
+                    dependsOn
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                )
+            ).sorted()
+            for dep in cleaned {
+                if dep == id {
+                    throw PiTaskError.validationError("Milestone '\(id)' cannot depend on itself.")
+                }
+                if !idSet.contains(dep) {
+                    throw PiTaskError.notFound("Dependency milestone '\(dep)' not found on task '\(taskId)'.")
+                }
+            }
+            var adj: [String: [String]] = [:]
+            for m in milestones {
+                adj[m.id] = (m.id == id) ? cleaned : m.dependsOn
+            }
+            for dep in cleaned {
+                if reaches(from: dep, target: id, adjacency: adj) {
+                    throw PiTaskError.validationError("Adding dependency '\(id) -> \(dep)' would create a cycle.")
+                }
+            }
+            normalizedDeps = cleaned
+        } else {
+            normalizedDeps = nil
+        }
+
         let nowStr = ISO8601Clock.nowString(date: now)
         try snapshots.mutate(.milestones, in: db) {
             try db.execute(
@@ -525,12 +725,44 @@ public final class TaskStore: Sendable {
                     .text(id),
                 ]
             )
+            if let normalizedDeps {
+                try db.execute(
+                    "DELETE FROM milestone_deps WHERE task_id = ? AND milestone_id = ?;",
+                    bindings: [.text(taskId), .text(id)]
+                )
+                for dep in normalizedDeps {
+                    try db.execute(
+                        "INSERT INTO milestone_deps (task_id, milestone_id, depends_on_id) VALUES (?, ?, ?);",
+                        bindings: [.text(taskId), .text(id), .text(dep)]
+                    )
+                }
+            }
         }
 
         guard let updated = try listMilestones(taskId: taskId).first(where: { $0.id == id }) else {
             throw PiTaskError.notFound("Milestone '\(id)' not found after update.")
         }
         return updated
+    }
+
+    /// Lightweight reminder returned alongside checkpoint writes when milestones appear out of sync.
+    public func milestoneSyncHint(taskId: String) -> String? {
+        guard let milestones = try? listMilestones(taskId: taskId) else { return nil }
+        let countRows = (try? db.query(
+            "SELECT COUNT(*) AS cnt FROM checkpoints WHERE task_id = ?;",
+            bindings: [.text(taskId)]
+        )) ?? []
+        let cpCount = (countRows.first.flatMap { try? $0.int("cnt") }) ?? 0
+
+        if milestones.isEmpty && cpCount >= 2 {
+            return "Task has \(cpCount) checkpoints but 0 milestones. For multi-step work, batch-define concrete deliverable stages with depends_on via pitask_add_milestone / pitask_milestone and mark the current stage active."
+        }
+        let unfinished = milestones.filter { $0.status != .done }
+        if !unfinished.isEmpty && !unfinished.contains(where: { $0.status == .active || $0.status == .blocked }) {
+            let nextReady = unfinished.first(where: { $0.ready }) ?? unfinished[0]
+            return "All \(unfinished.count) unfinished milestone(s) are pending. Mark '\(nextReady.id)' active (or done) with an outcome note via pitask_update_milestone / pitask_milestone."
+        }
+        return nil
     }
 
     @discardableResult
@@ -848,43 +1080,67 @@ public final class TaskStore: Sendable {
 
     // MARK: - Private Helpers
 
-    private func resolveOrGenerateTaskId(customId: String?, parentId: String?, now: Date) throws -> String {
+    private func resolveOrGenerateTaskId(customId: String?) throws -> String {
         if let customId, !customId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let clean = customId.trimmingCharacters(in: .whitespacesAndNewlines)
             try TaskScaffolder.validateID(clean)
-            if try getTask(clean) != nil {
+            if try taskOrSessionIdExists(clean) {
                 throw PiTaskError.conflict("Task ID '\(clean)' already exists.")
+            }
+            if let num = Self.parsePlainSequentialTaskNumber(clean) {
+                try advanceTaskSequence(toAtLeast: num)
             }
             return clean
         }
 
-        if let parentId {
-            let siblings = try db.query("SELECT id FROM tasks WHERE parent_id = ?;", bindings: [.text(parentId)])
-            var nextNum = siblings.count + 1
-            while true {
-                let candidate = "\(parentId).\(nextNum)"
-                if try getTask(candidate) == nil {
-                    return candidate
-                }
-                nextNum += 1
+        let storedSeq = try db.query("SELECT last_value FROM id_sequences WHERE name = 'task';").first?.int64("last_value") ?? 0
+        let rows = try db.query("SELECT id FROM tasks;")
+        let totalCount = Int64(rows.count)
+        var maxNumeric: Int64 = 0
+        for row in rows {
+            let existingId = try row.string("id")
+            if let num = Self.parsePlainSequentialTaskNumber(existingId), num > maxNumeric {
+                maxNumeric = num
             }
         }
 
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = TimeZone(secondsFromGMT: 0)
-        df.dateFormat = "yyyyMMdd"
-        let prefix = "T-\(df.string(from: now))-"
-        let existing = try db.query("SELECT id FROM tasks WHERE id LIKE ?;", bindings: [.text(prefix + "%")])
-        var maxSeq = 0
-        for row in existing {
-            let existingId = try row.string("id")
-            let suffix = String(existingId.dropFirst(prefix.count))
-            if let num = Int(suffix), num > maxSeq {
-                maxSeq = num
-            }
+        var nextNum = max(storedSeq, totalCount, maxNumeric) + 1
+        while try taskOrSessionIdExists("T-\(nextNum)") {
+            nextNum += 1
         }
-        return String(format: "%@%02d", prefix, maxSeq + 1)
+        try advanceTaskSequence(toAtLeast: nextNum)
+        return "T-\(nextNum)"
+    }
+
+    private func advanceTaskSequence(toAtLeast value: Int64) throws {
+        try db.execute(
+            """
+            INSERT INTO id_sequences (name, last_value) VALUES ('task', ?)
+            ON CONFLICT(name) DO UPDATE SET last_value = MAX(id_sequences.last_value, excluded.last_value);
+            """,
+            bindings: [.integer(value)]
+        )
+    }
+
+    private func taskOrSessionIdExists(_ id: String) throws -> Bool {
+        if try !db.query("SELECT 1 FROM tasks WHERE id = ? LIMIT 1;", bindings: [.text(id)]).isEmpty {
+            return true
+        }
+        if try !db.query("SELECT 1 FROM temporary_sessions WHERE id = ? LIMIT 1;", bindings: [.text(id)]).isEmpty {
+            return true
+        }
+        if try !db.query("SELECT 1 FROM session_cleanup WHERE id = ? LIMIT 1;", bindings: [.text(id)]).isEmpty {
+            return true
+        }
+        return false
+    }
+
+    static func parsePlainSequentialTaskNumber(_ id: String) -> Int64? {
+        guard id.hasPrefix("T-") else { return nil }
+        let digits = id.dropFirst(2)
+        guard !digits.isEmpty, digits.allSatisfy({ $0 >= "0" && $0 <= "9" }) else { return nil }
+        guard let value = Int64(digits), value > 0, value < 10_000_000 else { return nil }
+        return value
     }
 
     private func nextMilestoneId(existing: [MilestoneRecord]) -> String {

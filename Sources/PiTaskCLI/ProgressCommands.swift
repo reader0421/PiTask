@@ -24,12 +24,44 @@ enum ProgressCommands {
 
         case "add":
             let taskId = try parsed.option("task") ?? parsed.requirePositional(2, label: "task-id")
+            if let batchJSON = parsed.option("batch-json"), !batchJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let data = batchJSON.data(using: .utf8) else {
+                    throw PiTaskError.invalidInput("Invalid UTF-8 in --batch-json.")
+                }
+                let specs = try JSONDecoder().decode([MilestoneCreateSpec].self, from: data)
+                let created = try env.tasks.addMilestonesBatch(taskId: taskId, specs: specs)
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                if parsed.jsonOutput {
+                    struct BatchMilestonePayload: Codable {
+                        let createdCount: Int
+                        let milestones: [MilestoneRecord]
+                        enum CodingKeys: String, CodingKey {
+                            case createdCount = "created_count"
+                            case milestones
+                        }
+                    }
+                    try CLIOutput.printJSON(BatchMilestonePayload(createdCount: created.count, milestones: created))
+                } else {
+                    print("Added \(created.count) milestone(s) to \(taskId):")
+                    for m in created {
+                        print("  \(m.id) [\(m.status.rawValue)] \(m.title)")
+                    }
+                }
+                return
+            }
             let title = try parsed.requireOption("title")
+            let status = try parsed.option("status").map { raw -> MilestoneStatus in
+                guard let s = MilestoneStatus(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid milestone status '\(raw)'.")
+                }
+                return s
+            } ?? .pending
             let deps = parsed.optionList("depends-on").flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }.filter { !$0.isEmpty }
             let milestone = try env.tasks.addMilestone(
                 taskId: taskId,
                 id: parsed.option("id"),
                 title: title,
+                status: status,
                 note: parsed.option("note") ?? "",
                 dependsOn: deps
             )
@@ -49,12 +81,23 @@ enum ProgressCommands {
                 }
                 return s
             }
+            let rawDepList = parsed.optionList("depends-on")
+            let dependsOnUpdate: [String]?
+            if !rawDepList.isEmpty {
+                let parsedDeps = rawDepList
+                    .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
+                    .filter { !$0.isEmpty && $0.lowercased() != "none" }
+                dependsOnUpdate = parsedDeps
+            } else {
+                dependsOnUpdate = nil
+            }
             let milestone = try env.tasks.updateMilestone(
                 taskId: taskId,
                 id: id,
                 title: parsed.option("title"),
                 status: status,
-                note: parsed.option("note")
+                note: parsed.option("note"),
+                dependsOn: dependsOnUpdate
             )
             UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
@@ -68,6 +111,7 @@ enum ProgressCommands {
             let id = try parsed.option("id") ?? parsed.requirePositional(2, label: "milestone-id")
             let dependsOn = try parsed.requireOption("depends-on")
             let milestone = try env.tasks.addMilestoneDependency(taskId: taskId, milestoneId: id, dependsOnId: dependsOn)
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(milestone)
             } else {
@@ -79,6 +123,7 @@ enum ProgressCommands {
             let id = try parsed.option("id") ?? parsed.requirePositional(2, label: "milestone-id")
             let dependsOn = try parsed.requireOption("depends-on")
             let milestone = try env.tasks.removeMilestoneDependency(taskId: taskId, milestoneId: id, dependsOnId: dependsOn)
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(milestone)
             } else {
@@ -128,11 +173,47 @@ enum ProgressCommands {
                 pct: pct,
                 actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
             )
+            var updatedMilestone: MilestoneRecord?
+            if let mid = parsed.option("milestone")?.trimmingCharacters(in: .whitespacesAndNewlines), !mid.isEmpty {
+                let msStatus = try parsed.option("milestone-status").map { raw -> MilestoneStatus in
+                    guard let s = MilestoneStatus(rawValue: raw) else {
+                        throw PiTaskError.invalidInput("Invalid milestone status '\(raw)'.")
+                    }
+                    return s
+                }
+                updatedMilestone = try env.tasks.updateMilestone(
+                    taskId: taskId,
+                    id: mid,
+                    status: msStatus,
+                    note: parsed.option("milestone-note")
+                )
+            }
+            let syncHint = env.tasks.milestoneSyncHint(taskId: taskId)
             UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
             if parsed.jsonOutput {
-                try CLIOutput.printJSON(cp)
+                if updatedMilestone != nil || syncHint != nil {
+                    var obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cp)) as? [String: Any] ?? [:]
+                    if let updatedMilestone,
+                       let msObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(updatedMilestone)) as? [String: Any]
+                    {
+                        obj["milestone"] = msObj
+                    }
+                    if let syncHint {
+                        obj["milestone_hint"] = syncHint
+                    }
+                    let data = try JSONSerialization.data(withJSONObject: ["ok": true, "data": obj], options: [.prettyPrinted, .sortedKeys])
+                    print(String(decoding: data, as: UTF8.self))
+                } else {
+                    try CLIOutput.printJSON(cp)
+                }
             } else {
                 print("Added checkpoint #\(cp.id) on \(taskId)")
+                if let updatedMilestone {
+                    print("Updated milestone \(updatedMilestone.id) [\(updatedMilestone.status.rawValue)]")
+                }
+                if let syncHint {
+                    print("Hint: \(syncHint)")
+                }
             }
 
         default:

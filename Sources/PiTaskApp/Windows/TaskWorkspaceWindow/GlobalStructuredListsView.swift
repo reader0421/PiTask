@@ -90,7 +90,7 @@ struct GlobalStructuredListsView: View {
                                                 PiTaskStatusBadge(L10n.t("已归档", "Archived"), tone: .neutral)
                                             }
                                         }
-                                        Text("\(item.list.taskId)/\(item.list.key) · \(item.activeRecords) 条")
+                                        Text("\(item.list.taskId)/\(item.list.key) · \(L10n.t("\(item.activeRecords) 条", "\(item.activeRecords) rows"))")
                                             .font(.system(size: 11, design: .monospaced))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -190,7 +190,7 @@ struct GlobalStructuredListsView: View {
                     HStack(spacing: 8) {
                         ForEach(stats.counts.sorted { $0.value > $1.value }, id: \.key) { key, count in
                             HStack(spacing: 6) {
-                                Text(key.isEmpty ? "（空）" : key)
+                                Text(key.isEmpty ? L10n.t("（空）", "(Empty)") : key)
                                     .font(.system(size: 11.5, weight: .medium))
                                 PiTaskStatusBadge("\(count)", tone: .info)
                             }

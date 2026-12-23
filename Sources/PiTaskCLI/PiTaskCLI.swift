@@ -290,8 +290,9 @@ struct PiTaskCLI {
               pitask task show <task-id> [--json]
               pitask task brief <task-id> [--json]
               pitask task create <title> [--project <slug>] [--parent <task-id>] [--status active|todo] [--goal "..."] [--provider <provider> --model <id>] [--thinking off|minimal|low|medium|high|xhigh] [--json]
-              pitask task update <task-id> [--title "..."] [--status active|todo|done|archived] [--project <slug>] [--json]
+              pitask task update <task-id> [--title "..."] [--parent <task-id|none>] [--status active|todo|done|archived] [--project <slug|none>] [--wake manual|on_attention|always] [--json]
               pitask task archive <task-id> [--json]
+              pitask task migrate-flat [--json]
             """)
         case ("inbox", _):
             print("""
@@ -329,8 +330,9 @@ struct PiTaskCLI {
 
             Subcommands:
               pitask milestone list <task-id> [--json]
-              pitask milestone add <task-id> --title "..." [--id M-1] [--note "..."] [--depends-on M-0] [--json]
-              pitask milestone update <milestone-id> --task <task-id> [--title "..."] [--status pending|active|blocked|done] [--note "..."] [--json]
+              pitask milestone add <task-id> --title "..." [--id M-1] [--status pending|active|blocked|done] [--note "..."] [--depends-on M-0] [--json]
+              pitask milestone add <task-id> --batch-json '[{"id":"M-1","title":"...","status":"active","depends_on":[]}]' [--json]
+              pitask milestone update <milestone-id> --task <task-id> [--title "..."] [--status pending|active|blocked|done] [--note "..."] [--depends-on M-1,M-2|none] [--json]
               pitask milestone dep-add <milestone-id> --task <task-id> --on <dep-id> [--json]
               pitask milestone dep-remove <milestone-id> --task <task-id> --on <dep-id> [--json]
             """)
@@ -395,7 +397,7 @@ struct PiTaskCLI {
 
             Field types: text | number | select | date | link | bool
             Example:
-              pitask list create --task T-20261211-01 --key checklist --title "核对清单" \\
+              pitask list create --task T-105 --key checklist --title "核对清单" \\
                 --fields '{"item":{"type":"text","required":true},"status":{"type":"select","options":["todo","done"]}}' --json
             """)
         case ("secret", _):

@@ -3,8 +3,8 @@ import PiTaskCore
 import PiTaskDesignSystem
 
 private enum CompareViewMode: String, CaseIterable, Identifiable {
-    case files = "文件"
-    case commits = "提交"
+    case files
+    case commits
     var id: String { rawValue }
 }
 
@@ -38,13 +38,13 @@ struct CodeBranchCompareView: View {
             if let errorMessage {
                 PiTaskEmptyState(icon: "exclamationmark.triangle", title: errorMessage, accent: PiTaskTheme.errorColor)
             } else if source.isEmpty || target.isEmpty {
-                PiTaskEmptyState(icon: "arrow.triangle.branch", title: "当前仓库分支不足，无法对比", accent: PiTaskModuleAccent.code.color)
+                PiTaskEmptyState(icon: "arrow.triangle.branch", title: L10n.t("当前仓库分支不足，无法对比", "Not enough branches to compare"), accent: PiTaskModuleAccent.code.color)
             } else if source == target {
-                PiTaskEmptyState(icon: "equal.circle", title: "来源分支与目标分支相同", accent: PiTaskModuleAccent.code.color)
+                PiTaskEmptyState(icon: "equal.circle", title: L10n.t("来源分支与目标分支相同", "Source and target branches are the same"), accent: PiTaskModuleAccent.code.color)
             } else if isLoading && result == nil {
                 VStack(spacing: 8) {
                     ProgressView()
-                    Text("正在计算分支差异与冲突预演…").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.t("正在计算分支差异与冲突预演…", "Comparing branches and checking merge conflicts…")).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let result {
@@ -54,7 +54,7 @@ struct CodeBranchCompareView: View {
                 if result.commitCount == 0 && result.entries.isEmpty {
                     PiTaskEmptyState(
                         icon: "checkmark.circle",
-                        title: "\(result.source) 相对 \(result.target) 没有额外提交",
+                        title: L10n.t("\(result.source) 相对 \(result.target) 没有额外提交", "No additional commits in \(result.source) compared to \(result.target)"),
                         accent: PiTaskTheme.okColor
                     )
                 } else if let opened = openedCommit {
@@ -79,7 +79,7 @@ struct CodeBranchCompareView: View {
                 } else if viewMode == .files {
                     CodeDiffWorkspaceView(
                         entries: result.entries,
-                        emptyMessage: "\(result.source) 相对分叉点没有文件改动",
+                        emptyMessage: L10n.t("\(result.source) 相对分叉点没有文件改动", "No file changes in \(result.source) since merge base"),
                         loadDiff: { entry in
                             try await appState.gitService().compareFilePair(
                                 repoPath: repository.path,
@@ -107,17 +107,17 @@ struct CodeBranchCompareView: View {
     private var compareToolbar: some View {
         HStack(spacing: 8) {
             let sourceOptions: [PiTaskSelectOption<String>] = refs.local.map { PiTaskSelectOption($0, title: $0) }
-                + refs.remote.map { PiTaskSelectOption($0, title: "远端 · \($0)") }
-            let targetOptions: [PiTaskSelectOption<String>] = refs.remote.map { PiTaskSelectOption($0, title: "远端 · \($0)") }
+                + refs.remote.map { PiTaskSelectOption($0, title: L10n.t("远端 · \($0)", "Remote · \($0)")) }
+            let targetOptions: [PiTaskSelectOption<String>] = refs.remote.map { PiTaskSelectOption($0, title: L10n.t("远端 · \($0)", "Remote · \($0)")) }
                 + refs.local.map { PiTaskSelectOption($0, title: $0) }
 
-            Text("来源")
+            Text(L10n.t("来源", "Source"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
             PiTaskSelect(
                 selection: $source,
                 options: sourceOptions,
-                placeholder: "选择来源分支",
+                placeholder: L10n.t("选择来源分支", "Select source branch"),
                 icon: "arrow.triangle.branch",
                 compact: true
             )
@@ -128,13 +128,13 @@ struct CodeBranchCompareView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
 
-            Text("目标")
+            Text(L10n.t("目标", "Target"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
             PiTaskSelect(
                 selection: $target,
                 options: targetOptions,
-                placeholder: "选择目标分支",
+                placeholder: L10n.t("选择目标分支", "Select target branch"),
                 icon: "arrow.triangle.branch",
                 compact: true
             )
@@ -150,7 +150,7 @@ struct CodeBranchCompareView: View {
                 Image(systemName: "arrow.left.arrow.right")
             }
             .buttonStyle(PiTaskGhostButtonStyle())
-            .help("交换来源与目标分支")
+            .help(L10n.t("交换来源与目标分支", "Swap source and target branches"))
 
             Button {
                 Task { await fetchAndCompare() }
@@ -158,7 +158,7 @@ struct CodeBranchCompareView: View {
                 if isFetching {
                     ProgressView().controlSize(.small)
                 } else {
-                    Label("Fetch 并刷新", systemImage: "arrow.clockwise")
+                    Label(L10n.t("Fetch 并刷新", "Fetch & Refresh"), systemImage: "arrow.clockwise")
                 }
             }
             .buttonStyle(PiTaskGhostButtonStyle())
@@ -170,8 +170,8 @@ struct CodeBranchCompareView: View {
                 PiTaskSegmentedBar(
                     selection: $viewMode,
                     items: [
-                        PiTaskSegmentedItem(.files, title: "文件", badge: "\(result.entries.count)"),
-                        PiTaskSegmentedItem(.commits, title: "提交", badge: "\(result.commitCount)"),
+                        PiTaskSegmentedItem(.files, title: L10n.t("文件", "Files"), badge: "\(result.entries.count)"),
+                        PiTaskSegmentedItem(.commits, title: L10n.t("提交", "Commits"), badge: "\(result.commitCount)"),
                     ],
                     compact: true
                 )
@@ -185,7 +185,7 @@ struct CodeBranchCompareView: View {
     private func summaryBar(_ result: GitBranchCompareResult) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Text("将带来 \(result.commitCount) 个提交 · \(result.entries.count) 个文件")
+                Text(L10n.t("将带来 \(result.commitCount) 个提交 · \(result.entries.count) 个文件", "\(result.commitCount) commits · \(result.entries.count) files"))
                     .font(.system(size: 12, weight: .semibold))
 
                 if result.additions > 0 || result.deletions > 0 {
@@ -199,16 +199,16 @@ struct CodeBranchCompareView: View {
                 }
 
                 if result.targetAhead > 0 {
-                    PiTaskStatusBadge("目标领先 \(result.targetAhead) 个提交", tone: .warn)
+                    PiTaskStatusBadge(L10n.t("目标领先 \(result.targetAhead) 个提交", "Target ahead by \(result.targetAhead)"), tone: .warn)
                 }
 
                 if result.conflicts.isEmpty {
-                    PiTaskStatusBadge("预演无冲突", tone: .ok, showDot: true)
+                    PiTaskStatusBadge(L10n.t("预演无冲突", "No Conflicts"), tone: .ok, showDot: true)
                 } else {
                     Button {
                         showConflicts.toggle()
                     } label: {
-                        PiTaskStatusBadge("\(result.conflicts.count) 个文件可能冲突", tone: .error, showDot: true)
+                        PiTaskStatusBadge(L10n.t("\(result.conflicts.count) 个文件可能冲突", "\(result.conflicts.count) potential conflicts"), tone: .error, showDot: true)
                     }
                     .buttonStyle(.plain)
                 }

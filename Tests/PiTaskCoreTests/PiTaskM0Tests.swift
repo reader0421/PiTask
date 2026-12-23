@@ -33,30 +33,166 @@ struct PiTaskM0Tests {
         #expect(try env.projects.require("commerce").repositories.map(\.slug) == ["api", "web"])
     }
 
-    @Test("Task & subtask English directory scaffolding and status relocation")
+    @Test("Task & subtask flat immutable directory scaffolding across status changes")
     func taskDirectoryScaffoldingAndRelocation() throws {
         let (env, root) = try makeTempEnv()
         defer { try? FileManager.default.removeItem(at: root) }
 
         let parent = try env.tasks.createTask(id: "T-100", title: "Refactor Auth / API", status: .active, goal: "Clean up auth flow")
-        #expect(parent.path == "tasks/active/T-100-Refactor-Auth-API")
+        #expect(parent.path == "tasks/T-100")
         let parentDir = env.paths.resolveRelativeDataPath(parent.path)
         #expect(FileManager.default.fileExists(atPath: parentDir.appendingPathComponent("README.md").path))
         #expect(FileManager.default.fileExists(atPath: parentDir.appendingPathComponent("artifacts").path))
 
         let child = try env.tasks.createTask(title: "Token Refresh", parentId: parent.id, status: .todo)
-        #expect(child.id == "T-100.1")
-        #expect(child.path == "tasks/active/T-100-Refactor-Auth-API/subtasks/T-100.1-Token-Refresh")
+        #expect(child.id == "T-101")
+        #expect(child.path == "tasks/T-101")
         let childDir = env.paths.resolveRelativeDataPath(child.path)
         #expect(FileManager.default.fileExists(atPath: childDir.appendingPathComponent("README.md").path))
 
-        // Transition parent to archived -> root directory moves & child relative path updates
+        // Transition parent to archived -> directories stay flat and immutable
         let archived = try env.tasks.updateTask(parent.id, status: .archived, archiveNote: "Shipped v2")
-        #expect(archived.path == "tasks/archived/T-100-Refactor-Auth-API")
+        #expect(archived.path == "tasks/T-100")
         #expect(FileManager.default.fileExists(atPath: env.paths.resolveRelativeDataPath(archived.path).path))
         let updatedChild = try env.tasks.requireTask(child.id)
-        #expect(updatedChild.path == "tasks/archived/T-100-Refactor-Auth-API/subtasks/T-100.1-Token-Refresh")
+        #expect(updatedChild.path == "tasks/T-101")
         #expect(FileManager.default.fileExists(atPath: env.paths.resolveRelativeDataPath(updatedChild.path).path))
+    }
+
+    @Test("Legacy hierarchical migration flattens directories, creates relative symlinks, and cleans them up on archive")
+    func legacyHierarchicalMigrationAndArchiveCleanup() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let rootRel = "tasks/active/T-200-Parent"
+        let childRel = "tasks/active/T-200-Parent/subtasks/T-200.1-Child"
+        let grandRel = "tasks/active/T-200-Parent/subtasks/T-200.1-Child/subtasks/T-200.1.1-Grand"
+        let archivedRel = "tasks/archived/T-050-Old"
+
+        let now = ISO8601Clock.nowString()
+        for (id, parentId, title, status, rel) in [
+            ("T-200", Optional<String>.none, "Parent", "active", rootRel),
+            ("T-200.1", Optional<String>.some("T-200"), "Child", "active", childRel),
+            ("T-200.1.1", Optional<String>.some("T-200.1"), "Grand", "active", grandRel),
+            ("T-050", Optional<String>.none, "Old", "archived", archivedRel),
+        ] {
+            let dir = env.paths.resolveRelativeDataPath(rel).appendingPathComponent("artifacts", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("payload-\(id)".utf8).write(to: dir.appendingPathComponent("data.txt"))
+            try env.db.execute(
+                """
+                INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at)
+                VALUES (?, ?, '', ?, ?, 'on_attention', ?, '', 0, ?, ?);
+                """,
+                bindings: [.text(id), parentId.map(SQLiteValue.text) ?? .null, .text(title), .text(status), .text(rel), .text(now), .text(now)]
+            )
+        }
+
+        // Insert a job whose working_directory points into the legacy nested path.
+        let grandAbs = env.paths.resolveRelativeDataPath(grandRel).path
+        try env.db.execute(
+            """
+            INSERT INTO jobs (id, task_id, project_id, title, schedule_kind, interval_seconds, next_run_at, until_at, max_runs, run_count, shell_command, working_directory, inbox_trigger, wake_override, status, last_run_at, last_status, last_summary, actor, created_at, updated_at)
+            VALUES ('J-LEGACY', 'T-200.1.1', '', 'Check', 'interval', 60, ?, '', 0, 0, 'true', ?, 'never', 'inherit', 'active', '', '', '', 'user', ?, ?);
+            """,
+            bindings: [.text(now), .text(grandAbs + "/artifacts"), .text(now), .text(now)]
+        )
+
+        let report = try TaskDirectoryMigrator.migrateIfNeeded(db: env.db, paths: env.paths, snapshots: env.snapshots)
+        #expect(report.migratedTaskCount == 4)
+        #expect(report.updatedJobCount == 1)
+        #expect(report.symlinksCreated == 3)
+        #expect(report.backupPath != nil)
+
+        // All DB paths are now flat.
+        for id in ["T-200", "T-200.1", "T-200.1.1", "T-050"] {
+            #expect(try env.tasks.requireTask(id).path == "tasks/\(id)")
+            let data = try Data(contentsOf: env.paths.resolveRelativeDataPath("tasks/\(id)/artifacts/data.txt"))
+            #expect(String(data: data, encoding: .utf8) == "payload-\(id)")
+        }
+
+        // Job working_directory rewritten cleanly.
+        let jobRow = try #require(env.db.query("SELECT working_directory FROM jobs WHERE id = 'J-LEGACY';").first)
+        #expect(try jobRow.string("working_directory") == env.paths.resolveRelativeDataPath("tasks/T-200.1.1/artifacts").path)
+
+        // Old 3-level absolute path and parent-relative `subtasks/...` paths still resolve through relative symlinks.
+        let legacyData = try Data(contentsOf: env.paths.resolveRelativeDataPath(grandRel + "/artifacts/data.txt"))
+        #expect(String(data: legacyData, encoding: .utf8) == "payload-T-200.1.1")
+        let parentRelativeChild = env.paths.resolveRelativeDataPath("tasks/T-200/subtasks/T-200.1-Child/artifacts/data.txt")
+        #expect(String(data: try Data(contentsOf: parentRelativeChild), encoding: .utf8) == "payload-T-200.1")
+
+        // Already-archived root task leaves no symlink or empty status folder.
+        #expect(!fm.fileExists(atPath: env.paths.archivedTasksDir.path))
+
+        // Snapshot rebuild round-trips cleanly.
+        _ = try env.snapshots.rebuild(into: env.db)
+        #expect(try env.tasks.requireTask("T-200.1.1").path == "tasks/T-200.1.1")
+
+        // Staged archiving:
+        // 1) Archive grandchild only -> inner link inside active Child must remain.
+        _ = try env.tasks.updateTask("T-200.1.1", status: .archived)
+        let innerGrandLink = env.paths.resolveRelativeDataPath("tasks/T-200.1/subtasks/T-200.1.1-Grand")
+        #expect((try? fm.attributesOfItem(atPath: innerGrandLink.path)) != nil)
+
+        // 2) Archive Child -> inner link inside Child & Child's subtasks/ folder disappear; Parent's link remains.
+        _ = try env.tasks.updateTask("T-200.1", status: .archived)
+        #expect((try? fm.attributesOfItem(atPath: env.paths.resolveRelativeDataPath("tasks/T-200.1/subtasks").path)) == nil)
+        let innerChildLink = env.paths.resolveRelativeDataPath("tasks/T-200/subtasks/T-200.1-Child")
+        #expect((try? fm.attributesOfItem(atPath: innerChildLink.path)) != nil)
+
+        // 3) Archive Parent -> all remaining symlinks, subtasks/, and tasks/active/ vanish; real flat dirs remain intact.
+        _ = try env.tasks.updateTask("T-200", status: .archived)
+        #expect((try? fm.attributesOfItem(atPath: env.paths.resolveRelativeDataPath("tasks/T-200/subtasks").path)) == nil)
+        #expect((try? fm.attributesOfItem(atPath: env.paths.activeTasksDir.path)) == nil)
+        #expect(fm.fileExists(atPath: env.paths.resolveRelativeDataPath("tasks/T-200.1.1/artifacts/data.txt").path))
+
+        // Second migration call is a fast no-op.
+        let second = try TaskDirectoryMigrator.migrateIfNeeded(db: env.db, paths: env.paths, snapshots: env.snapshots)
+        #expect(second.migratedTaskCount == 0)
+        #expect(second.symlinksCreated == 0)
+    }
+
+    @Test("Task reparenting validates cycles, preserves inherited project, and keeps flat paths")
+    func taskReparentingAndCyclePrevention() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let projA = try env.projects.create(slug: "alpha", name: "Alpha")
+        let parentA = try env.tasks.createTask(id: "T-A", title: "Parent A", projectId: projA.id)
+        let parentB = try env.tasks.createTask(id: "T-B", title: "Parent B", projectId: "")
+        let child = try env.tasks.createTask(id: "T-A.1", title: "Child", parentId: parentA.id, projectId: "")
+        let grand = try env.tasks.createTask(id: "T-A.1.1", title: "Grand", parentId: child.id, projectId: "")
+
+        // Inherited project resolves from Parent A.
+        #expect(try env.tasks.requireTask(child.id).projectId == projA.id)
+
+        // Reject self-parenting and descendant cycle.
+        #expect(throws: PiTaskError.self) {
+            try env.tasks.updateTask(parentA.id, parentId: .some(parentA.id))
+        }
+        #expect(throws: PiTaskError.self) {
+            try env.tasks.updateTask(parentA.id, parentId: .some(grand.id))
+        }
+
+        // Move child under Parent B (which has no project) -> preserves inherited project A and keeps flat path.
+        let moved = try env.tasks.updateTask(child.id, parentId: .some(parentB.id))
+        #expect(moved.parentId == parentB.id)
+        #expect(moved.projectId == projA.id)
+        #expect(moved.path == "tasks/T-A.1")
+
+        // Promote child to independent root task -> preserves project A and keeps flat path.
+        let promoted = try env.tasks.updateTask(child.id, parentId: .some(nil))
+        #expect(promoted.parentId == nil)
+        #expect(promoted.projectId == projA.id)
+        #expect(promoted.path == "tasks/T-A.1")
+
+        // Rebuild from snapshots preserves reparented hierarchy.
+        _ = try env.snapshots.rebuild(into: env.db)
+        let rebuiltChild = try env.tasks.requireTask(child.id)
+        #expect(rebuiltChild.parentId == nil)
+        #expect(rebuiltChild.projectId == projA.id)
+        #expect(try env.tasks.requireTask(grand.id).parentId == child.id)
     }
 
     @Test("Milestone DAG cycle detection and ready/blockedBy computation")
@@ -664,5 +800,242 @@ struct PiTaskM0Tests {
             try await Task.sleep(for: .milliseconds(25))
         }
         #expect(unread.contains(where: { $0.ref.hasPrefix("budget:global:") && $0.level == .warn }))
+    }
+
+    @Test("Batch milestone DAG creation, dependsOn update, sync hint, and compound MCP calls")
+    func batchMilestoneDAGAndMCPCompound() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(id: "T-MS-BATCH", title: "Milestone Batch Test")
+
+        // Sync hint triggers after >= 2 checkpoints with 0 milestones
+        _ = try env.tasks.addCheckpoint(taskId: task.id, summary: "Step 1")
+        #expect(env.tasks.milestoneSyncHint(taskId: task.id) == nil)
+        _ = try env.tasks.addCheckpoint(taskId: task.id, summary: "Step 2")
+        #expect(env.tasks.milestoneSyncHint(taskId: task.id)?.contains("0 milestones") == true)
+
+        // Intra-batch cycle must fail atomically without creating partial rows
+        #expect(throws: PiTaskError.self) {
+            try env.tasks.addMilestonesBatch(taskId: task.id, specs: [
+                MilestoneCreateSpec(id: "M-A", title: "A", dependsOn: ["M-B"]),
+                MilestoneCreateSpec(id: "M-B", title: "B", dependsOn: ["M-A"]),
+            ])
+        }
+        #expect(try env.tasks.listMilestones(taskId: task.id).isEmpty)
+
+        // Valid batch with forward reference (M-FINAL references M-CORE declared earlier, M-PLAN declared with auto-id)
+        let created = try env.tasks.addMilestonesBatch(taskId: task.id, specs: [
+            MilestoneCreateSpec(id: "M-FINAL", title: "Final verification", status: .pending, dependsOn: ["M-CORE"]),
+            MilestoneCreateSpec(id: "M-CORE", title: "Core migration", status: .pending, dependsOn: []),
+            MilestoneCreateSpec(title: "Auto ID follow-up", status: .pending, note: "Checks edge cases", dependsOn: ["M-FINAL"]),
+        ])
+        #expect(created.count == 3)
+        #expect(created[0].blockedBy == ["M-CORE"])
+        #expect(created[1].ready == true)
+        #expect(created[2].id == "M-1")
+
+        // All unfinished milestones are pending -> sync hint encourages marking active
+        #expect(env.tasks.milestoneSyncHint(taskId: task.id)?.contains("M-CORE") == true)
+
+        // Replace dependsOn and verify cycle rejection
+        let updated = try env.tasks.updateMilestone(taskId: task.id, id: "M-1", status: .pending, dependsOn: ["M-CORE"])
+        #expect(updated.dependsOn == ["M-CORE"])
+        #expect(throws: PiTaskError.self) {
+            try env.tasks.updateMilestone(taskId: task.id, id: "M-CORE", dependsOn: ["M-FINAL"])
+        }
+
+        // MCP batch add + compound update (depends_on + inline checkpoint) + checkpoint inline milestone sync
+        let mcp = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: task.id))
+        func callMCPTool(_ name: String, _ argsJSON: String) throws -> String {
+            let req = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"\#(name)","arguments":\#(argsJSON)}}"#.utf8)
+            let resp = try #require(mcp.handleRequestData(req))
+            return String(data: resp, encoding: .utf8) ?? ""
+        }
+
+        let batchText = try callMCPTool("pitask_add_milestone", #"{"milestones":[{"id":"M-MCP1","title":"MCP Stage 1","status":"active"},{"id":"M-MCP2","title":"MCP Stage 2","depends_on":["M-MCP1"]}]}"#)
+        #expect(!batchText.contains(#""isError":true"#))
+        #expect(batchText.contains("M-MCP2"))
+
+        // Now M-MCP1 is active -> sync hint clears
+        #expect(env.tasks.milestoneSyncHint(taskId: task.id) == nil)
+
+        let updText = try callMCPTool("pitask_update_milestone", #"{"milestone_id":"M-MCP1","status":"done","note":"Verified end-to-end","depends_on":[],"checkpoint_summary":"M-MCP1 done","checkpoint_pct":60}"#)
+        #expect(!updText.contains(#""isError":true"#))
+        #expect(updText.contains("checkpoint"))
+        #expect(updText.contains("Verified end-to-end"))
+
+        let cpText = try callMCPTool("pitask_add_checkpoint", #"{"summary":"Starting M-MCP2","milestone_id":"M-MCP2","milestone_status":"active"}"#)
+        #expect(!cpText.contains(#""isError":true"#))
+        #expect(try env.tasks.listMilestones(taskId: task.id).first(where: { $0.id == "M-MCP2" })?.status == .active)
+    }
+
+    @Test("MilestoneDAGLayout partitions sections, centers parent above parallel blocked children, and avoids overlaps")
+    func milestoneDAGLayoutPartitionAndGeometry() throws {
+        func makeMS(
+            _ id: String,
+            _ status: MilestoneStatus,
+            order: Int,
+            deps: [String] = [],
+            updated: String = "2026-12-22T10:00:00Z"
+        ) -> MilestoneRecord {
+            MilestoneRecord(
+                id: id,
+                taskId: "T-DAG-UI",
+                title: "Milestone \(id)",
+                status: status,
+                note: "",
+                sortOrder: order,
+                dependsOn: deps,
+                blockedBy: status == .done ? [] : deps,
+                ready: status == .pending && deps.isEmpty,
+                createdAt: "2026-12-22T08:00:00Z",
+                updatedAt: updated
+            )
+        }
+
+        let items: [MilestoneRecord] = [
+            makeMS("M-39", .done, order: 0, updated: "2026-12-21T10:00:00Z"),
+            makeMS("M-40", .active, order: 1),
+            makeMS("M-READY", .pending, order: 2),
+            makeMS("M-37", .active, order: 3),
+            makeMS("M-TRANSCODE", .active, order: 4),
+            makeMS("M-EXPAND", .blocked, order: 5, deps: ["M-37"]),
+            makeMS("M-RECYCLE", .blocked, order: 6, deps: ["M-37"]),
+            makeMS("M-38", .pending, order: 7, deps: ["M-37"]),
+            makeMS("M-RECONCILE", .pending, order: 8, deps: ["M-37", "M-EXPAND", "M-TRANSCODE"]),
+            makeMS("M-EXPIRY", .active, order: 9),
+            makeMS("M-NEG1", .active, order: 10),
+            makeMS("M-KEY-TIER", .pending, order: 11, deps: ["M-EXPIRY", "M-NEG1"]),
+            makeMS("M-MADUO-LATER", .pending, order: 12, deps: ["M-NEG1", "M-EXPAND"]),
+        ]
+
+        let board = MilestoneDAGLayout.compute(milestones: items)
+        #expect(board.completed.map(\.id) == ["M-39"])
+        #expect(board.standaloneActive.map(\.id) == ["M-40"])
+        #expect(board.readyUnstarted.map(\.id) == ["M-READY"])
+        #expect(board.clusters.count == 1)
+
+        let cluster = try #require(board.clusters.first)
+        let byId = Dictionary(uniqueKeysWithValues: cluster.nodes.map { ($0.id, $0) })
+
+        let m37 = try #require(byId["M-37"])
+        let expand = try #require(byId["M-EXPAND"])
+        let recycle = try #require(byId["M-RECYCLE"])
+        let m38 = try #require(byId["M-38"])
+        let reconcile = try #require(byId["M-RECONCILE"])
+        let maduo = try #require(byId["M-MADUO-LATER"])
+
+        #expect(m37.layer == 0)
+        #expect(expand.layer == 1)
+        #expect(recycle.layer == 1)
+        #expect(m38.layer == 1)
+        #expect(reconcile.layer == 2)
+        #expect(maduo.layer == 2)
+
+        #expect(MilestoneDAGLayout.defaultCardWidth == 160)
+        #expect(MilestoneDAGLayout.defaultCardHeight == 124)
+
+        // All cards on every layer are horizontally non-overlapping with >= defaultHorizontalSpacing.
+        let grouped = Dictionary(grouping: cluster.nodes, by: \.layer)
+        for (_, row) in grouped {
+            let sortedRow = row.sorted { $0.x < $1.x }
+            for idx in 1..<sortedRow.count {
+                let prev = sortedRow[idx - 1]
+                let cur = sortedRow[idx]
+                #expect(cur.x >= prev.x + MilestoneDAGLayout.defaultCardWidth + MilestoneDAGLayout.defaultHorizontalSpacing - 0.01)
+            }
+        }
+
+        // M-37's 3 children stay contiguous on Layer 1 (KEY-TIER must not wedge between them).
+        let layer1RealIds = (grouped[1] ?? []).sorted { $0.x < $1.x }.map(\.id)
+        let m37ChildIndices = ["M-EXPAND", "M-RECYCLE", "M-38"].compactMap { layer1RealIds.firstIndex(of: $0) }.sorted()
+        #expect(m37ChildIndices.count == 3)
+        #expect(m37ChildIndices[2] - m37ChildIndices[0] == 2)
+
+        // Compact cluster width: 4 cards (640) + 2 dummy lanes (72) + 5 gaps (90) = 802 packed,
+        // plus ~62pt half-card overhangs on each end when centering Layer 0 roots over outer lanes.
+        #expect(cluster.width <= 960)
+
+        // M-37 sits centered above its layer-1 children span (between leftmost child minX and rightmost child maxX).
+        let children = [expand, recycle, m38]
+        let minChildX = children.map(\.x).min() ?? 0
+        let maxChildRight = children.map { $0.x + $0.width }.max() ?? 0
+        #expect(m37.centerX >= minChildX && m37.centerX <= maxChildRight)
+
+        // Transitive edge M-37 -> M-RECONCILE is reduced away (M-37 -> M-EXPAND -> M-RECONCILE exists).
+        #expect(!cluster.edges.contains { $0.fromId == "M-37" && $0.toId == "M-RECONCILE" })
+
+        // Multi-layer edge M-TRANSCODE -> M-RECONCILE gets 4 waypoints (dummy pass-through lane on layer 1)
+        // that never overlaps any layer-1 card.
+        let skipEdge = try #require(cluster.edges.first { $0.fromId == "M-TRANSCODE" && $0.toId == "M-RECONCILE" })
+        #expect(skipEdge.waypoints.count == 4)
+        let laneX = skipEdge.waypoints[1].x
+        for card in grouped[1] ?? [] {
+            #expect(laneX < card.x || laneX > card.x + card.width)
+        }
+
+        // Connected chain highlighting includes transitive ancestors + descendants.
+        let chain = MilestoneDAGLayout.connectedChainIds(for: "M-EXPAND", in: items)
+        #expect(chain.contains("M-37"))
+        #expect(chain.contains("M-EXPAND"))
+        #expect(chain.contains("M-RECONCILE"))
+        #expect(chain.contains("M-MADUO-LATER"))
+        #expect(!chain.contains("M-40"))
+    }
+
+    @Test("Global flat monotonic task IDs seed after legacy date IDs, ignore 8-digit dates, share sequence across subtasks, and survive rebuild")
+    func globalFlatMonotonicTaskIdGeneration() throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Seed 4 legacy date-prefixed tasks (including an 8-digit numeric-like ID edge case check).
+        _ = try env.tasks.createTask(id: "T-20261119-01", title: "Legacy 1")
+        let legacyParent = try env.tasks.createTask(id: "T-20261119-02", title: "Legacy 2")
+        _ = try env.tasks.createTask(id: "T-20261119-02.1", title: "Legacy Child", parentId: legacyParent.id)
+        _ = try env.tasks.createTask(id: "T-20261222-01", title: "Legacy 3")
+
+        // Next root task seeds from total count (4 + 1 = 5), never from 20261222.
+        let nextRoot = try env.tasks.createTask(title: "Next Root")
+        #expect(nextRoot.id == "T-5")
+        #expect(nextRoot.path == "tasks/T-5")
+
+        // Subtasks and nested subtasks share the exact same global flat sequence.
+        let flatChild = try env.tasks.createTask(title: "Flat Subtask", parentId: nextRoot.id)
+        #expect(flatChild.id == "T-6")
+        #expect(flatChild.parentId == nextRoot.id)
+        #expect(flatChild.path == "tasks/T-6")
+
+        let nestedChild = try env.tasks.createTask(title: "Nested Subtask", parentId: flatChild.id)
+        #expect(nestedChild.id == "T-7")
+        #expect(nestedChild.parentId == flatChild.id)
+        #expect(nestedChild.path == "tasks/T-7")
+
+        // Promoted temporary session also allocates from the global flat sequence.
+        let tempSession = try env.sessions.create()
+        let promoted = try env.sessions.promote(tempSession.id, title: "Promoted Session", projectId: "", projectIds: [])
+        #expect(promoted.id == "T-8")
+        #expect(promoted.path == "tasks/T-8")
+
+        // Rebuilding snapshots into a fresh SQLite DB seeds cleanly from existing max T-<N>.
+        let freshAppSupport = root.appendingPathComponent("fresh-app-support", isDirectory: true)
+        let freshPaths = PiTaskPaths(dataDir: env.paths.dataDir, appSupportDir: freshAppSupport)
+        let freshEnv = try PiTaskEnvironment(paths: freshPaths, initializeStorage: true)
+        _ = try freshEnv.snapshots.rebuild(into: freshEnv.db)
+        let afterRebuild = try freshEnv.tasks.createTask(title: "After Rebuild")
+        #expect(afterRebuild.id == "T-9")
+        #expect(afterRebuild.path == "tasks/T-9")
+
+        // Deleting a row does not cause the monotonic high-water sequence to reuse its ID.
+        try freshEnv.db.execute("DELETE FROM tasks WHERE id = 'T-9';")
+        let afterDelete = try freshEnv.tasks.createTask(title: "After Delete")
+        #expect(afterDelete.id == "T-10")
+        #expect(afterDelete.path == "tasks/T-10")
+
+        // Custom numeric ID advances high-water mark so future auto IDs stay strictly above it.
+        let customNumeric = try freshEnv.tasks.createTask(id: "T-20261222", title: "Date-only custom ID")
+        #expect(customNumeric.id == "T-20261222")
+        let afterEightDigit = try freshEnv.tasks.createTask(title: "Ignores 8-digit ID")
+        #expect(afterEightDigit.id == "T-11")
     }
 }

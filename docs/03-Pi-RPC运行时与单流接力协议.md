@@ -43,7 +43,7 @@
 
 当某个 `Task` 需要启动或恢复对话流时，`PiRuntime` 按以下契约拉起长生命周期子进程：
 
-- **工作目录（`cwd`）**：**固定设为该 Task 的专属数据目录绝对路径**（例如 `~/PiTask/tasks/active/T-101-auth-refactor/`），确保临时产物与业务代码库物理隔离。
+- **工作目录（`cwd`）**：**固定设为该 Task 的专属数据目录绝对路径**（例如 `~/PiTask/tasks/T-101/`），确保临时产物与业务代码库物理隔离。
 - **启动参数**：
   ```bash
   pi --mode rpc \
@@ -67,7 +67,7 @@
 | :--- | :--- |
 | **发送用户消息 / 自动唤醒投递** | `{"id":"req-1","type":"prompt","message":"请开始推进里程碑 M1"}` |
 | **运行中插话实时纠偏（Steer）** | `{"id":"req-2","type":"steer","message":"先跳过性能压测，直接验证接口兼容性"}` |
-| **忙碌时追加下一轮消息（Follow-up）** | `{"id":"req-3","type":"follow_up","message":"[Inbox 自动唤醒] 子任务 T-101.2 已完成..."}` |
+| **忙碌时追加下一轮消息（Follow-up）** | `{"id":"req-3","type":"follow_up","message":"[Inbox 自动唤醒] 子任务 T-102 已完成..."}` |
 | **中断当前执行** | `{"id":"req-4","type":"abort"}` |
 | **读取当前模型/会话状态** | `{"id":"req-5","type":"get_state"}` |
 | **同会话无缝热切模型** | `{"id":"req-6","type":"set_model","provider":"anthropic","modelId":"claude-sonnet-4-5"}` |

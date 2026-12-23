@@ -430,4 +430,82 @@ struct SubscriptionTests {
         #expect((obj["task_id"] as? String) == "T-DIAG-1")
         #expect((obj["ts"] as? String)?.isEmpty == false)
     }
+
+    @Test("LogStreamStore.readIncremental caps burst reads, aligns mid-file newline, and defers incomplete trailing UTF-8 bytes")
+    func logStreamIncrementalReadUTF8AndBurstBounds() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pitask-log-bounds-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // 1. Incomplete trailing 3-byte UTF-8 character ("测" = E6 B5 8B)
+        let utf8File = root.appendingPathComponent("utf8.log")
+        let prefixBytes = Data("ok\n".utf8)
+        let ceBytes: [UInt8] = [0xE6, 0xB5, 0x8B] // "测"
+        var partial = prefixBytes
+        partial.append(contentsOf: ceBytes.prefix(2))
+        try partial.write(to: utf8File)
+
+        let chunk1 = LogStreamStore.readIncremental(filePath: utf8File.path, fromOffset: 0)
+        #expect(chunk1.appendedText == "ok\n")
+        #expect(!chunk1.appendedText.contains("\u{FFFD}"))
+        #expect(chunk1.newOffset == 3)
+        #expect(chunk1.resetBuffer == false)
+
+        // Complete the character + append another Chinese character and newline
+        var full = partial
+        full.append(ceBytes[2])
+        full.append(contentsOf: "试\n".utf8)
+        try full.write(to: utf8File)
+
+        let chunk2 = LogStreamStore.readIncremental(filePath: utf8File.path, fromOffset: chunk1.newOffset)
+        #expect(chunk2.appendedText == "测试\n")
+        #expect(!chunk2.appendedText.contains("\u{FFFD}"))
+        #expect(chunk2.newOffset == UInt64(full.count))
+        #expect(chunk2.resetBuffer == false)
+
+        // Also confirm 1-byte lead truncation at EOF ("测" first byte only)
+        var oneByteLead = prefixBytes
+        oneByteLead.append(ceBytes[0])
+        try oneByteLead.write(to: utf8File)
+        let chunkLead = LogStreamStore.readIncremental(filePath: utf8File.path, fromOffset: 0)
+        #expect(chunkLead.appendedText == "ok\n")
+        #expect(chunkLead.newOffset == 3)
+
+        // 2. Mid-file initial tail load aligns on newline boundary with zero leading replacement chars
+        let largeFile = root.appendingPathComponent("large.log")
+        var largeContent = ""
+        for i in 0..<1500 {
+            largeContent.append("2026-12-23T10:00:00Z [INFO] 第\(i)行 测试日志输出内容 payload-abcdef123456\n")
+        }
+        let largeData = Data(largeContent.utf8)
+        try largeData.write(to: largeFile)
+
+        let tailChunk = LogStreamStore.readIncremental(filePath: largeFile.path, fromOffset: nil, initialTailBytes: 4096)
+        #expect(tailChunk.resetBuffer == true)
+        #expect(tailChunk.appendedText.utf8.count <= 4096)
+        #expect(!tailChunk.appendedText.contains("\u{FFFD}"))
+        #expect(tailChunk.appendedText.hasPrefix("2026-12-23T10:00:00Z"))
+        #expect(tailChunk.newOffset == UInt64(largeData.count))
+
+        // 3. Burst overflow caps read to maxDeltaBytes and sets resetBuffer = true
+        let burstChunk = LogStreamStore.readIncremental(
+            filePath: largeFile.path,
+            fromOffset: 0,
+            initialTailBytes: 4096,
+            maxDeltaBytes: 2048
+        )
+        #expect(burstChunk.resetBuffer == true)
+        #expect(burstChunk.appendedText.utf8.count <= 2048)
+        #expect(!burstChunk.appendedText.contains("\u{FFFD}"))
+        #expect(burstChunk.appendedText.hasPrefix("2026-12-23T10:00:00Z"))
+        #expect(burstChunk.newOffset == UInt64(largeData.count))
+
+        // 4. Unchanged offset returns empty delta cheaply
+        let idleChunk = LogStreamStore.readIncremental(filePath: largeFile.path, fromOffset: burstChunk.newOffset)
+        #expect(idleChunk.resetBuffer == false)
+        #expect(idleChunk.appendedText.isEmpty)
+        #expect(idleChunk.newOffset == burstChunk.newOffset)
+        #expect(idleChunk.fileSize == UInt64(largeData.count))
+    }
 }

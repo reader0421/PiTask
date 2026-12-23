@@ -103,7 +103,7 @@ struct SnapshotIntegrityTests {
     @Test func failedScaffoldOrCommitDoesNotLeaveAChangedTask() throws {
         try workspace { env, _ in
             let fm = FileManager.default
-            let path = env.paths.resolveRelativeDataPath("tasks/active/T-NEW-Blocked")
+            let path = env.paths.resolveRelativeDataPath("tasks/T-NEW")
             try Data("existing".utf8).write(to: path)
             #expect(throws: PiTaskError.self) { try env.tasks.createTask(id: "T-NEW", title: "Blocked") }
             #expect(try env.tasks.getTask("T-NEW") == nil)
@@ -128,7 +128,8 @@ struct SnapshotIntegrityTests {
             try env.db.execute("DROP TRIGGER force_rollback")
             let done = try env.tasks.updateTask(task.id, status: .done)
             let nested = try env.tasks.requireTask(child.id)
-            #expect(nested.path.hasPrefix(done.path + "/subtasks/"))
+            #expect(done.path == "tasks/\(task.id)")
+            #expect(nested.path == "tasks/\(child.id)")
             #expect(fm.fileExists(atPath: env.paths.resolveRelativeDataPath(nested.path).path))
         }
     }

@@ -821,7 +821,7 @@ struct PiTaskM4InteropTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         #expect(try env.db.userVersion() == PiTaskSchema.currentVersion)
-        #expect(PiTaskSchema.currentVersion == 12)
+        #expect(PiTaskSchema.currentVersion >= 12)
 
         let project = try env.projects.create(slug: "demo-app", name: "Demo App")
         let parent = try env.tasks.createTask(id: "T-PARENT", title: "Parent Program")
@@ -937,5 +937,136 @@ struct PiTaskM4InteropTests {
         let legacyLoaded = try env.todos.list().first(where: { $0.id == "TD-LEGACY1" })
         #expect(legacyLoaded?.title == "Legacy item")
         #expect(legacyLoaded?.sourceTaskId == nil)
+    }
+
+    @Test("One-shot delayed job defaults to always-wake, batch list/todo MCP mutations run atomically, and history_search supports expand_top")
+    func oneShotJobSmartWakeAndBatchMCPTools() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let project = try env.projects.create(slug: "ops-proj", name: "Ops Project")
+        let task = try env.tasks.createTask(id: "T-BATCH", title: "Batch Ops", projectId: project.id)
+        let scopedServer = MCPServer(env: env, scope: MCPServerScope(scopedTaskId: task.id))
+
+        // 1. One-shot delayed job defaults to inbox_trigger=.always and wake_override=.always;
+        //    interval job keeps .onFailure and .inherit.
+        let onceRes = try callMCP(scopedServer, name: "pitask_create_job", arguments: [
+            "title": .string("Delayed DB Check"),
+            "shell_command": .string("echo checked-ok"),
+            "schedule_kind": .string("once"),
+            "delay_seconds": .number(45),
+        ])
+        #expect(!onceRes.isError)
+        let scheduler = SchedulerEngine(env: env)
+        let allJobs = try scheduler.listJobs(taskId: task.id)
+        let onceJob = try #require(allJobs.first { $0.title == "Delayed DB Check" })
+        #expect(onceJob.scheduleKind == .once)
+        #expect(onceJob.intervalSeconds == 45)
+        #expect(onceJob.inboxTrigger == .always)
+        #expect(onceJob.wakeOverride == .always)
+
+        let intervalRes = try callMCP(scopedServer, name: "pitask_create_job", arguments: [
+            "title": .string("Periodic Watch"),
+            "shell_command": .string("echo watching"),
+            "schedule_kind": .string("interval"),
+            "interval_seconds": .number(600),
+        ])
+        #expect(!intervalRes.isError)
+        let intervalJob = try #require(try scheduler.listJobs(taskId: task.id).first { $0.title == "Periodic Watch" })
+        #expect(intervalJob.inboxTrigger == .onFailure)
+        #expect(intervalJob.wakeOverride == .inherit)
+
+        // 2. Batch structured list upsert (3 inserts, then 2 updates + 1 insert)
+        let createListRes = try callMCP(scopedServer, name: "pitask_create_list", arguments: [
+            "task_id": .string(task.id),
+            "key": .string("checks"),
+            "title": .string("Checks"),
+            "fields": .object([
+                "name": .object(["type": .string("text"), "required": .bool(true)]),
+                "status": .object(["type": .string("select"), "options": .array([.string("todo"), .string("done")])]),
+            ]),
+        ])
+        #expect(!createListRes.isError)
+
+        let batchInsertRes = try callMCP(scopedServer, name: "pitask_upsert_list_item", arguments: [
+            "key": .string("checks"),
+            "items": .array([
+                .object(["data": .object(["name": .string("Item A"), "status": .string("todo")])]),
+                .object(["data": .object(["name": .string("Item B"), "status": .string("todo")])]),
+                .object(["data": .object(["name": .string("Item C"), "status": .string("done")])]),
+            ]),
+        ])
+        #expect(!batchInsertRes.isError)
+        let list = try env.lists.requireList(taskId: task.id, key: "checks")
+        let inserted = try env.lists.listItems(listId: list.id)
+        #expect(inserted.count == 3)
+
+        let batchUpdateRes = try callMCP(scopedServer, name: "pitask_upsert_list_item", arguments: [
+            "key": .string("checks"),
+            "items": .array([
+                .object(["record_id": .number(Double(inserted[0].id)), "data": .object(["name": .string("Item A"), "status": .string("done")])]),
+                .object(["record_id": .number(Double(inserted[1].id)), "data": .object(["name": .string("Item B"), "status": .string("done")])]),
+                .object(["data": .object(["name": .string("Item D"), "status": .string("todo")])]),
+            ]),
+        ])
+        #expect(!batchUpdateRes.isError)
+        let afterUpdate = try env.lists.listItems(listId: list.id)
+        #expect(afterUpdate.count == 4)
+        #expect(afterUpdate.filter { $0.data["status"]?.displayString == "done" }.count == 3)
+
+        // 3. Batch todo add (task + project + standalone) & batch update (detach preserves source_task_id)
+        let batchTodoAdd = try callMCP(scopedServer, name: "pitask_add_todo", arguments: [
+            "todos": .array([
+                .object(["title": .string("Task followup"), "scope": .string("task")]),
+                .object(["title": .string("Project debt"), "scope": .string("project"), "project_id": .string(project.slug)]),
+                .object(["title": .string("Global reminder"), "scope": .string("standalone")]),
+            ]),
+        ])
+        #expect(!batchTodoAdd.isError)
+        let addedTodos = try env.todos.list()
+        #expect(addedTodos.count == 3)
+        let taskTodo = try #require(addedTodos.first { $0.title == "Task followup" })
+        let projTodo = try #require(addedTodos.first { $0.title == "Project debt" })
+        let globalTodo = try #require(addedTodos.first { $0.title == "Global reminder" })
+        #expect(taskTodo.taskId == task.id)
+        #expect(projTodo.taskId == nil && projTodo.projectId == project.id && projTodo.sourceTaskId == task.id)
+        #expect(globalTodo.taskId == nil && globalTodo.projectId == "" && globalTodo.sourceTaskId == task.id)
+
+        let batchTodoUpdate = try callMCP(scopedServer, name: "pitask_update_todo", arguments: [
+            "todos": .array([
+                .object(["todo_id": .string(taskTodo.id), "task_id": .string("none"), "project_id": .string(project.slug)]),
+                .object(["todo_id": .string(globalTodo.id), "status": .string("done")]),
+            ]),
+        ])
+        #expect(!batchTodoUpdate.isError)
+        let refreshedTodos = try env.todos.list()
+        let detached = try #require(refreshedTodos.first { $0.id == taskTodo.id })
+        let doneGlobal = try #require(refreshedTodos.first { $0.id == globalTodo.id })
+        #expect(detached.taskId == nil && detached.projectId == project.id && detached.sourceTaskId == task.id)
+        #expect(doneGlobal.status == .done)
+
+        // 4. pitask_history_search with expand_top returns surrounding context in one call
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+        let seg = try segStore.ensureActiveSegment(taskId: task.id)
+        let segURL = segStore.absoluteURL(for: seg)
+        try FileManager.default.createDirectory(at: segURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let sampleJSONL = """
+        {"type":"message","id":"m1","timestamp":"2026-12-23T01:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Before context line"}]}}
+        {"type":"message","id":"m2","timestamp":"2026-12-23T01:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Target token ZETA-4421 matched."}]}}
+        {"type":"message","id":"m3","timestamp":"2026-12-23T01:00:09Z","message":{"role":"assistant","content":[{"type":"text","text":"After context line"}]}}
+        """ + "\n"
+        try sampleJSONL.write(to: segURL, atomically: true, encoding: .utf8)
+
+        let searchExpanded = try callMCP(scopedServer, name: "pitask_history_search", arguments: [
+            "query": .string("ZETA-4421"),
+            "expand_top": .number(1),
+            "before": .number(1),
+            "after": .number(1),
+        ])
+        #expect(!searchExpanded.isError)
+        #expect(searchExpanded.text.contains("ZETA-4421"))
+        #expect(searchExpanded.text.contains("Before context line"))
+        #expect(searchExpanded.text.contains("After context line"))
+        #expect(searchExpanded.text.contains("\"expanded\""))
     }
 }

@@ -190,60 +190,199 @@ enum InboxCommands {
             }
 
         case "add":
-            let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
-            let taskId = normalizeTaskArg(parsed.option("task"))
-            let projectId = resolveProjectId(parsed.option("project")) ?? ""
-            let sourceTaskId = normalizeTaskArg(parsed.option("source-task"))
-            let todo = try env.todos.add(
-                title: title,
-                taskId: taskId,
-                sourceTaskId: sourceTaskId,
-                projectId: projectId,
-                dueAt: parsed.option("due") ?? "",
-                note: parsed.option("note") ?? "",
-                actor: parsed.option("actor") ?? "cli"
-            )
-            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
-            if parsed.jsonOutput {
-                try CLIOutput.printJSON(todo)
+            if let batchRaw = parsed.option("batch-json") {
+                guard case let .array(rawItems) = try CanonicalJSON.decodeData(JSONValue.self, from: Data(batchRaw.utf8), context: "--batch-json JSON") else {
+                    throw PiTaskError.invalidInput("--batch-json must be a JSON array of todo objects.")
+                }
+                let defaultTaskId = normalizeTaskArg(parsed.option("task"))
+                let defaultProjectId = resolveProjectId(parsed.option("project")) ?? ""
+                let defaultSourceTaskId = normalizeTaskArg(parsed.option("source-task"))
+                let specs: [TodoAddSpec] = try rawItems.map { val in
+                    guard case let .object(obj) = val else {
+                        throw PiTaskError.invalidInput("Each element in --batch-json must be an object.")
+                    }
+                    let str: (String) -> String? = { key in
+                        guard case let .string(s) = obj[key] else { return nil }
+                        return s
+                    }
+                    guard let title = str("title")?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+                        throw PiTaskError.invalidInput("Each todo item in --batch-json requires a non-empty 'title'.")
+                    }
+                    let rawScope = str("scope")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let rawTask = str("task_id") ?? str("task")
+                    let rawProj = str("project_id") ?? str("project")
+                    let rawSource = str("source_task_id") ?? str("source_task")
+                    let isDetach = rawTask.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                        .map { $0 == "none" || $0 == "null" } ?? false
+
+                    let resolvedTask: String?
+                    let resolvedProject: String
+                    if rawScope == "project" || (rawScope == nil && isDetach) {
+                        resolvedTask = nil
+                        resolvedProject = resolveProjectId(rawProj) ?? defaultProjectId
+                    } else if rawScope == "standalone" {
+                        resolvedTask = nil
+                        resolvedProject = resolveProjectId(rawProj) ?? ""
+                    } else {
+                        resolvedTask = rawTask != nil ? normalizeTaskArg(rawTask) : defaultTaskId
+                        resolvedProject = resolveProjectId(rawProj) ?? defaultProjectId
+                    }
+                    return TodoAddSpec(
+                        title: title,
+                        taskId: resolvedTask,
+                        sourceTaskId: normalizeTaskArg(rawSource) ?? defaultSourceTaskId,
+                        projectId: resolvedProject,
+                        dueAt: str("due_at") ?? str("due") ?? "",
+                        note: str("note") ?? ""
+                    )
+                }
+                let created = try env.todos.addBatch(specs, actor: parsed.option("actor") ?? "cli")
+                let touchedTasks = Set(created.compactMap(\.taskId))
+                if touchedTasks.isEmpty {
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed")
+                } else {
+                    for tid in touchedTasks {
+                        UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: tid)
+                    }
+                }
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(created)
+                } else {
+                    print("Added \(created.count) todo(s).")
+                }
             } else {
-                print("Added todo \(todo.id): \(todo.title)")
+                let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
+                let taskId = normalizeTaskArg(parsed.option("task"))
+                let projectId = resolveProjectId(parsed.option("project")) ?? ""
+                let sourceTaskId = normalizeTaskArg(parsed.option("source-task"))
+                let todo = try env.todos.add(
+                    title: title,
+                    taskId: taskId,
+                    sourceTaskId: sourceTaskId,
+                    projectId: projectId,
+                    dueAt: parsed.option("due") ?? "",
+                    note: parsed.option("note") ?? "",
+                    actor: parsed.option("actor") ?? "cli"
+                )
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(todo)
+                } else {
+                    print("Added todo \(todo.id): \(todo.title)")
+                }
             }
 
         case "update":
-            let id = try parsed.requirePositional(2, label: "todo-id")
-            let status = try parsed.option("status").map { raw -> TodoStatus in
-                guard let s = TodoStatus(rawValue: raw) else {
-                    throw PiTaskError.invalidInput("Invalid todo status '\(raw)'.")
+            if let batchRaw = parsed.option("batch-json") {
+                guard case let .array(rawItems) = try CanonicalJSON.decodeData(JSONValue.self, from: Data(batchRaw.utf8), context: "--batch-json JSON") else {
+                    throw PiTaskError.invalidInput("--batch-json must be a JSON array of todo update objects.")
                 }
-                return s
-            }
-            let taskUpdate: String?? = parsed.option("task").map { raw in
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
-                    return nil
+                let specs: [TodoUpdateSpec] = try rawItems.map { val in
+                    guard case let .object(obj) = val else {
+                        throw PiTaskError.invalidInput("Each element in --batch-json must be an object.")
+                    }
+                    let str: (String) -> String? = { key in
+                        guard case let .string(s) = obj[key] else { return nil }
+                        return s
+                    }
+                    guard let id = (str("todo_id") ?? str("id"))?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+                        throw PiTaskError.invalidInput("Each todo update item in --batch-json requires 'todo_id' or 'id'.")
+                    }
+                    let status: TodoStatus? = try str("status").map { raw in
+                        guard let s = TodoStatus(rawValue: raw) else {
+                            throw PiTaskError.invalidInput("Invalid todo status '\(raw)'.")
+                        }
+                        return s
+                    }
+                    let taskKey = obj["task_id"] != nil ? "task_id" : (obj["task"] != nil ? "task" : nil)
+                    let taskUpdate: String?? = taskKey.flatMap { k -> String?? in
+                        guard let v = obj[k] else { return nil }
+                        if case .null = v { return .some(nil) }
+                        if case let .string(raw) = v {
+                            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                                return .some(nil)
+                            }
+                            return .some(trimmed)
+                        }
+                        return nil
+                    }
+                    let projectKey = obj["project_id"] != nil ? "project_id" : (obj["project"] != nil ? "project" : nil)
+                    let projectUpdate: String? = projectKey.flatMap { k -> String? in
+                        guard let v = obj[k] else { return nil }
+                        if case .null = v { return "" }
+                        if case let .string(raw) = v { return resolveProjectId(raw) }
+                        return nil
+                    }
+                    let dueKey = obj["due_at"] != nil ? "due_at" : (obj["due"] != nil ? "due" : nil)
+                    let dueUpdate: String? = dueKey.flatMap { k -> String? in
+                        guard let v = obj[k] else { return nil }
+                        if case .null = v { return "" }
+                        if case let .string(raw) = v {
+                            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return (trimmed.lowercased() == "none" || trimmed.lowercased() == "null") ? "" : trimmed
+                        }
+                        return nil
+                    }
+                    return TodoUpdateSpec(
+                        id: id,
+                        title: str("title"),
+                        note: str("note"),
+                        dueAt: dueUpdate,
+                        status: status,
+                        taskId: taskUpdate,
+                        projectId: projectUpdate
+                    )
                 }
-                return trimmed
-            }
-            let projectUpdate: String? = resolveProjectId(parsed.option("project"))
-            let dueUpdate: String? = parsed.option("due").map { raw in
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                return (trimmed.lowercased() == "none" || trimmed.lowercased() == "null") ? "" : trimmed
-            }
-            let todo = try env.todos.update(
-                id: id,
-                title: parsed.option("title"),
-                note: parsed.option("note"),
-                dueAt: dueUpdate,
-                status: status,
-                taskId: taskUpdate,
-                projectId: projectUpdate
-            )
-            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
-            if parsed.jsonOutput {
-                try CLIOutput.printJSON(todo)
+                let updated = try env.todos.updateBatch(specs)
+                let touchedTasks = Set(updated.compactMap(\.taskId))
+                if touchedTasks.isEmpty {
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed")
+                } else {
+                    for tid in touchedTasks {
+                        UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: tid)
+                    }
+                }
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(updated)
+                } else {
+                    print("Updated \(updated.count) todo(s).")
+                }
             } else {
-                print("Updated todo \(todo.id): \(todo.title)")
+                let id = try parsed.requirePositional(2, label: "todo-id")
+                let status = try parsed.option("status").map { raw -> TodoStatus in
+                    guard let s = TodoStatus(rawValue: raw) else {
+                        throw PiTaskError.invalidInput("Invalid todo status '\(raw)'.")
+                    }
+                    return s
+                }
+                let taskUpdate: String?? = parsed.option("task").map { raw in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                        return nil
+                    }
+                    return trimmed
+                }
+                let projectUpdate: String? = resolveProjectId(parsed.option("project"))
+                let dueUpdate: String? = parsed.option("due").map { raw in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (trimmed.lowercased() == "none" || trimmed.lowercased() == "null") ? "" : trimmed
+                }
+                let todo = try env.todos.update(
+                    id: id,
+                    title: parsed.option("title"),
+                    note: parsed.option("note"),
+                    dueAt: dueUpdate,
+                    status: status,
+                    taskId: taskUpdate,
+                    projectId: projectUpdate
+                )
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: todo.taskId)
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(todo)
+                } else {
+                    print("Updated todo \(todo.id): \(todo.title)")
+                }
             }
 
         case "done":

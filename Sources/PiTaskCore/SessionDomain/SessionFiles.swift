@@ -119,8 +119,7 @@ struct SessionFiles {
 
     func copy(_ session: TemporarySessionRecord, to task: TaskRecord, created: inout [URL]) throws {
         try checkWorkspace(session.id)
-        try directory(paths.resolveRelativeDataPath("tasks"))
-        try directory(paths.activeTasksDir)
+        try directory(paths.tasksDir)
         let destination = paths.resolveRelativeDataPath(task.path)
         try make(destination)
         created.append(destination)

@@ -214,6 +214,28 @@ test('consolidated history expand_top and compound milestone updates save extra 
   assert.equal(compound.checkpoint.id, 7);
   assert.equal(compound.inbox_ack.acked_count, 1);
 
+  await call('milestone', {
+    action: 'add',
+    milestones: [
+      { id: 'M-1', title: 'Stage 1', status: 'active' },
+      { id: 'M-2', title: 'Stage 2', depends_on: ['M-1'] },
+    ],
+  });
+  assert.deepEqual(calls.at(-1), [
+    'milestone',
+    'add',
+    'T-2',
+    '--batch-json',
+    JSON.stringify([
+      { id: 'M-1', title: 'Stage 1', status: 'active' },
+      { id: 'M-2', title: 'Stage 2', depends_on: ['M-1'] },
+    ]),
+    '--json',
+  ]);
+
+  await call('milestone', { action: 'update', id: 'M-2', depends_on: [] });
+  assert.deepEqual(calls.at(-1), ['milestone', 'update', 'M-2', '--task', 'T-2', '--depends-on', 'none', '--json']);
+
   const jobs = await call('job', { action: 'list' });
   assert.equal(jobs.length, 1);
   await call('job', { action: 'run_now', job_id: 'job-1' });

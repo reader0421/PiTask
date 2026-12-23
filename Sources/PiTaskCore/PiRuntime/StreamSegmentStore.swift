@@ -747,7 +747,11 @@ public final class StreamSegmentStore: Sendable {
         segment: Int? = nil,
         since: String? = nil,
         limit: Int = 10,
-        offset: Int = 0
+        offset: Int = 0,
+        expandTop: Int = 0,
+        before: Int = 1,
+        after: Int = 1,
+        maxCharsPerEntry: Int = 4000
     ) throws -> HistorySearchResult {
         let terms = query
             .split(whereSeparator: \.isWhitespace)
@@ -789,7 +793,25 @@ public final class StreamSegmentStore: Sendable {
             }
         }
 
-        return HistorySearchResult(totalHits: total, hits: page)
+        let clampedExpand = max(0, min(expandTop, 5))
+        var expandedWindows: [HistoryReadResult]?
+        if clampedExpand > 0, !page.isEmpty {
+            let items = page.prefix(clampedExpand).compactMap { hit in
+                try? readHistoryAround(
+                    taskId: taskId,
+                    segment: hit.segment,
+                    entryId: hit.entryId,
+                    before: before,
+                    after: after,
+                    maxCharsPerEntry: maxCharsPerEntry
+                )
+            }
+            if !items.isEmpty {
+                expandedWindows = items
+            }
+        }
+
+        return HistorySearchResult(totalHits: total, hits: page, expanded: expandedWindows)
     }
 
     public func readHistoryAround(

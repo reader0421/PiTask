@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import PiTaskCore
 import PiTaskDesignSystem
 import SwiftUI
@@ -14,11 +15,7 @@ struct TaskLiveLogsTabView: View {
     @State private var showCreatePopover = false
     @State private var newLogTitle = ""
 
-    private var streams: [LogStreamRecord] {
-        appState.logStreams(for: taskId, includeArchived: showArchived)
-    }
-
-    private var selectedStream: LogStreamRecord? {
+    private func resolvedSelectedStream(in streams: [LogStreamRecord]) -> LogStreamRecord? {
         if let selectedLogId, let match = streams.first(where: { $0.id == selectedLogId }) {
             return match
         }
@@ -26,14 +23,17 @@ struct TaskLiveLogsTabView: View {
     }
 
     var body: some View {
+        let currentStreams = appState.logStreams(for: taskId, includeArchived: showArchived)
+        let activeStream = resolvedSelectedStream(in: currentStreams)
+
         VStack(alignment: .leading, spacing: 0) {
             // Stream selector + actions bar
             HStack(spacing: 6) {
-                if !streams.isEmpty {
+                if !currentStreams.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 5) {
-                            ForEach(streams) { stream in
-                                let isSelected = selectedStream?.id == stream.id
+                            ForEach(currentStreams) { stream in
+                                let isSelected = activeStream?.id == stream.id
                                 Button {
                                     selectedLogId = stream.id
                                 } label: {
@@ -111,14 +111,13 @@ struct TaskLiveLogsTabView: View {
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-            if let stream = selectedStream {
+            if let stream = activeStream {
                 LiveLogStreamConsoleView(
                     appState: appState,
                     stream: stream,
                     compactHeader: true,
                     onJumpToTask: nil
                 )
-                .id(stream.id)
             } else {
                 VStack(spacing: 12) {
                     PiTaskEmptyState(
@@ -184,7 +183,7 @@ struct GlobalLiveLogsView: View {
     @State private var searchText = ""
     @State private var selectedLogId: String?
 
-    private var filteredStreams: [LogStreamRecord] {
+    private func computeFilteredStreams() -> [LogStreamRecord] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return appState.allLogStreams.filter { rec in
             switch filter {
@@ -203,14 +202,18 @@ struct GlobalLiveLogsView: View {
         }
     }
 
-    private var selectedStream: LogStreamRecord? {
-        if let selectedLogId, let match = filteredStreams.first(where: { $0.id == selectedLogId }) {
+    private func resolvedSelectedStream(in streams: [LogStreamRecord]) -> LogStreamRecord? {
+        if let selectedLogId, let match = streams.first(where: { $0.id == selectedLogId }) {
             return match
         }
-        return filteredStreams.first
+        return streams.first
     }
 
     var body: some View {
+        let currentStreams = computeFilteredStreams()
+        let activeStream = resolvedSelectedStream(in: currentStreams)
+        let taskTitlesById = Dictionary(appState.taskDirectory.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+
         PiTaskSplitLayout(sidebarWidth: 280, minSidebarWidth: 220, maxSidebarWidth: 400) {
             VStack(alignment: .leading, spacing: 8) {
                 PiTaskSearchField(L10n.t("搜索输出标题 / 任务 ID...", "Search output title / task ID..."), text: $searchText)
@@ -227,7 +230,7 @@ struct GlobalLiveLogsView: View {
 
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-                if filteredStreams.isEmpty {
+                if currentStreams.isEmpty {
                     PiTaskEmptyState(
                         icon: "terminal.fill",
                         title: L10n.t("暂无输出流", "No Output Streams"),
@@ -237,8 +240,8 @@ struct GlobalLiveLogsView: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(filteredStreams) { stream in
-                                let isSelected = selectedStream?.id == stream.id
+                            ForEach(currentStreams) { stream in
+                                let isSelected = activeStream?.id == stream.id
                                 Button {
                                     selectedLogId = stream.id
                                 } label: {
@@ -258,7 +261,7 @@ struct GlobalLiveLogsView: View {
                                         }
 
                                         HStack(spacing: 6) {
-                                            Text(taskTitle(for: stream.taskId))
+                                            Text(taskTitlesById[stream.taskId] ?? stream.taskId)
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
@@ -285,14 +288,13 @@ struct GlobalLiveLogsView: View {
                 }
             }
         } detail: {
-            if let stream = selectedStream {
+            if let stream = activeStream {
                 LiveLogStreamConsoleView(
                     appState: appState,
                     stream: stream,
                     compactHeader: false,
                     onJumpToTask: { onOpenTask(stream.taskId) }
                 )
-                .id(stream.id)
             } else {
                 PiTaskEmptyState(
                     icon: "terminal.fill",
@@ -322,15 +324,11 @@ struct GlobalLiveLogsView: View {
         }
         .buttonStyle(.plain)
     }
-
-    private func taskTitle(for taskId: String) -> String {
-        appState.allTasks.first(where: { $0.id == taskId })?.title ?? taskId
-    }
 }
 
-// MARK: - Live Log Console (Incremental Tail + Pause-to-Copy + Filter)
+// MARK: - Live Log Console (Background Incremental Tail + O(Delta) NSTextStorage)
 
-private enum LogLevelFilter: String, CaseIterable, Identifiable {
+fileprivate enum LogLevelFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case warnOrError
     case errorOnly
@@ -344,50 +342,18 @@ struct LiveLogStreamConsoleView: View {
     let compactHeader: Bool
     let onJumpToTask: (() -> Void)?
 
-    @State private var rawBuffer: String = ""
-    @State private var currentOffset: UInt64? = nil
-    @State private var fileSizeBytes: UInt64 = 0
-    @State private var lastModifiedAt: Date? = nil
-    @State private var isFollowing: Bool = true
+    @State private var controller = LogConsoleController()
     @State private var filterText: String = ""
     @State private var levelFilter: LogLevelFilter = .all
     @State private var wrapLines: Bool = true
     @State private var copiedPath: Bool = false
-    @State private var pollTick: Int = 0
-
-    private let maxBufferChars = 520_000
 
     private var isActivelyWriting: Bool {
         if stream.isProcessAlive { return true }
-        if let mod = lastModifiedAt, Date().timeIntervalSince(mod) < 5.0 {
+        if let mod = controller.lastModifiedAt, Date().timeIntervalSince(mod) < 5.0 {
             return true
         }
         return false
-    }
-
-    private var displayedText: String {
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty || levelFilter != .all else { return rawBuffer }
-        let lower = q.lowercased()
-        let matched = rawBuffer
-            .components(separatedBy: "\n")
-            .filter { line in
-                if levelFilter != .all {
-                    let level = LogTextHighlighter.classifyLine(line)
-                    switch levelFilter {
-                    case .all: break
-                    case .warnOrError:
-                        guard level == .error || level == .warn else { return false }
-                    case .errorOnly:
-                        guard level == .error else { return false }
-                    }
-                }
-                if !lower.isEmpty {
-                    return line.lowercased().contains(lower)
-                }
-                return true
-            }
-        return matched.joined(separator: "\n")
     }
 
     var body: some View {
@@ -424,7 +390,7 @@ struct LiveLogStreamConsoleView: View {
 
                     Spacer(minLength: 4)
 
-                    Text(formatBytes(fileSizeBytes))
+                    Text(formatBytes(controller.fileSizeBytes))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
 
@@ -451,20 +417,20 @@ struct LiveLogStreamConsoleView: View {
                 // Controls toolbar: Pause/Follow, Filter, Copy Path, Actions
                 HStack(spacing: 6) {
                     Button {
-                        isFollowing.toggle()
+                        controller.setFollowing(!controller.isFollowing)
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: isFollowing ? "pause.fill" : "play.fill")
+                            Image(systemName: controller.isFollowing ? "pause.fill" : "play.fill")
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text(isFollowing ? L10n.t("跟随中", "Following") : L10n.t("已暂停 · 回到底部", "Paused · Follow"))
+                            Text(controller.isFollowing ? L10n.t("跟随中", "Following") : L10n.t("已暂停 · 回到底部", "Paused · Follow"))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
-                        .foregroundStyle(isFollowing ? PiTaskTheme.okColor : PiTaskTheme.warnColor)
+                        .foregroundStyle(controller.isFollowing ? PiTaskTheme.okColor : PiTaskTheme.warnColor)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill((isFollowing ? PiTaskTheme.okColor : PiTaskTheme.warnColor).opacity(0.14))
+                                .fill((controller.isFollowing ? PiTaskTheme.okColor : PiTaskTheme.warnColor).opacity(0.14))
                         )
                     }
                     .buttonStyle(.plain)
@@ -499,7 +465,7 @@ struct LiveLogStreamConsoleView: View {
                     .help(L10n.t("复制托管输出文件路径（可直接重定向输出或 tail -f）", "Copy managed output file path"))
 
                     Button {
-                        rawBuffer = ""
+                        controller.clearBuffer()
                     } label: {
                         Image(systemName: "eraser")
                             .font(.system(size: 10.5))
@@ -509,8 +475,7 @@ struct LiveLogStreamConsoleView: View {
 
                     Menu {
                         Button(L10n.t("重新加载最新尾部输出", "Reload Latest Output")) {
-                            currentOffset = nil
-                            pollLogFile()
+                            controller.reloadLatest()
                         }
                         Button(wrapLines ? L10n.t("关闭自动换行", "Disable Line Wrap") : L10n.t("开启自动换行", "Enable Line Wrap")) {
                             wrapLines.toggle()
@@ -552,9 +517,15 @@ struct LiveLogStreamConsoleView: View {
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-            // Native high-performance streaming log viewport
+            // Reusable native AppKit streaming log viewport with placeholder overlay
             ZStack(alignment: .bottomTrailing) {
-                if rawBuffer.isEmpty && fileSizeBytes == 0 {
+                NativeLogTextView(
+                    controller: controller,
+                    wrapLines: wrapLines
+                )
+                .background(PiTaskTheme.canvasBackground)
+
+                if controller.isEmpty && controller.fileSizeBytes == 0 {
                     VStack(spacing: 8) {
                         Image(systemName: "waveform")
                             .font(.system(size: 20))
@@ -572,18 +543,11 @@ struct LiveLogStreamConsoleView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(PiTaskTheme.canvasBackground)
-                } else {
-                    NativeLogTextView(
-                        text: displayedText,
-                        highlightQuery: filterText.trimmingCharacters(in: .whitespacesAndNewlines),
-                        isFollowing: $isFollowing,
-                        wrapLines: wrapLines
-                    )
                 }
 
-                if !isFollowing && !rawBuffer.isEmpty {
+                if !controller.isFollowing && !controller.isEmpty {
                     Button {
-                        isFollowing = true
+                        controller.setFollowing(true)
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.down.to.line")
@@ -604,37 +568,24 @@ struct LiveLogStreamConsoleView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: stream.id) {
-            currentOffset = nil
-            pollLogFile()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                if Task.isCancelled { break }
-                pollLogFile()
-            }
+            controller.switchStream(id: stream.id, filePath: stream.filePath)
+            await controller.runTailLoop(streamId: stream.id, filePath: stream.filePath)
         }
-    }
-
-    private func pollLogFile() {
-        let chunk = LogStreamStore.readIncremental(filePath: stream.filePath, fromOffset: currentOffset)
-        fileSizeBytes = chunk.fileSize
-        lastModifiedAt = chunk.modifiedAt
-        currentOffset = chunk.newOffset
-
-        if chunk.resetBuffer {
-            rawBuffer = chunk.appendedText
-        } else if !chunk.appendedText.isEmpty {
-            rawBuffer.append(chunk.appendedText)
-            if rawBuffer.count > maxBufferChars {
-                let overflow = rawBuffer.count - maxBufferChars
-                let cutIdx = rawBuffer.index(rawBuffer.startIndex, offsetBy: overflow)
-                if let nl = rawBuffer[cutIdx...].firstIndex(of: "\n") {
-                    rawBuffer = String(rawBuffer[rawBuffer.index(after: nl)...])
-                } else {
-                    rawBuffer = String(rawBuffer[cutIdx...])
-                }
+        .task(id: filterText) {
+            let trimmed = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed != controller.currentFilterQuery else { return }
+            if !trimmed.isEmpty {
+                try? await Task.sleep(for: .milliseconds(150))
+                if Task.isCancelled { return }
             }
+            controller.setFilter(levelFilter: levelFilter, filterQuery: trimmed)
         }
-        pollTick &+= 1
+        .onChange(of: levelFilter) { _, newLevel in
+            controller.setFilter(
+                levelFilter: newLevel,
+                filterQuery: filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
     }
 
     private func formatBytes(_ bytes: UInt64) -> String {
@@ -668,9 +619,373 @@ struct LiveLogStreamConsoleView: View {
     }
 }
 
-// MARK: - ANSI + Semantic Log Highlighter
+// MARK: - Incremental Log Console Controller
 
-private enum LogSemanticLevel {
+@Observable
+@MainActor
+fileprivate final class LogConsoleController {
+    var fileSizeBytes: UInt64 = 0
+    var lastModifiedAt: Date? = nil
+    var isEmpty: Bool = true
+    var isFollowing: Bool = true
+
+    @ObservationIgnored weak var scrollView: NSScrollView?
+    @ObservationIgnored weak var textView: NSTextView?
+    @ObservationIgnored weak var coordinator: NativeLogTextView.Coordinator?
+
+    @ObservationIgnored private(set) var currentLevelFilter: LogLevelFilter = .all
+    @ObservationIgnored private(set) var currentFilterQuery: String = ""
+
+    @ObservationIgnored private var activeStreamId: String = ""
+    @ObservationIgnored private var activeFilePath: String = ""
+    @ObservationIgnored private var streamGeneration: UInt64 = 0
+    @ObservationIgnored private var filterGeneration: UInt64 = 0
+    @ObservationIgnored private var currentOffset: UInt64? = nil
+
+    @ObservationIgnored private var rawRingBuffer: String = ""
+    @ObservationIgnored private var pendingPartialLine: String = ""
+    @ObservationIgnored private var uncommittedTailUTF16Len: Int = 0
+    @ObservationIgnored private var needsInitialAttachRender = false
+
+    @ObservationIgnored private var immediatePollTask: Task<Void, Never>?
+    @ObservationIgnored private var filterTask: Task<Void, Never>?
+
+    private let maxDisplayUTF16Chars = 200_000
+    private let trimTargetUTF16Chars = 160_000
+    private let maxPartialLineChars = 8_192
+
+    private enum PollResult: Sendable {
+        case unchanged(fileSize: UInt64, modifiedAt: Date?)
+        case updated(
+            chunk: LogReadChunk,
+            completeText: String,
+            newPartial: String,
+            completeRuns: [ParsedLogRun],
+            partialRuns: [ParsedLogRun]
+        )
+    }
+
+    func attach(scrollView: NSScrollView, textView: NSTextView, coordinator: NativeLogTextView.Coordinator) {
+        self.scrollView = scrollView
+        self.textView = textView
+        self.coordinator = coordinator
+        if needsInitialAttachRender {
+            needsInitialAttachRender = false
+            setFilter(levelFilter: currentLevelFilter, filterQuery: currentFilterQuery)
+        }
+    }
+
+    func switchStream(id: String, filePath: String) {
+        guard activeStreamId != id || activeFilePath != filePath else { return }
+        immediatePollTask?.cancel()
+        immediatePollTask = nil
+        filterTask?.cancel()
+        filterTask = nil
+
+        activeStreamId = id
+        activeFilePath = filePath
+        streamGeneration &+= 1
+        currentOffset = nil
+        rawRingBuffer = ""
+        pendingPartialLine = ""
+        uncommittedTailUTF16Len = 0
+        needsInitialAttachRender = false
+
+        if fileSizeBytes != 0 { fileSizeBytes = 0 }
+        if lastModifiedAt != nil { lastModifiedAt = nil }
+        if !isEmpty { isEmpty = true }
+        if !isFollowing { isFollowing = true }
+
+        clearTextStorage()
+    }
+
+    func setFollowing(_ follow: Bool) {
+        guard isFollowing != follow else { return }
+        isFollowing = follow
+        if follow {
+            if let textView, textView.selectedRange().length > 0 {
+                textView.setSelectedRange(NSRange(location: (textView.textStorage?.length ?? 0), length: 0))
+            }
+            scrollToBottomIfFollowing()
+            triggerImmediatePoll()
+        }
+    }
+
+    func clearBuffer() {
+        filterTask?.cancel()
+        filterTask = nil
+        filterGeneration &+= 1
+        rawRingBuffer = ""
+        pendingPartialLine = ""
+        uncommittedTailUTF16Len = 0
+        needsInitialAttachRender = false
+        clearTextStorage()
+        if !isEmpty { isEmpty = true }
+    }
+
+    func reloadLatest() {
+        immediatePollTask?.cancel()
+        immediatePollTask = nil
+        streamGeneration &+= 1
+        currentOffset = nil
+        rawRingBuffer = ""
+        pendingPartialLine = ""
+        uncommittedTailUTF16Len = 0
+        if !isFollowing { isFollowing = true }
+        triggerImmediatePoll()
+    }
+
+    func setFilter(levelFilter: LogLevelFilter, filterQuery: String) {
+        let queryChanged = (currentLevelFilter != levelFilter || currentFilterQuery != filterQuery)
+        currentLevelFilter = levelFilter
+        currentFilterQuery = filterQuery
+        filterTask?.cancel()
+        filterGeneration &+= 1
+        let targetStreamGen = streamGeneration
+        let targetFilterGen = filterGeneration
+        let committedSnapshot = rawRingBuffer
+        let partialSnapshot = pendingPartialLine
+
+        guard queryChanged || needsInitialAttachRender || (textView?.textStorage?.length == 0 && (!committedSnapshot.isEmpty || !partialSnapshot.isEmpty)) else {
+            return
+        }
+
+        filterTask = Task { [weak self] in
+            let (committedRuns, partialRuns) = await Task.detached(priority: .userInitiated) {
+                let cRuns = LogChunkParser.parse(text: committedSnapshot, levelFilter: levelFilter, filterQuery: filterQuery)
+                let pRuns = partialSnapshot.isEmpty
+                    ? []
+                    : LogChunkParser.parse(text: partialSnapshot, levelFilter: levelFilter, filterQuery: filterQuery)
+                return (cRuns, pRuns)
+            }.value
+
+            guard !Task.isCancelled, let self else { return }
+            guard self.streamGeneration == targetStreamGen, self.filterGeneration == targetFilterGen else { return }
+            self.replaceTextStorage(completeRuns: committedRuns, partialRuns: partialRuns)
+        }
+    }
+
+    func runTailLoop(streamId: String, filePath: String) async {
+        _ = await pollOnce(expectedStreamId: streamId, filePath: filePath)
+        while !Task.isCancelled {
+            let activeRecently: Bool
+            if let mod = lastModifiedAt, Date().timeIntervalSince(mod) < 5.0 {
+                activeRecently = true
+            } else {
+                activeRecently = false
+            }
+            let sleepMs = activeRecently ? 250 : 1000
+            do {
+                try await Task.sleep(for: .milliseconds(sleepMs))
+            } catch {
+                break
+            }
+            if Task.isCancelled { break }
+            let didUpdate = await pollOnce(expectedStreamId: streamId, filePath: filePath)
+            _ = didUpdate
+        }
+    }
+
+    private func triggerImmediatePoll() {
+        immediatePollTask?.cancel()
+        let sid = activeStreamId
+        let path = activeFilePath
+        guard !sid.isEmpty, !path.isEmpty else { return }
+        immediatePollTask = Task { [weak self] in
+            guard let self else { return }
+            _ = await self.pollOnce(expectedStreamId: sid, filePath: path)
+        }
+    }
+
+    private func pollOnce(expectedStreamId: String, filePath: String) async -> Bool {
+        guard activeStreamId == expectedStreamId else { return false }
+        let targetStreamGen = streamGeneration
+        let targetFilterGen = filterGeneration
+
+        // When paused or selecting text, keep textStorage 100% frozen and only stat the file cheaply off main thread.
+        let hasSelection = (textView?.selectedRange().length ?? 0) > 0
+        if !isFollowing || hasSelection {
+            let (size, mod) = await Task.detached(priority: .utility) {
+                LogStreamStore.statFile(filePath: filePath)
+            }.value
+            guard streamGeneration == targetStreamGen, activeStreamId == expectedStreamId else { return false }
+            if fileSizeBytes != size { fileSizeBytes = size }
+            if lastModifiedAt != mod { lastModifiedAt = mod }
+            return false
+        }
+
+        let offsetSnapshot = currentOffset
+        let prevPartialSnapshot = pendingPartialLine
+        let levelSnapshot = currentLevelFilter
+        let querySnapshot = currentFilterQuery
+        let maxPartial = maxPartialLineChars
+
+        let result: PollResult = await Task.detached(priority: .utility) {
+            let chunk = LogStreamStore.readIncremental(filePath: filePath, fromOffset: offsetSnapshot)
+            if !chunk.resetBuffer && chunk.appendedText.isEmpty {
+                return .unchanged(fileSize: chunk.fileSize, modifiedAt: chunk.modifiedAt)
+            }
+            let combined = chunk.resetBuffer ? chunk.appendedText : (prevPartialSnapshot + chunk.appendedText)
+            let (completeText, newPartial) = LogChunkParser.splitCompleteAndPartial(combined, maxPartialChars: maxPartial)
+            let completeRuns = completeText.isEmpty
+                ? []
+                : LogChunkParser.parse(text: completeText, levelFilter: levelSnapshot, filterQuery: querySnapshot)
+            let partialRuns = newPartial.isEmpty
+                ? []
+                : LogChunkParser.parse(text: newPartial, levelFilter: levelSnapshot, filterQuery: querySnapshot)
+            return .updated(
+                chunk: chunk,
+                completeText: completeText,
+                newPartial: newPartial,
+                completeRuns: completeRuns,
+                partialRuns: partialRuns
+            )
+        }.value
+
+        guard !Task.isCancelled, streamGeneration == targetStreamGen, activeStreamId == expectedStreamId else {
+            return false
+        }
+
+        switch result {
+        case let .unchanged(fileSize, modifiedAt):
+            if fileSizeBytes != fileSize { fileSizeBytes = fileSize }
+            if lastModifiedAt != modifiedAt { lastModifiedAt = modifiedAt }
+            return false
+
+        case let .updated(chunk, completeText, newPartial, completeRuns, partialRuns):
+            // Drop stale parse result if filter changed while background read was in flight
+            guard filterGeneration == targetFilterGen else {
+                // Retry immediately with new filter settings
+                triggerImmediatePoll()
+                return false
+            }
+
+            currentOffset = chunk.newOffset
+            if fileSizeBytes != chunk.fileSize { fileSizeBytes = chunk.fileSize }
+            if lastModifiedAt != chunk.modifiedAt { lastModifiedAt = chunk.modifiedAt }
+
+            if chunk.resetBuffer {
+                rawRingBuffer = completeText
+                pendingPartialLine = newPartial
+                trimRawRingBufferIfNeeded()
+                replaceTextStorage(completeRuns: completeRuns, partialRuns: partialRuns)
+            } else {
+                if !completeText.isEmpty {
+                    rawRingBuffer.append(completeText)
+                    trimRawRingBufferIfNeeded()
+                }
+                pendingPartialLine = newPartial
+                appendToTextStorage(completeRuns: completeRuns, partialRuns: partialRuns)
+            }
+
+            let nowEmpty = rawRingBuffer.isEmpty && pendingPartialLine.isEmpty
+            if isEmpty != nowEmpty { isEmpty = nowEmpty }
+            return true
+        }
+    }
+
+    private func trimRawRingBufferIfNeeded() {
+        let count = rawRingBuffer.utf16.count
+        guard count > maxDisplayUTF16Chars else { return }
+        let overflow = count - trimTargetUTF16Chars
+        let cutIdx = rawRingBuffer.utf16.index(rawRingBuffer.utf16.startIndex, offsetBy: overflow, limitedBy: rawRingBuffer.utf16.endIndex)
+            ?? rawRingBuffer.endIndex
+        let charIdx = cutIdx.samePosition(in: rawRingBuffer) ?? rawRingBuffer.endIndex
+        if let nl = rawRingBuffer[charIdx...].firstIndex(of: "\n") {
+            let afterNL = rawRingBuffer.index(after: nl)
+            rawRingBuffer = String(rawRingBuffer[afterNL...])
+        } else {
+            rawRingBuffer = String(rawRingBuffer[charIdx...])
+        }
+    }
+
+    private func clearTextStorage() {
+        guard let textView, let storage = textView.textStorage else { return }
+        coordinator?.isProgrammaticUpdate = true
+        defer { coordinator?.isProgrammaticUpdate = false }
+        if storage.length > 0 {
+            storage.beginEditing()
+            storage.deleteCharacters(in: NSRange(location: 0, length: storage.length))
+            storage.endEditing()
+        }
+        coordinator?.hasPerformedInitialScroll = false
+    }
+
+    private func replaceTextStorage(completeRuns: [ParsedLogRun], partialRuns: [ParsedLogRun]) {
+        guard let textView, let storage = textView.textStorage else {
+            needsInitialAttachRender = true
+            return
+        }
+        let committedAttr = LogAttributedBuilder.build(completeRuns)
+        let partialAttr = LogAttributedBuilder.build(partialRuns)
+
+        coordinator?.isProgrammaticUpdate = true
+        storage.beginEditing()
+        storage.setAttributedString(committedAttr)
+        if partialAttr.length > 0 {
+            storage.append(partialAttr)
+        }
+        storage.endEditing()
+        uncommittedTailUTF16Len = partialAttr.length
+        coordinator?.isProgrammaticUpdate = false
+
+        scrollToBottomIfFollowing()
+    }
+
+    private func appendToTextStorage(completeRuns: [ParsedLogRun], partialRuns: [ParsedLogRun]) {
+        guard let textView, let storage = textView.textStorage else {
+            needsInitialAttachRender = true
+            return
+        }
+        let committedAttr = LogAttributedBuilder.build(completeRuns)
+        let partialAttr = LogAttributedBuilder.build(partialRuns)
+
+        coordinator?.isProgrammaticUpdate = true
+        storage.beginEditing()
+
+        if uncommittedTailUTF16Len > 0, storage.length >= uncommittedTailUTF16Len {
+            storage.deleteCharacters(in: NSRange(location: storage.length - uncommittedTailUTF16Len, length: uncommittedTailUTF16Len))
+        }
+        if committedAttr.length > 0 {
+            storage.append(committedAttr)
+        }
+        if partialAttr.length > 0 {
+            storage.append(partialAttr)
+        }
+        uncommittedTailUTF16Len = partialAttr.length
+
+        // Hysteresis trim from head on a newline boundary inside committed prefix
+        if storage.length > maxDisplayUTF16Chars {
+            let committedLen = max(0, storage.length - uncommittedTailUTF16Len)
+            let searchStart = max(0, storage.length - trimTargetUTF16Chars)
+            if searchStart < committedLen {
+                let searchRange = NSRange(location: searchStart, length: committedLen - searchStart)
+                let nlRange = storage.mutableString.range(of: "\n", options: [], range: searchRange)
+                let cutEnd = nlRange.location != NSNotFound ? (nlRange.location + 1) : searchStart
+                if cutEnd > 0, cutEnd <= committedLen {
+                    storage.deleteCharacters(in: NSRange(location: 0, length: cutEnd))
+                }
+            }
+        }
+
+        storage.endEditing()
+        coordinator?.isProgrammaticUpdate = false
+
+        scrollToBottomIfFollowing()
+    }
+
+    private func scrollToBottomIfFollowing() {
+        guard isFollowing,
+              let textView,
+              textView.selectedRange().length == 0
+        else { return }
+        coordinator?.scrollToBottomFast()
+    }
+}
+
+// MARK: - Pure-Swift Off-Main-Thread Log Parser
+
+private enum LogSemanticLevel: Sendable {
     case error
     case warn
     case success
@@ -679,24 +994,297 @@ private enum LogSemanticLevel {
     case normal
 }
 
-@MainActor
-private enum LogTextHighlighter {
-    private static let baseFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    private static let boldFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
-    private static let paragraphStyle: NSParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3.5
-        return style
-    }()
+private enum LogRunColor: Sendable {
+    case label
+    case secondary
+    case tertiary
+    case accent
+    case red
+    case green
+    case orange
+    case blue
+    case purple
+    case teal
+}
 
-    private static let timestampRegex = try? NSRegularExpression(
-        pattern: #"^(\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?|\[?\d{2}:\d{2}:\d{2}(?:\.\d+)?\]?)"#
-    )
-    private static let ansiRegex = try? NSRegularExpression(pattern: #"\u{001B}\[([0-9;]*)m"#)
+private enum LogRunBackground: Sendable {
+    case none
+    case errorTint
+    case warnTint
+}
 
-    static func classifyLine(_ rawLine: String) -> LogSemanticLevel {
-        let stripped = stripANSI(rawLine)
-        let trimmed = stripped.trimmingCharacters(in: .whitespaces)
+private struct ParsedLogRun: Sendable {
+    let text: String
+    let color: LogRunColor
+    let background: LogRunBackground
+    let isBold: Bool
+    let mutedPrefixUTF16Len: Int
+    let queryMatchRanges: [NSRange]
+}
+
+private nonisolated enum LogChunkParser {
+    static func splitCompleteAndPartial(_ text: String, maxPartialChars: Int) -> (complete: String, partial: String) {
+        guard !text.isEmpty else { return ("", "") }
+        if let lastNL = text.lastIndex(of: "\n") {
+            let afterNL = text.index(after: lastNL)
+            let complete = String(text[..<afterNL])
+            let partial = afterNL < text.endIndex ? String(text[afterNL...]) : ""
+            if partial.utf16.count > maxPartialChars {
+                return (complete + partial, "")
+            }
+            return (complete, partial)
+        } else {
+            if text.utf16.count > maxPartialChars {
+                return (text, "")
+            }
+            return ("", text)
+        }
+    }
+
+    static func parse(text: String, levelFilter: LogLevelFilter, filterQuery: String) -> [ParsedLogRun] {
+        guard !text.isEmpty else { return [] }
+        let hasQuery = !filterQuery.isEmpty
+        let lowerQuery = hasQuery ? filterQuery.lowercased() : ""
+        let needsLevelFilter = levelFilter != .all
+
+        var runs: [ParsedLogRun] = []
+        runs.reserveCapacity(max(8, text.utf8.count / 96))
+
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            let lineEnd: String.Index
+            let nextCursor: String.Index
+            if let nl = text[cursor...].firstIndex(of: "\n") {
+                lineEnd = nl
+                nextCursor = text.index(after: nl)
+            } else {
+                lineEnd = text.endIndex
+                nextCursor = text.endIndex
+            }
+            let rawLine = text[cursor..<lineEnd]
+            let lineWithNewline = String(text[cursor..<nextCursor])
+            cursor = nextCursor
+
+            let hasANSI = rawLine.contains("\u{001B}[")
+            if needsLevelFilter || hasQuery {
+                let plain = hasANSI ? stripANSI(rawLine) : String(rawLine)
+                if needsLevelFilter {
+                    let level = classifyPlainLine(plain)
+                    switch levelFilter {
+                    case .all:
+                        break
+                    case .warnOrError:
+                        guard level == .error || level == .warn else { continue }
+                    case .errorOnly:
+                        guard level == .error else { continue }
+                    }
+                }
+                if hasQuery, !plain.lowercased().contains(lowerQuery) {
+                    continue
+                }
+            }
+
+            if hasANSI {
+                parseANSILine(lineWithNewline, query: filterQuery, into: &runs)
+            } else {
+                parseSemanticLine(lineWithNewline, rawLine: rawLine, query: filterQuery, into: &runs)
+            }
+        }
+        return runs
+    }
+
+    private static func parseSemanticLine(
+        _ lineWithNewline: String,
+        rawLine: Substring,
+        query: String,
+        into runs: inout [ParsedLogRun]
+    ) {
+        let level = classifyPlainLine(rawLine)
+        let color: LogRunColor
+        let bg: LogRunBackground
+        let isBold: Bool
+
+        switch level {
+        case .error:
+            color = .red
+            bg = .errorTint
+            isBold = false
+        case .warn:
+            color = .orange
+            bg = .warnTint
+            isBold = false
+        case .success:
+            color = .green
+            bg = .none
+            isBold = false
+        case .debug:
+            color = .secondary
+            bg = .none
+            isBold = false
+        case .header:
+            color = .accent
+            bg = .none
+            isBold = true
+        case .normal:
+            color = .label
+            bg = .none
+            isBold = false
+        }
+
+        let mutedLen: Int
+        if level == .normal || level == .debug || level == .success {
+            mutedLen = detectLeadingTimestampUTF16Length(rawLine)
+        } else {
+            mutedLen = 0
+        }
+
+        let matches = query.isEmpty ? [] : findQueryRanges(in: lineWithNewline, query: query)
+        runs.append(ParsedLogRun(
+            text: lineWithNewline,
+            color: color,
+            background: bg,
+            isBold: isBold,
+            mutedPrefixUTF16Len: mutedLen,
+            queryMatchRanges: matches
+        ))
+    }
+
+    private static func parseANSILine(_ line: String, query: String, into runs: inout [ParsedLogRun]) {
+        let bytes = Array(line.utf8)
+        let count = bytes.count
+        var cursor = 0
+        var segmentStart = 0
+        var currentColor: LogRunColor = .label
+        var isBold = false
+
+        while cursor < count {
+            if bytes[cursor] == 0x1B, cursor + 1 < count, bytes[cursor + 1] == 0x5B { // ESC [
+                var scan = cursor + 2
+                var valid = true
+                while scan < count {
+                    let b = bytes[scan]
+                    if b == 0x6D { // 'm'
+                        break
+                    }
+                    if !((b >= 0x30 && b <= 0x39) || b == 0x3B) {
+                        valid = false
+                        break
+                    }
+                    scan += 1
+                }
+                if valid, scan < count, bytes[scan] == 0x6D {
+                    if cursor > segmentStart {
+                        let seg = String(decoding: bytes[segmentStart..<cursor], as: UTF8.self)
+                        let matches = query.isEmpty ? [] : findQueryRanges(in: seg, query: query)
+                        runs.append(ParsedLogRun(
+                            text: seg,
+                            color: currentColor,
+                            background: .none,
+                            isBold: isBold,
+                            mutedPrefixUTF16Len: 0,
+                            queryMatchRanges: matches
+                        ))
+                    }
+                    applySGRCodes(bytes[(cursor + 2)..<scan], color: &currentColor, isBold: &isBold)
+                    cursor = scan + 1
+                    segmentStart = cursor
+                    continue
+                }
+            }
+            cursor += 1
+        }
+
+        if segmentStart < count {
+            let tail = String(decoding: bytes[segmentStart..<count], as: UTF8.self)
+            let matches = query.isEmpty ? [] : findQueryRanges(in: tail, query: query)
+            runs.append(ParsedLogRun(
+                text: tail,
+                color: currentColor,
+                background: .none,
+                isBold: isBold,
+                mutedPrefixUTF16Len: 0,
+                queryMatchRanges: matches
+            ))
+        }
+    }
+
+    private static func applySGRCodes(_ codeBytes: ArraySlice<UInt8>, color: inout LogRunColor, isBold: inout Bool) {
+        if codeBytes.isEmpty {
+            color = .label
+            isBold = false
+            return
+        }
+        var value = 0
+        var hasDigit = false
+        let flush: (Int, inout LogRunColor, inout Bool) -> Void = { code, color, isBold in
+            switch code {
+            case 0:
+                color = .label
+                isBold = false
+            case 1:
+                isBold = true
+            case 2:
+                color = .secondary
+            case 22:
+                isBold = false
+            case 30, 90: color = .secondary
+            case 31, 91: color = .red
+            case 32, 92: color = .green
+            case 33, 93: color = .orange
+            case 34, 94: color = .blue
+            case 35, 95: color = .purple
+            case 36, 96: color = .teal
+            case 37, 97, 39: color = .label
+            default: break
+            }
+        }
+        for b in codeBytes {
+            if b == 0x3B { // ';'
+                flush(hasDigit ? value : 0, &color, &isBold)
+                value = 0
+                hasDigit = false
+            } else if b >= 0x30 && b <= 0x39 {
+                value = value * 10 + Int(b - 0x30)
+                hasDigit = true
+            }
+        }
+        if hasDigit {
+            flush(value, &color, &isBold)
+        }
+    }
+
+    private static func stripANSI(_ raw: Substring) -> String {
+        let bytes = Array(raw.utf8)
+        let count = bytes.count
+        var out: [UInt8] = []
+        out.reserveCapacity(count)
+        var i = 0
+        while i < count {
+            if bytes[i] == 0x1B, i + 1 < count, bytes[i + 1] == 0x5B {
+                var scan = i + 2
+                var valid = true
+                while scan < count {
+                    let b = bytes[scan]
+                    if b == 0x6D { break }
+                    if !((b >= 0x30 && b <= 0x39) || b == 0x3B) {
+                        valid = false
+                        break
+                    }
+                    scan += 1
+                }
+                if valid, scan < count, bytes[scan] == 0x6D {
+                    i = scan + 1
+                    continue
+                }
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func classifyPlainLine<S: StringProtocol>(_ rawLine: S) -> LogSemanticLevel {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return .normal }
         if trimmed.hasPrefix("==>") || trimmed.hasPrefix("---") || trimmed.hasPrefix("===") {
             return .header
@@ -725,161 +1313,162 @@ private enum LogTextHighlighter {
         return .normal
     }
 
-    static func stripANSI(_ text: String) -> String {
-        guard text.contains("\u{001B}["), let ansiRegex else { return text }
-        let ns = text as NSString
-        return ansiRegex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
-    }
+    /// Pure-ASCII byte scan for leading `[?YYYY-MM-DD[T ]HH:MM:SS(.fff)?(Z|[+-]HH:?MM)?]?` or `[?HH:MM:SS(.fff)?]?`.
+    /// Returns UTF-16 length of the timestamp prefix (same as ASCII byte count).
+    private static func detectLeadingTimestampUTF16Length(_ line: Substring) -> Int {
+        let bytes = Array(line.utf8.prefix(40))
+        let count = bytes.count
+        guard count >= 8 else { return 0 }
 
-    static func highlight(_ text: String, query: String) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var i = 0
+        let hasBracket = (bytes[0] == 0x5B) // '['
+        if hasBracket { i += 1 }
 
-        for (idx, lineSub) in lines.enumerated() {
-            let lineStr = String(lineSub)
-            let suffix = idx < lines.count - 1 ? "\n" : ""
-
-            if lineStr.contains("\u{001B}[") {
-                result.append(renderANSILine(lineStr + suffix))
-            } else {
-                result.append(renderSemanticLine(lineStr + suffix))
-            }
+        func isDigit(_ idx: Int) -> Bool {
+            idx < count && bytes[idx] >= 0x30 && bytes[idx] <= 0x39
+        }
+        func isByte(_ idx: Int, _ target: UInt8) -> Bool {
+            idx < count && bytes[idx] == target
         }
 
-        if !query.isEmpty {
-            let fullString = result.string as NSString
-            var searchRange = NSRange(location: 0, length: fullString.length)
-            let highlightBg = NSColor.systemYellow.withAlphaComponent(0.32)
-            while searchRange.location < fullString.length {
-                let found = fullString.range(of: query, options: [.caseInsensitive], range: searchRange)
-                if found.location == NSNotFound { break }
-                result.addAttribute(.backgroundColor, value: highlightBg, range: found)
-                let nextLoc = found.location + max(1, found.length)
-                searchRange = NSRange(location: nextLoc, length: fullString.length - nextLoc)
-            }
-        }
-
-        return result
-    }
-
-    private static func renderSemanticLine(_ line: String) -> NSAttributedString {
-        let level = classifyLine(line)
-        let fg: NSColor
-        var bg: NSColor? = nil
-        var font = baseFont
-
-        switch level {
-        case .error:
-            fg = NSColor.systemRed
-            bg = NSColor.systemRed.withAlphaComponent(0.07)
-        case .warn:
-            fg = NSColor.systemOrange
-            bg = NSColor.systemOrange.withAlphaComponent(0.06)
-        case .success:
-            fg = NSColor.systemGreen
-        case .debug:
-            fg = NSColor.secondaryLabelColor
-        case .header:
-            fg = NSColor.controlAccentColor
-            font = boldFont
-        case .normal:
-            fg = NSColor.labelColor
-        }
-
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: fg,
-            .paragraphStyle: paragraphStyle,
-        ]
-        if let bg { attrs[.backgroundColor] = bg }
-        let attr = NSMutableAttributedString(string: line, attributes: attrs)
-
-        // Mute leading timestamp for cleaner scanning
-        if level == .normal || level == .debug || level == .success,
-           let tsRegex = timestampRegex
+        // Optional YYYY-MM-DD[T ]
+        if isDigit(i), isDigit(i + 1), isDigit(i + 2), isDigit(i + 3),
+           isByte(i + 4, 0x2D),
+           isDigit(i + 5), isDigit(i + 6),
+           isByte(i + 7, 0x2D),
+           isDigit(i + 8), isDigit(i + 9),
+           (isByte(i + 10, 0x54) || isByte(i + 10, 0x20))
         {
-            let ns = line as NSString
-            if let match = tsRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
-                attr.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: match.range)
+            i += 11
+        }
+
+        // Required HH:MM:SS
+        guard isDigit(i), isDigit(i + 1),
+              isByte(i + 2, 0x3A),
+              isDigit(i + 3), isDigit(i + 4),
+              isByte(i + 5, 0x3A),
+              isDigit(i + 6), isDigit(i + 7)
+        else { return 0 }
+        i += 8
+
+        // Optional .\d+
+        if isByte(i, 0x2E), isDigit(i + 1) {
+            i += 1
+            while isDigit(i) { i += 1 }
+        }
+
+        // Optional timezone: Z or [+-]HH:?MM
+        if isByte(i, 0x5A) {
+            i += 1
+        } else if (isByte(i, 0x2B) || isByte(i, 0x2D)), isDigit(i + 1), isDigit(i + 2) {
+            if isByte(i + 3, 0x3A), isDigit(i + 4), isDigit(i + 5) {
+                i += 6
+            } else if isDigit(i + 3), isDigit(i + 4) {
+                i += 5
             }
         }
-        return attr
+
+        if hasBracket {
+            if isByte(i, 0x5D) { // ']'
+                i += 1
+            } else {
+                return 0
+            }
+        }
+        return i
     }
 
-    private static func renderANSILine(_ line: String) -> NSAttributedString {
-        guard let ansiRegex else { return renderSemanticLine(line) }
-        let ns = line as NSString
-        let matches = ansiRegex.matches(in: line, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return renderSemanticLine(line) }
-
-        let output = NSMutableAttributedString()
-        var currentColor = NSColor.labelColor
-        var isBold = false
-        var cursor = 0
-
-        for match in matches {
-            if match.range.location > cursor {
-                let segment = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-                output.append(NSAttributedString(string: segment, attributes: [
-                    .font: isBold ? boldFont : baseFont,
-                    .foregroundColor: currentColor,
-                    .paragraphStyle: paragraphStyle,
-                ]))
-            }
-            let codeStr = ns.substring(with: match.range(at: 1))
-            let codes = codeStr.split(separator: ";").compactMap { Int($0) }
-            if codes.isEmpty {
-                currentColor = NSColor.labelColor
-                isBold = false
-            } else {
-                for code in codes {
-                    switch code {
-                    case 0:
-                        currentColor = NSColor.labelColor
-                        isBold = false
-                    case 1:
-                        isBold = true
-                    case 2:
-                        currentColor = NSColor.secondaryLabelColor
-                    case 22:
-                        isBold = false
-                    case 30, 90: currentColor = NSColor.secondaryLabelColor
-                    case 31, 91: currentColor = NSColor.systemRed
-                    case 32, 92: currentColor = NSColor.systemGreen
-                    case 33, 93: currentColor = NSColor.systemOrange
-                    case 34, 94: currentColor = NSColor.systemBlue
-                    case 35, 95: currentColor = NSColor.systemPurple
-                    case 36, 96: currentColor = NSColor.systemTeal
-                    case 37, 97, 39: currentColor = NSColor.labelColor
-                    default: break
-                    }
-                }
-            }
-            cursor = match.range.location + match.range.length
+    private static func findQueryRanges(in text: String, query: String) -> [NSRange] {
+        let ns = text as NSString
+        let fullLength = ns.length
+        var ranges: [NSRange] = []
+        var searchRange = NSRange(location: 0, length: fullLength)
+        while searchRange.location < fullLength {
+            let found = ns.range(of: query, options: [.caseInsensitive], range: searchRange)
+            if found.location == NSNotFound { break }
+            ranges.append(found)
+            let nextLoc = found.location + max(1, found.length)
+            searchRange = NSRange(location: nextLoc, length: fullLength - nextLoc)
         }
-
-        if cursor < ns.length {
-            let tail = ns.substring(from: cursor)
-            output.append(NSAttributedString(string: tail, attributes: [
-                .font: isBold ? boldFont : baseFont,
-                .foregroundColor: currentColor,
-                .paragraphStyle: paragraphStyle,
-            ]))
-        }
-        return output
+        return ranges
     }
 }
 
-// MARK: - Native AppKit NSTextView for Smooth Tailing & Effortless ID Selection/Copy
+// MARK: - Main-Thread Attributed String Builder (Fast Cached Fonts & Colors)
 
-private struct NativeLogTextView: NSViewRepresentable {
-    let text: String
-    let highlightQuery: String
-    @Binding var isFollowing: Bool
+@MainActor
+private enum LogAttributedBuilder {
+    private static let baseFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    private static let boldFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+    private static let paragraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3.5
+        return style
+    }()
+    private static let errorTint = NSColor.systemRed.withAlphaComponent(0.07)
+    private static let warnTint = NSColor.systemOrange.withAlphaComponent(0.06)
+    private static let highlightBg = NSColor.systemYellow.withAlphaComponent(0.32)
+
+    static func build(_ runs: [ParsedLogRun]) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString()
+        guard !runs.isEmpty else { return result }
+
+        for run in runs {
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: run.isBold ? boldFont : baseFont,
+                .foregroundColor: resolveColor(run.color),
+                .paragraphStyle: paragraphStyle,
+            ]
+            switch run.background {
+            case .none: break
+            case .errorTint: attrs[.backgroundColor] = errorTint
+            case .warnTint: attrs[.backgroundColor] = warnTint
+            }
+
+            let chunk = NSMutableAttributedString(string: run.text, attributes: attrs)
+            if run.mutedPrefixUTF16Len > 0, run.mutedPrefixUTF16Len <= chunk.length {
+                chunk.addAttribute(
+                    .foregroundColor,
+                    value: NSColor.tertiaryLabelColor,
+                    range: NSRange(location: 0, length: run.mutedPrefixUTF16Len)
+                )
+            }
+            if !run.queryMatchRanges.isEmpty {
+                for r in run.queryMatchRanges {
+                    if r.location + r.length <= chunk.length {
+                        chunk.addAttribute(.backgroundColor, value: highlightBg, range: r)
+                    }
+                }
+            }
+            result.append(chunk)
+        }
+        return result
+    }
+
+    private static func resolveColor(_ color: LogRunColor) -> NSColor {
+        switch color {
+        case .label: return .labelColor
+        case .secondary: return .secondaryLabelColor
+        case .tertiary: return .tertiaryLabelColor
+        case .accent: return .controlAccentColor
+        case .red: return .systemRed
+        case .green: return .systemGreen
+        case .orange: return .systemOrange
+        case .blue: return .systemBlue
+        case .purple: return .systemPurple
+        case .teal: return .systemTeal
+        }
+    }
+}
+
+// MARK: - Native AppKit NSTextView (Reusable, Non-Contiguous Layout, Tail-Only Scroll)
+
+fileprivate struct NativeLogTextView: NSViewRepresentable {
+    let controller: LogConsoleController
     let wrapLines: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isFollowing: $isFollowing)
+        Coordinator(controller: controller)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -903,6 +1492,7 @@ private struct NativeLogTextView: NSViewRepresentable {
         textView.drawsBackground = false
         textView.textContainerInset = NSSize(width: 12, height: 12)
         textView.autoresizingMask = [.width]
+        textView.layoutManager?.allowsNonContiguousLayout = true
 
         if let container = textView.textContainer {
             container.widthTracksTextView = wrapLines
@@ -918,77 +1508,42 @@ private struct NativeLogTextView: NSViewRepresentable {
         scrollView.documentView = textView
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.contentView.postsFrameChangedNotifications = true
-        textView.postsFrameChangedNotifications = true
 
         context.coordinator.attach(scrollView: scrollView, textView: textView)
+        controller.attach(scrollView: scrollView, textView: textView, coordinator: context.coordinator)
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
-        context.coordinator.isFollowingBinding = $isFollowing
+        context.coordinator.controller = controller
         context.coordinator.wrapLines = wrapLines
 
         scrollView.hasHorizontalScroller = !wrapLines
-        if let container = textView.textContainer {
-            if container.widthTracksTextView != wrapLines {
-                container.widthTracksTextView = wrapLines
-                textView.isHorizontallyResizable = !wrapLines
-                let targetWidth = max(200, scrollView.contentSize.width - textView.textContainerInset.width * 2)
-                container.containerSize = NSSize(
-                    width: wrapLines ? targetWidth : CGFloat.greatestFiniteMagnitude,
-                    height: CGFloat.greatestFiniteMagnitude
-                )
-            }
-        }
-
-        let needsRender = context.coordinator.lastRenderedText != text
-            || context.coordinator.lastRenderedQuery != highlightQuery
-        if needsRender {
-            let savedSelection = textView.selectedRange()
-            let savedOrigin = scrollView.contentView.bounds.origin
-
-            context.coordinator.isProgrammaticUpdate = true
-            context.coordinator.lastRenderedText = text
-            context.coordinator.lastRenderedQuery = highlightQuery
-            let attributed = LogTextHighlighter.highlight(text, query: highlightQuery)
-            textView.textStorage?.setAttributedString(attributed)
-
-            if !isFollowing || savedSelection.length > 0 {
-                // Preserve exact scroll position and text selection when paused or selecting an ID
-                let maxLoc = (textView.string as NSString).length
-                if savedSelection.length > 0, savedSelection.location + savedSelection.length <= maxLoc {
-                    textView.setSelectedRange(savedSelection)
-                }
-                scrollView.contentView.scroll(to: savedOrigin)
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                context.coordinator.isProgrammaticUpdate = false
-            } else {
-                context.coordinator.scrollToBottomNowAndAfterLayout()
-            }
-        } else if isFollowing, textView.selectedRange().length == 0 {
-            if !context.coordinator.hasPerformedInitialScroll || !context.coordinator.isAtBottom() {
-                context.coordinator.scrollToBottomNowAndAfterLayout()
-            }
+        if let container = textView.textContainer, container.widthTracksTextView != wrapLines {
+            container.widthTracksTextView = wrapLines
+            textView.isHorizontallyResizable = !wrapLines
+            let targetWidth = max(200, scrollView.contentSize.width - textView.textContainerInset.width * 2)
+            container.containerSize = NSSize(
+                width: wrapLines ? targetWidth : CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
         }
     }
 
     @MainActor
     final class Coordinator: NSObject {
-        var isFollowingBinding: Binding<Bool>
+        weak var controller: LogConsoleController?
         var wrapLines: Bool = true
         var isProgrammaticUpdate = false
         var hasPerformedInitialScroll = false
-        var lastRenderedText: String = ""
-        var lastRenderedQuery: String = ""
         private weak var scrollView: NSScrollView?
         private weak var textView: NSTextView?
         nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
         nonisolated(unsafe) private var clipFrameObserver: NSObjectProtocol?
-        nonisolated(unsafe) private var docFrameObserver: NSObjectProtocol?
 
-        init(isFollowing: Binding<Bool>) {
-            self.isFollowingBinding = isFollowing
+        init(controller: LogConsoleController) {
+            self.controller = controller
         }
 
         deinit {
@@ -998,9 +1553,6 @@ private struct NativeLogTextView: NSViewRepresentable {
             if let clipFrameObserver {
                 NotificationCenter.default.removeObserver(clipFrameObserver)
             }
-            if let docFrameObserver {
-                NotificationCenter.default.removeObserver(docFrameObserver)
-            }
         }
 
         func attach(scrollView: NSScrollView, textView: NSTextView) {
@@ -1008,7 +1560,6 @@ private struct NativeLogTextView: NSViewRepresentable {
             self.textView = textView
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
             if let clipFrameObserver { NotificationCenter.default.removeObserver(clipFrameObserver) }
-            if let docFrameObserver { NotificationCenter.default.removeObserver(docFrameObserver) }
 
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification,
@@ -1026,42 +1577,13 @@ private struct NativeLogTextView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.handleLayoutFrameChanged()
-                }
-            }
-
-            docFrameObserver = NotificationCenter.default.addObserver(
-                forName: NSView.frameDidChangeNotification,
-                object: textView,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.handleLayoutFrameChanged()
+                    self?.handleClipFrameChanged()
                 }
             }
         }
 
-        func isAtBottom(tolerance: CGFloat = 12) -> Bool {
-            guard let scrollView, let textView else { return true }
-            let visibleRect = scrollView.contentView.bounds
-            guard visibleRect.height > 1 else { return false }
-            let docHeight = resolvedDocumentHeight(textView: textView)
-            return docHeight - (visibleRect.origin.y + visibleRect.height) <= tolerance
-        }
-
-        func scrollToBottomNowAndAfterLayout() {
-            scrollToBottom()
-            DispatchQueue.main.async { [weak self] in
-                guard let self,
-                      self.isFollowingBinding.wrappedValue,
-                      let textView = self.textView,
-                      textView.selectedRange().length == 0
-                else { return }
-                self.scrollToBottom()
-            }
-        }
-
-        func scrollToBottom() {
+        /// Tail-only layout + scroll: avoids forcing full-document layout passes on AppKit's main thread.
+        func scrollToBottomFast() {
             guard let scrollView, let textView, let container = textView.textContainer else { return }
             isProgrammaticUpdate = true
             defer { isProgrammaticUpdate = false }
@@ -1078,40 +1600,31 @@ private struct NativeLogTextView: NSViewRepresentable {
                 }
             }
 
-            textView.layoutManager?.ensureLayout(for: container)
-            let docHeight = resolvedDocumentHeight(textView: textView)
-            if docHeight > textView.frame.height {
-                textView.setFrameSize(NSSize(width: max(textView.frame.width, clipSize.width), height: docHeight))
+            let totalLen = textView.textStorage?.length ?? 0
+            if let lm = textView.layoutManager, totalLen > 0 {
+                let tailLen = min(4096, totalLen)
+                let tailStart = totalLen - tailLen
+                lm.ensureGlyphs(forCharacterRange: NSRange(location: tailStart, length: tailLen))
             }
-
-            let visibleHeight = scrollView.contentView.bounds.height
-            guard visibleHeight > 1 else { return }
-            let targetY = max(0, docHeight - visibleHeight)
-            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+            textView.scrollRangeToVisible(NSRange(location: totalLen, length: 0))
             scrollView.reflectScrolledClipView(scrollView.contentView)
             hasPerformedInitialScroll = true
         }
 
-        private func resolvedDocumentHeight(textView: NSTextView) -> CGFloat {
-            if let lm = textView.layoutManager, let container = textView.textContainer {
-                let used = lm.usedRect(for: container).height + textView.textContainerInset.height * 2
-                return max(textView.bounds.height, used)
-            }
-            return textView.bounds.height
-        }
-
-        private func handleLayoutFrameChanged() {
+        private func handleClipFrameChanged() {
             guard !isProgrammaticUpdate,
-                  isFollowingBinding.wrappedValue,
+                  controller?.isFollowing == true,
                   let textView,
                   textView.selectedRange().length == 0
             else { return }
-            scrollToBottom()
+            scrollToBottomFast()
         }
 
         private func handleUserScroll() {
             guard !isProgrammaticUpdate,
                   hasPerformedInitialScroll,
+                  let controller,
+                  controller.isFollowing,
                   let scrollView,
                   let textView,
                   scrollView.window != nil
@@ -1119,13 +1632,11 @@ private struct NativeLogTextView: NSViewRepresentable {
 
             let visibleRect = scrollView.contentView.bounds
             guard visibleRect.height > 1 else { return }
-            let docHeight = resolvedDocumentHeight(textView: textView)
+            let docHeight = textView.bounds.height
             let distanceFromBottom = docHeight - (visibleRect.origin.y + visibleRect.height)
 
             if distanceFromBottom > 28 {
-                if isFollowingBinding.wrappedValue {
-                    isFollowingBinding.wrappedValue = false
-                }
+                controller.isFollowing = false
             }
         }
     }

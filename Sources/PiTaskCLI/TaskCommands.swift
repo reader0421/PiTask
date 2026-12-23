@@ -174,13 +174,39 @@ enum TaskCommands {
                 }
                 return w
             }
+            let parentUpdate: String??
+            if let rawParent = parsed.option("parent") {
+                let trimmed = rawParent.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowered = trimmed.lowercased()
+                if trimmed.isEmpty || lowered == "none" || lowered == "root" {
+                    parentUpdate = .some(nil)
+                } else {
+                    parentUpdate = .some(trimmed)
+                }
+            } else {
+                parentUpdate = nil
+            }
+            let projectUpdate: String?
+            if let rawProject = parsed.option("project") {
+                let trimmed = rawProject.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed.lowercased() == "none" {
+                    projectUpdate = ""
+                } else {
+                    projectUpdate = try env.projects.require(trimmed).id
+                }
+            } else {
+                projectUpdate = nil
+            }
             let task = try env.tasks.updateTask(
                 id,
                 title: parsed.option("title"),
+                parentId: parentUpdate,
+                projectId: projectUpdate,
                 status: status,
                 wakePolicy: wakePolicy,
                 archiveNote: parsed.option("archive-note")
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(task)
             } else {
@@ -194,10 +220,27 @@ enum TaskCommands {
                 status: .archived,
                 archiveNote: parsed.option("note") ?? parsed.option("archive-note")
             )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(task)
             } else {
                 print("Archived task \(task.id) -> \(task.path)")
+            }
+
+        case "migrate-flat":
+            let report = try TaskDirectoryMigrator.migrateIfNeeded(
+                db: env.db,
+                paths: env.paths,
+                snapshots: env.snapshots
+            )
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed")
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(report)
+            } else {
+                print("Migrated \(report.migratedTaskCount) task(s), updated \(report.updatedJobCount) job(s), created \(report.symlinksCreated) jump symlink(s), removed \(report.archivedSymlinksRemoved) archived symlink(s).")
+                if let backup = report.backupPath {
+                    print("Backup: \(backup)")
+                }
             }
 
         case "handoff":

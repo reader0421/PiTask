@@ -151,7 +151,7 @@ struct CodeDiffWorkspaceView: View {
         entries: [GitDiffFileEntry],
         initialPath: String? = nil,
         title: String? = nil,
-        emptyMessage: String = "没有文件改动",
+        emptyMessage: String = L10n.t("没有文件改动", "No file changes"),
         loadDiff: @escaping (GitDiffFileEntry) async throws -> GitFileDiffContent,
         onOpenInCode: ((String) -> Void)? = nil,
         onClose: (() -> Void)? = nil,
@@ -202,7 +202,7 @@ struct CodeDiffWorkspaceView: View {
                     Button {
                         onClose()
                     } label: {
-                        Label("返回", systemImage: "chevron.left")
+                        Label(L10n.t("返回", "Back"), systemImage: "chevron.left")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
 
@@ -253,13 +253,13 @@ struct CodeDiffWorkspaceView: View {
     private var fileListPane: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text("改动文件 (\(entries.count))")
+                Text(L10n.t("改动文件 (\(entries.count))", "Changed Files (\(entries.count))"))
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
                 if let onStageAll, let onUnstageAll {
-                    Button("全暂存", action: onStageAll)
+                    Button(L10n.t("全暂存", "Stage All"), action: onStageAll)
                         .buttonStyle(PiTaskGhostButtonStyle())
-                    Button("全取消", action: onUnstageAll)
+                    Button(L10n.t("全取消", "Unstage All"), action: onUnstageAll)
                         .buttonStyle(PiTaskGhostButtonStyle())
                 }
                 Button {
@@ -268,7 +268,7 @@ struct CodeDiffWorkspaceView: View {
                     Image(systemName: "sidebar.leading")
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
-                .help("收起改动文件列表")
+                .help(L10n.t("收起改动文件列表", "Hide changed files list"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -279,11 +279,11 @@ struct CodeDiffWorkspaceView: View {
             ScrollView {
                 if treeRows.isEmpty {
                     VStack(spacing: 8) {
-                        Text(isStagedMode ? "暂存区暂无文件" : "工作区暂无未暂存文件")
+                        Text(isStagedMode ? L10n.t("暂存区暂无文件", "No staged files") : L10n.t("工作区暂无未暂存文件", "No unstaged files"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                         if let onToggleStagedMode {
-                            Button(isStagedMode ? "切换到「未暂存」" : "切换到「已暂存」") {
+                            Button(isStagedMode ? L10n.t("切换到「未暂存」", "Switch to Unstaged") : L10n.t("切换到「已暂存」", "Switch to Staged")) {
                                 onToggleStagedMode(!isStagedMode)
                             }
                             .buttonStyle(PiTaskGhostButtonStyle())
@@ -320,11 +320,11 @@ struct CodeDiffWorkspaceView: View {
                         )
                     HStack {
                         let stagedCount = workingChanges?.filter(\.staged).count ?? 0
-                        Text("已暂存 \(stagedCount) 个文件")
+                        Text(L10n.t("已暂存 \(stagedCount) 个文件", "\(stagedCount) staged"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("提交已暂存") {
+                        Button(L10n.t("提交已暂存", "Commit Staged")) {
                             let msg = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !msg.isEmpty else { return }
                             onCommit(msg)
@@ -416,7 +416,7 @@ struct CodeDiffWorkspaceView: View {
                                 .foregroundStyle(PiTaskTheme.okColor)
                         }
                         .buttonStyle(.plain)
-                        .help("暂存此文件")
+                        .help(L10n.t("暂存此文件", "Stage file"))
                     }
                     if workChange.staged, let onUnstagePath {
                         Button {
@@ -427,7 +427,7 @@ struct CodeDiffWorkspaceView: View {
                                 .foregroundStyle(PiTaskTheme.warnColor)
                         }
                         .buttonStyle(.plain)
-                        .help("取消暂存")
+                        .help(L10n.t("取消暂存", "Unstage file"))
                     }
                 }
             }
@@ -450,7 +450,7 @@ struct CodeDiffWorkspaceView: View {
                         Image(systemName: "sidebar.leading")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help("显示改动文件列表")
+                    .help(L10n.t("显示改动文件列表", "Show changed files list"))
                 }
 
                 if let onToggleStagedMode {
@@ -460,8 +460,8 @@ struct CodeDiffWorkspaceView: View {
                             set: { onToggleStagedMode($0) }
                         ),
                         items: [
-                            PiTaskSegmentedItem(false, title: "未暂存"),
-                            PiTaskSegmentedItem(true, title: "已暂存"),
+                            PiTaskSegmentedItem(false, title: L10n.t("未暂存", "Unstaged")),
+                            PiTaskSegmentedItem(true, title: L10n.t("已暂存", "Staged")),
                         ],
                         compact: true
                     )
@@ -477,14 +477,14 @@ struct CodeDiffWorkspaceView: View {
                 Spacer()
 
                 if changeCount > 0 {
-                    PiTaskStatusBadge("\(changeCount) 处变更", tone: .neutral)
+                    PiTaskStatusBadge(L10n.t("\(changeCount) 处变更", "\(changeCount) changes"), tone: .neutral)
                     Button {
                         diffCommand = MonacoDiffCommand(.previous)
                     } label: {
                         Image(systemName: "chevron.up")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help("上一处变更")
+                    .help(L10n.t("上一处变更", "Previous change"))
 
                     Button {
                         diffCommand = MonacoDiffCommand(.next)
@@ -492,14 +492,14 @@ struct CodeDiffWorkspaceView: View {
                         Image(systemName: "chevron.down")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help("下一处变更")
+                    .help(L10n.t("下一处变更", "Next change"))
                 }
 
                 PiTaskSegmentedBar(
                     selection: $sideBySide,
                     items: [
-                        PiTaskSegmentedItem(true, title: "并排"),
-                        PiTaskSegmentedItem(false, title: "行内"),
+                        PiTaskSegmentedItem(true, title: L10n.t("并排", "Side by Side")),
+                        PiTaskSegmentedItem(false, title: L10n.t("行内", "Inline")),
                     ],
                     compact: true
                 )
@@ -519,7 +519,7 @@ struct CodeDiffWorkspaceView: View {
                     Button {
                         onOpenInCode(entry.path)
                     } label: {
-                        Label("看源码", systemImage: "doc.text")
+                        Label(L10n.t("看源码", "View Source"), systemImage: "doc.text")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
                 }
@@ -533,7 +533,7 @@ struct CodeDiffWorkspaceView: View {
             if loadingDiff {
                 VStack(spacing: 8) {
                     ProgressView()
-                    Text("正在读取文件差异…")
+                    Text(L10n.t("正在读取文件差异…", "Loading file diff…"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -557,7 +557,7 @@ struct CodeDiffWorkspaceView: View {
                     )
                 }
             } else {
-                PiTaskEmptyState(icon: "doc.text.magnifyingglass", title: "从左侧选择文件查看差异", accent: PiTaskModuleAccent.code.color)
+                PiTaskEmptyState(icon: "doc.text.magnifyingglass", title: L10n.t("从左侧选择文件查看差异", "Select a file on the left to view diff"), accent: PiTaskModuleAccent.code.color)
             }
         }
     }

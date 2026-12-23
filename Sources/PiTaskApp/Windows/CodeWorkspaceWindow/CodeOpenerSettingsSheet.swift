@@ -26,9 +26,9 @@ struct CodeOpenerSettingsSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Opener 设置")
+                    Text(L10n.t("Opener 设置", "Opener Settings"))
                         .font(.headline)
-                    Text("管理代码库的打开方式与全局默认 Opener（支持 `{{path}}` 占位符，存储于 pitask.json）")
+                    Text(L10n.t("管理代码库的打开方式与全局默认 Opener（支持 `{{path}}` 占位符，存储于 pitask.json）", "Configure external editors and terminals (supports `{{path}}` placeholder, saved in pitask.json)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -36,13 +36,13 @@ struct CodeOpenerSettingsSheet: View {
                 Button {
                     appState.redetectInstalledOpeners()
                 } label: {
-                    Label("重新探测本机", systemImage: "arrow.clockwise")
+                    Label(L10n.t("重新探测本机", "Re-detect Apps"), systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
                 Button {
                     startNewForm()
                 } label: {
-                    Label("新增 Opener", systemImage: "plus")
+                    Label(L10n.t("新增 Opener", "Add Opener"), systemImage: "plus")
                 }
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.code.color))
             }
@@ -84,7 +84,7 @@ struct CodeOpenerSettingsSheet: View {
 
             HStack {
                 Spacer()
-                Button("完成") { dismiss() }
+                Button(L10n.t("完成", "Done")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -126,7 +126,7 @@ struct CodeOpenerSettingsSheet: View {
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
             }
-            Button("编辑") {
+            Button(L10n.t("编辑", "Edit")) {
                 startEditForm(opener)
             }
             .buttonStyle(PiTaskGhostButtonStyle())
@@ -152,53 +152,53 @@ struct CodeOpenerSettingsSheet: View {
     private var openerFormCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(editingID == nil ? "新增 Opener" : "编辑 Opener · \(editingID ?? "")")
+                Text(editingID == nil ? L10n.t("新增 Opener", "Add Opener") : L10n.t("编辑 Opener · \(editingID ?? "")", "Edit Opener · \(editingID ?? "")"))
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button {
                     pickApplication()
                 } label: {
-                    Label("选择 macOS 应用…", systemImage: "app.badge")
+                    Label(L10n.t("选择 macOS 应用…", "Choose macOS App…"), systemImage: "app.badge")
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
             }
 
             HStack(spacing: 12) {
-                PiTaskFormField("ID", hint: "唯一标识") {
-                    PiTaskTextField("如 phpstorm / zed / iterm", text: $idInput, monospaced: true)
+                PiTaskFormField("ID", hint: L10n.t("唯一标识", "Unique ID")) {
+                    PiTaskTextField(L10n.t("如 phpstorm / zed / iterm", "e.g. phpstorm / zed / iterm"), text: $idInput, monospaced: true)
                         .disabled(editingID != nil)
                 }
-                PiTaskFormField("模式") {
+                PiTaskFormField(L10n.t("模式", "Mode")) {
                     PiTaskSegmentedBar(
                         selection: $modeInput,
                         items: [
                             PiTaskSegmentedItem(OpenerMode.gui, title: "GUI"),
-                            PiTaskSegmentedItem(OpenerMode.terminal, title: "终端"),
+                            PiTaskSegmentedItem(OpenerMode.terminal, title: L10n.t("终端", "Terminal")),
                         ],
                         compact: true
                     )
                 }
-                .frame(width: 130)
+                .frame(width: 150)
             }
 
             HStack(spacing: 12) {
-                PiTaskFormField("名称") {
-                    PiTaskTextField("如 PhpStorm / Zed / iTerm2", text: $nameInput)
+                PiTaskFormField(L10n.t("名称", "Name")) {
+                    PiTaskTextField(L10n.t("如 PhpStorm / Zed / iTerm2", "e.g. PhpStorm / Zed / iTerm2"), text: $nameInput)
                 }
-                PiTaskFormField("命令") {
-                    PiTaskTextField("如 open 或 /usr/local/bin/code", text: $commandInput, monospaced: true)
+                PiTaskFormField(L10n.t("命令", "Command")) {
+                    PiTaskTextField(L10n.t("如 open 或 /usr/local/bin/code", "e.g. open or /usr/local/bin/code"), text: $commandInput, monospaced: true)
                 }
             }
 
-            PiTaskFormField("参数", hint: "支持引号包裹与 {path} 占位符") {
-                PiTaskTextField("如 -a \"PhpStorm\" {path}", text: $argsInput, monospaced: true)
+            PiTaskFormField(L10n.t("参数", "Arguments"), hint: L10n.t("支持引号包裹与 {path} 占位符", "Supports quoted args and {path} placeholder")) {
+                PiTaskTextField(L10n.t("如 -a \"PhpStorm\" {path}", "e.g. -a \"PhpStorm\" {path}"), text: $argsInput, monospaced: true)
             }
 
             HStack {
                 Spacer()
-                Button("取消") { showEditorForm = false }
+                Button(L10n.t("取消", "Cancel")) { showEditorForm = false }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                Button("保存") {
+                Button(L10n.t("保存", "Save")) {
                     let cleanID = idInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     let cleanName = nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     let cleanCmd = commandInput.trimmingCharacters(in: .whitespacesAndNewlines)

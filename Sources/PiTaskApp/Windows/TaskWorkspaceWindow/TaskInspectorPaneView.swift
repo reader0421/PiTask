@@ -170,36 +170,43 @@ struct TaskInspectorPaneView: View {
                     TaskLiveLogsTabView(appState: appState, taskId: brief.task.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            switch visibleTab {
-                            case .overview:
-                                overviewTab(brief)
-                            case .logs:
-                                EmptyView()
-                            case .subscriptions:
-                                TaskSubscriptionsTabView(appState: appState, taskId: brief.task.id)
-                            case .jobs:
-                                TaskJobsTabView(appState: appState, taskId: brief.task.id)
-                            case .files:
-                                if scannedTaskDir == brief.taskDir {
-                                    filesTab(brief).id(brief.task.id)
+                    ScrollViewReader { scrollProxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                switch visibleTab {
+                                case .overview:
+                                    overviewTab(brief)
+                                case .logs:
+                                    EmptyView()
+                                case .subscriptions:
+                                    TaskSubscriptionsTabView(appState: appState, taskId: brief.task.id)
+                                case .jobs:
+                                    TaskJobsTabView(appState: appState, taskId: brief.task.id)
+                                case .files:
+                                    if scannedTaskDir == brief.taskDir {
+                                        filesTab(brief).id(brief.task.id)
+                                    }
+                                case .milestones:
+                                    TaskMilestonesTimelineView(
+                                        appState: appState,
+                                        brief: brief,
+                                        scrollProxy: scrollProxy,
+                                        showAddMilestoneSheet: $showAddMilestoneSheet
+                                    )
+                                case .checkpoints:
+                                    checkpointsTab(brief)
+                                case .inbox:
+                                    inboxTab(brief)
+                                case .todos:
+                                    todosTab(brief)
+                                case .lists:
+                                    if temporary { secretSlots(brief) } else { listsAndSecretsTab(brief) }
                                 }
-                            case .milestones:
-                                milestonesTab(brief)
-                            case .checkpoints:
-                                checkpointsTab(brief)
-                            case .inbox:
-                                inboxTab(brief)
-                            case .todos:
-                                todosTab(brief)
-                            case .lists:
-                                if temporary { secretSlots(brief) } else { listsAndSecretsTab(brief) }
                             }
+                            .padding(14)
                         }
-                        .padding(14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .onAppear {
@@ -233,7 +240,7 @@ struct TaskInspectorPaneView: View {
                 TaskInboxComposeSheet(appState: appState, draft: draft)
             }
             .sheet(isPresented: $showAddMilestoneSheet) {
-                AddMilestoneSheetView(appState: appState, taskId: brief.task.id)
+                MilestoneEditorSheetView(appState: appState, taskId: brief.task.id, allMilestones: brief.milestones)
             }
         } else {
             PiTaskEmptyState(
@@ -928,126 +935,6 @@ struct TaskInspectorPaneView: View {
         )
     }
 
-    // MARK: - Milestones Tab (Workbench DAG Cards)
-
-    @ViewBuilder
-    private func milestonesTab(_ brief: TaskBrief) -> some View {
-        let doneCount = brief.milestones.filter { $0.status == .done }.count
-
-        HStack {
-            if !brief.milestones.isEmpty {
-                HStack(spacing: 6) {
-                    Text(L10n.t("完成进度", "Progress"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text("\(doneCount)/\(brief.milestones.count)")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(doneCount == brief.milestones.count ? PiTaskTheme.okColor : .primary)
-                }
-            } else {
-                PiTaskSectionLabel(L10n.t("里程碑 DAG", "Milestones DAG"))
-            }
-            Spacer()
-            Button {
-                showAddMilestoneSheet = true
-            } label: {
-                Label(L10n.t("新增里程碑", "Add Milestone"), systemImage: "plus")
-            }
-            .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
-        }
-
-        if !brief.milestones.isEmpty {
-            PiTaskProgressBar(
-                value: Double(doneCount) / Double(brief.milestones.count) * 100.0,
-                tint: PiTaskTheme.okColor,
-                height: 5
-            )
-        }
-
-        if brief.milestones.isEmpty {
-            PiTaskEmptyState(
-                icon: "flag",
-                title: L10n.t("暂无里程碑", "No Milestones"),
-                subtitle: L10n.t("点击右上角新增里程碑，支持前置依赖 DAG 校验。", "Add milestones with optional DAG dependencies."),
-                accent: PiTaskModuleAccent.task.color
-            )
-            .frame(minHeight: 220)
-        } else {
-            ForEach(brief.milestones) { ms in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        milestoneStatusBadge(ms)
-                        Text(ms.id)
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if ms.status != .done {
-                            Button(L10n.t("完成", "Done")) {
-                                appState.updateMilestoneStatus(taskId: brief.task.id, milestoneId: ms.id, status: .done)
-                            }
-                            .buttonStyle(PiTaskGhostButtonStyle())
-                        }
-                        PiTaskSelect(
-                            selection: Binding(
-                                get: { ms.status },
-                                set: { appState.updateMilestoneStatus(taskId: brief.task.id, milestoneId: ms.id, status: $0) }
-                            ),
-                            options: [
-                                PiTaskSelectOption(MilestoneStatus.pending, title: L10n.t("待开始", "Pending")),
-                                PiTaskSelectOption(MilestoneStatus.active, title: L10n.t("进行中", "Active")),
-                                PiTaskSelectOption(MilestoneStatus.blocked, title: L10n.t("受阻", "Blocked")),
-                                PiTaskSelectOption(MilestoneStatus.done, title: L10n.t("已完成", "Done")),
-                            ],
-                            compact: true
-                        )
-                        .frame(width: 88)
-                    }
-
-                    Text(ms.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-
-                    if !ms.note.isEmpty {
-                        Text(ms.note)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                    }
-
-                    if !ms.blockedBy.isEmpty {
-                        Text(L10n.t("等待前置：\(ms.blockedBy.joined(separator: ", "))", "Blocked by: \(ms.blockedBy.joined(separator: ", "))"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PiTaskTheme.warnColor)
-                    } else if ms.ready && ms.status == .pending {
-                        Text(L10n.t("前置已就绪，可开始推进", "Ready to start"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PiTaskTheme.okColor)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .pitaskCard(
-                    padding: 12,
-                    highlighted: ms.status == .blocked,
-                    accent: PiTaskTheme.errorColor
-                )
-            }
-        }
-    }
-
-    private func milestoneStatusBadge(_ ms: MilestoneRecord) -> some View {
-        switch ms.status {
-        case .done:
-            return PiTaskStatusBadge(L10n.t("已完成", "Done"), tone: .ok, showDot: true)
-        case .active:
-            return PiTaskStatusBadge(L10n.t("进行中", "Active"), tone: .info, showDot: true)
-        case .blocked:
-            return PiTaskStatusBadge(L10n.t("受阻", "Blocked"), tone: .error, showDot: true)
-        case .pending:
-            return PiTaskStatusBadge(ms.ready ? L10n.t("就绪", "Ready") : L10n.t("待开始", "Pending"), tone: ms.ready ? .ok : .neutral)
-        }
-    }
-
     // MARK: - Checkpoints Tab (Workbench Paginated Cards)
 
     @ViewBuilder
@@ -1669,75 +1556,6 @@ struct TaskInspectorPaneView: View {
         case .warn: return .warn
         case .error: return .error
         }
-    }
-}
-
-// MARK: - Add Milestone Sheet (Workbench Style)
-
-private struct AddMilestoneSheetView: View {
-    @Bindable var appState: PiTaskAppState
-    @Environment(\.dismiss) private var dismiss
-
-    let taskId: String
-    @State private var title = ""
-    @State private var status: MilestoneStatus = .pending
-    @State private var dependsText = ""
-    @State private var note = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Text(L10n.t("新增里程碑", "Add Milestone"))
-                    .font(.system(size: 15, weight: .semibold))
-                PiTaskStatusBadge(taskId, tone: .tinted(PiTaskModuleAccent.task.color))
-                Spacer()
-            }
-
-            PiTaskFormField(L10n.t("里程碑标题", "Title")) {
-                PiTaskTextField(L10n.t("例如：完成全量对账与切读验证", "e.g. Complete reconciliation & cutover"), text: $title)
-            }
-
-            PiTaskFormField(L10n.t("初始状态", "Initial Status")) {
-                PiTaskSegmentedBar(
-                    selection: $status,
-                    items: [
-                        PiTaskSegmentedItem(MilestoneStatus.pending, title: L10n.t("待开始", "Pending")),
-                        PiTaskSegmentedItem(MilestoneStatus.active, title: L10n.t("进行中", "Active")),
-                        PiTaskSegmentedItem(MilestoneStatus.blocked, title: L10n.t("受阻", "Blocked")),
-                    ],
-                    compact: true
-                )
-            }
-
-            PiTaskFormField(L10n.t("前置依赖 ID（逗号分隔，如 M-1, M-2）", "Depends On (comma-separated, e.g. M-1, M-2)")) {
-                PiTaskTextField("M-1, M-2", text: $dependsText, monospaced: true)
-            }
-
-            PiTaskFormField(L10n.t("备注（可选）", "Note (Optional)")) {
-                PiTaskTextField(L10n.t("验收口径或风险说明", "Acceptance criteria or notes"), text: $note)
-            }
-
-            HStack {
-                Spacer()
-                Button(L10n.t("取消", "Cancel")) { dismiss() }
-                    .buttonStyle(PiTaskGhostButtonStyle())
-                    .keyboardShortcut(.cancelAction)
-                Button(L10n.t("创建", "Create")) {
-                    let deps = dependsText
-                        .split(separator: ",")
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
-                    appState.addMilestone(taskId: taskId, title: title, status: status, dependsOn: deps, note: note)
-                    dismiss()
-                }
-                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 440)
-        .background(PiTaskTheme.cardBackground)
     }
 }
 

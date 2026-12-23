@@ -325,13 +325,13 @@ public struct GitDiffFileEntry: Sendable, Equatable, Identifiable, Hashable {
 
     public var stateLabel: String {
         switch state {
-        case "A", "?": return "新增"
-        case "M": return "修改"
-        case "D": return "删除"
-        case "R": return "重命名"
-        case "C": return "复制"
-        case "T": return "类型变化"
-        case "U": return "冲突"
+        case "A", "?": return "Added"
+        case "M": return "Modified"
+        case "D": return "Deleted"
+        case "R": return "Renamed"
+        case "C": return "Copied"
+        case "T": return "Type Changed"
+        case "U": return "Conflict"
         default: return state
         }
     }

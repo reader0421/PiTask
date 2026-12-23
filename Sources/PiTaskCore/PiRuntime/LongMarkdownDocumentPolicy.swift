@@ -40,7 +40,7 @@ public enum LongMarkdownDocumentPolicy {
 
     /// Extracts a lightweight title, short plain-text preview, and stats without
     /// parsing the full Markdown AST. Only inspects the leading prefix for title/preview.
-    public static func summarize(_ text: String, fallbackTitle: String = "Markdown 文档") -> LongMarkdownSummary {
+    public static func summarize(_ text: String, fallbackTitle: String = "Markdown Document") -> LongMarkdownSummary {
         let utf8 = text.utf8
         var lines = 1
         for byte in utf8 where byte == 0x0A {

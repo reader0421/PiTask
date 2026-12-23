@@ -593,41 +593,102 @@ public struct PiTaskToolCapsuleView: View {
 
     @ViewBuilder
     private func milestoneSemanticCard(_ json: [String: Any]) -> some View {
-        let mid = (json["id"] as? String) ?? ""
-        let title = (json["title"] as? String) ?? ""
-        let status = (json["status"] as? String) ?? ""
-        let note = (json["note"] as? String) ?? ""
-        let blockedBy = (json["blocked_by"] as? [String]) ?? []
-
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                if !mid.isEmpty {
-                    PiTaskStatusBadge(mid, tone: .tinted(PiTaskModuleAccent.task.color))
-                }
-                if !title.isEmpty {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
+        if let batch = json["milestones"] as? [[String: Any]], !batch.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    PiTaskStatusBadge(L10n.t("批量 \(batch.count) 项", "Batch \(batch.count)"), tone: .tinted(PiTaskModuleAccent.task.color))
+                    Text(L10n.t("已创建里程碑 DAG", "Created Milestone DAG"))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
+                    Spacer()
                 }
-                Spacer()
-                if !status.isEmpty {
+                ForEach(Array(batch.enumerated()), id: \.offset) { _, item in
+                    let mid = (item["id"] as? String) ?? ""
+                    let title = (item["title"] as? String) ?? ""
+                    let status = (item["status"] as? String) ?? "pending"
+                    let deps = (item["depends_on"] as? [String]) ?? []
                     let tone: PiTaskBadgeTone = status == "done" ? .ok : (status == "blocked" ? .error : (status == "active" ? .info : .neutral))
-                    PiTaskStatusBadge(milestoneStatusLabel(status), tone: tone, showDot: true)
+                    HStack(spacing: 6) {
+                        if !mid.isEmpty {
+                            Text(mid)
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if !deps.isEmpty {
+                            Text("← \(deps.joined(separator: ", "))")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        PiTaskStatusBadge(milestoneStatusLabel(status), tone: tone, showDot: true)
+                    }
+                    .padding(.vertical, 2)
                 }
             }
+        } else {
+            let mid = (json["id"] as? String) ?? ""
+            let title = (json["title"] as? String) ?? ""
+            let status = (json["status"] as? String) ?? ""
+            let note = (json["note"] as? String) ?? ""
+            let blockedBy = (json["blocked_by"] as? [String]) ?? []
+            let inlineCP = json["checkpoint"] as? [String: Any]
 
-            if !note.isEmpty {
-                Text(note)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-            }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    if !mid.isEmpty {
+                        PiTaskStatusBadge(mid, tone: .tinted(PiTaskModuleAccent.task.color))
+                    }
+                    if !title.isEmpty {
+                        Text(title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    Spacer()
+                    if !status.isEmpty {
+                        let tone: PiTaskBadgeTone = status == "done" ? .ok : (status == "blocked" ? .error : (status == "active" ? .info : .neutral))
+                        PiTaskStatusBadge(milestoneStatusLabel(status), tone: tone, showDot: true)
+                    }
+                }
 
-            if !blockedBy.isEmpty {
-                Text(L10n.t("等待前置：\(blockedBy.joined(separator: ", "))", "Blocked by: \(blockedBy.joined(separator: ", "))"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(PiTaskTheme.warnColor)
+                if !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                }
+
+                if !blockedBy.isEmpty {
+                    Text(L10n.t("等待前置：\(blockedBy.joined(separator: ", "))", "Blocked by: \(blockedBy.joined(separator: ", "))"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(PiTaskTheme.warnColor)
+                }
+
+                if let inlineCP, let cpSummary = inlineCP["summary"] as? String, !cpSummary.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PiTaskTheme.okColor)
+                        if let cpId = inlineCP["id"] as? Int {
+                            Text("#\(cpId)")
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(cpSummary)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
             }
         }
     }

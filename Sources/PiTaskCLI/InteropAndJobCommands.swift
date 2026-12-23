@@ -29,9 +29,19 @@ enum JobCommands {
             let title = try parsed.option("title") ?? parsed.requirePositional(2, label: "title")
             let cmd = try parsed.requireOption("cmd")
             let kind = parsed.option("kind").flatMap(JobScheduleKind.init(rawValue:)) ?? .interval
-            let interval = parsed.option("interval").flatMap(Int.init) ?? 300
-            let trigger = parsed.option("inbox-trigger").flatMap(JobInboxTrigger.init(rawValue:)) ?? .onFailure
-            let wake = parsed.option("wake").flatMap(WakeOverride.init(rawValue:)) ?? .inherit
+            let interval = parsed.option("delay").flatMap(Int.init) ?? parsed.option("interval").flatMap(Int.init) ?? 300
+            let trigger = try parsed.option("inbox-trigger").map { raw -> JobInboxTrigger in
+                guard let t = JobInboxTrigger(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid --inbox-trigger '\(raw)'.")
+                }
+                return t
+            }
+            let wake = try parsed.option("wake").map { raw -> WakeOverride in
+                guard let w = WakeOverride(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid --wake '\(raw)'.")
+                }
+                return w
+            }
             let job = try scheduler.createJob(
                 id: parsed.option("id"),
                 title: title,

@@ -126,7 +126,7 @@ struct CodeWorkspaceWindowView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PiTaskWindowHeader(title: "代码", module: .code) {
+            PiTaskWindowHeader(title: L10n.t("代码", "Code"), module: .code) {
                 HStack(spacing: 8) {
                     Button {
                         sidebarHidden.toggle()
@@ -134,11 +134,11 @@ struct CodeWorkspaceWindowView: View {
                         Image(systemName: "sidebar.leading")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help(sidebarHidden ? "显示项目仓库树" : "收起项目仓库树")
+                    .help(sidebarHidden ? L10n.t("显示项目仓库树", "Show repository tree") : L10n.t("收起项目仓库树", "Hide repository tree"))
 
-                    PiTaskStatusBadge("仓库 \(totalRepoCount)", tone: .neutral)
+                    PiTaskStatusBadge(L10n.t("仓库 \(totalRepoCount)", "\(totalRepoCount) Repos"), tone: .neutral)
                     PiTaskStatusBadge(
-                        attentionItems.count > 0 ? "待处理 \(attentionItems.count)" : "状态正常",
+                        attentionItems.count > 0 ? L10n.t("待处理 \(attentionItems.count)", "\(attentionItems.count) Attention") : L10n.t("状态正常", "All Clean"),
                         tone: attentionItems.count > 0 ? .warn : .ok,
                         showDot: true
                     )
@@ -146,19 +146,19 @@ struct CodeWorkspaceWindowView: View {
                     Button {
                         showGlobalAddRepoSheet = true
                     } label: {
-                        Label("添加仓库", systemImage: "plus")
+                        Label(L10n.t("添加仓库", "Add Repo"), systemImage: "plus")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
                     .disabled(visibleProjects.isEmpty)
-                    .help("为指定项目绑定新的本地 Git 代码库")
+                    .help(L10n.t("为指定项目绑定新的本地 Git 代码库", "Bind a local Git repository to a project"))
 
                     Button {
                         showOpenerSettingsSheet = true
                     } label: {
-                        Label("Opener 设置", systemImage: "slider.horizontal.3")
+                        Label(L10n.t("Opener 设置", "Openers"), systemImage: "slider.horizontal.3")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
-                    .help("管理全局 Opener 与默认打开工具")
+                    .help(L10n.t("管理全局 Opener 与默认打开工具", "Manage external editors and default openers"))
 
                     Button {
                         Task { await appState.scanAllRepositories() }
@@ -166,7 +166,7 @@ struct CodeWorkspaceWindowView: View {
                         if appState.isScanningRepos {
                             ProgressView().controlSize(.small)
                         } else {
-                            Label("全量扫描", systemImage: "arrow.triangle.2.circlepath")
+                            Label(L10n.t("全量扫描", "Scan All"), systemImage: "arrow.triangle.2.circlepath")
                         }
                     }
                     .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.code.color))
@@ -205,17 +205,17 @@ struct CodeWorkspaceWindowView: View {
                 .environment(appState)
         }
         .alert(
-            "移除代码库？",
+            L10n.t("移除代码库？", "Remove Repository?"),
             isPresented: Binding(
                 get: { pendingRemoveRepo != nil },
                 set: { if !$0 { pendingRemoveRepo = nil } }
             ),
             presenting: pendingRemoveRepo
         ) { target in
-            Button("取消", role: .cancel) {
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {
                 pendingRemoveRepo = nil
             }
-            Button("确认移除", role: .destructive) {
+            Button(L10n.t("确认移除", "Remove"), role: .destructive) {
                 let removedID = target.repo.id
                 appState.removeProjectRepository(projectRef: target.project.id, repoRef: removedID)
                 if selection == .repository(removedID) {
@@ -225,7 +225,10 @@ struct CodeWorkspaceWindowView: View {
                 Task { await appState.scanAllRepositories() }
             }
         } message: { target in
-            Text("将把「\(target.repo.name)」从项目「\(target.project.name)」中移除登记（不会删除本地磁盘文件）。")
+            Text(L10n.t(
+                "将把「\(target.repo.name)」从项目「\(target.project.name)」中移除登记（不会删除本地磁盘文件）。",
+                "Unlink \"\(target.repo.name)\" from project \"\(target.project.name)\"? Local files on disk will not be deleted."
+            ))
         }
         .onAppear {
             consumeRequestedCodeRepositoryIfNeeded()
@@ -274,7 +277,7 @@ struct CodeWorkspaceWindowView: View {
                     Image(systemName: "tray.full.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(appState.abnormalRepoCount > 0 ? PiTaskTheme.warnColor : .secondary)
-                    Text("待处理")
+                    Text(L10n.t("待处理", "Attention"))
                         .font(.system(size: 12.5, weight: selection == .attention ? .semibold : .medium))
                     Spacer()
                     if appState.abnormalRepoCount > 0 {
@@ -290,7 +293,7 @@ struct CodeWorkspaceWindowView: View {
             .padding(.horizontal, 8)
             .padding(.top, 10)
 
-            PiTaskSearchField("搜别名 / 目录 / 拼音 / 分支...", text: $searchText)
+            PiTaskSearchField(L10n.t("搜别名 / 目录 / 拼音 / 分支...", "Search repos, paths, branches…"), text: $searchText)
                 .padding(.horizontal, 10)
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
@@ -307,7 +310,7 @@ struct CodeWorkspaceWindowView: View {
 
             if archivedProjectCount > 0 {
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
-                Toggle("显示已归档项目 (\(archivedProjectCount))", isOn: $showArchivedProjects)
+                Toggle(L10n.t("显示已归档项目 (\(archivedProjectCount))", "Show Archived Projects (\(archivedProjectCount))"), isOn: $showArchivedProjects)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -342,7 +345,7 @@ struct CodeWorkspaceWindowView: View {
                             .foregroundStyle(project.archived ? .tertiary : .secondary)
                             .lineLimit(1)
                         if project.archived {
-                            Text("归档")
+                            Text(L10n.t("归档", "Archived"))
                                 .font(.system(size: 9))
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
@@ -371,11 +374,11 @@ struct CodeWorkspaceWindowView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("为「\(project.name)」添加代码库")
+                .help(L10n.t("为「\(project.name)」添加代码库", "Add repository to \"\(project.name)\""))
             }
             .padding(.trailing, 4)
             .contextMenu {
-                Button("为「\(project.name)」添加代码库...") {
+                Button(L10n.t("为「\(project.name)」添加代码库...", "Add Repository to \"\(project.name)\"…")) {
                     addRepoForProject = project
                 }
             }
@@ -449,20 +452,20 @@ struct CodeWorkspaceWindowView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("在独立窗口打开") {
+            Button(L10n.t("在独立窗口打开", "Open in Separate Window")) {
                 openWindow(id: "code-repo", value: repo.id)
             }
-            Button("在 Finder 中显示") {
+            Button(L10n.t("在 Finder 中显示", "Reveal in Finder")) {
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: repo.path)
             }
-            Button("复制路径") {
-                appState.copyToClipboard(repo.path, label: "已复制路径")
+            Button(L10n.t("复制路径", "Copy Path")) {
+                appState.copyToClipboard(repo.path, label: L10n.t("已复制路径", "Path copied"))
             }
             Divider()
-            Button("编辑显示名称...") {
+            Button(L10n.t("编辑显示名称...", "Rename Repository…")) {
                 pendingRenameRepo = RenameRepoTarget(project: project, repo: repo)
             }
-            Button("移除代码库...", role: .destructive) {
+            Button(L10n.t("移除代码库...", "Remove Repository…"), role: .destructive) {
                 pendingRemoveRepo = (project: project, repo: repo)
             }
         }
@@ -475,8 +478,8 @@ struct CodeWorkspaceWindowView: View {
         if appState.projects.isEmpty || totalRepoCount == 0 {
             PiTaskEmptyState(
                 icon: "chevron.left.forwardslash.chevron.right",
-                title: "尚未注册任何代码仓库",
-                subtitle: "可通过右上角「+ 添加代码库」或 `pitask project repo add` 添加代码库",
+                title: L10n.t("尚未注册任何代码仓库", "No Repositories Linked"),
+                subtitle: L10n.t("可通过右上角「+ 添加代码库」或 `pitask project repo add` 添加代码库", "Click \"+ Add Repo\" above or run `pitask project repo add` to link a repository."),
                 accent: PiTaskModuleAccent.code.color
             )
         } else if let resolved = selectedResolvedRepo {
@@ -497,9 +500,11 @@ struct CodeWorkspaceWindowView: View {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(attentionItems.isEmpty ? "当前无需处理" : "有 \(attentionItems.count) 个代码库需要处理")
+                        Text(attentionItems.isEmpty
+                             ? L10n.t("当前无需处理", "All Caught Up")
+                             : L10n.t("有 \(attentionItems.count) 个代码库需要处理", "\(attentionItems.count) Repositories Need Attention"))
                             .font(.system(size: 18, weight: .semibold))
-                        Text("共 \(appState.projects.count) 个项目、\(totalRepoCount) 个代码库")
+                        Text(L10n.t("共 \(appState.projects.count) 个项目、\(totalRepoCount) 个代码库", "\(appState.projects.count) projects · \(totalRepoCount) repositories"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
@@ -511,7 +516,9 @@ struct CodeWorkspaceWindowView: View {
                             ProgressView().controlSize(.small)
                         } else {
                             Label(
-                                safePushableItems.isEmpty ? "批量安全推送" : "批量安全推送 \(safePushableItems.count) 个",
+                                safePushableItems.isEmpty
+                                    ? L10n.t("批量安全推送", "Batch Safe Push")
+                                    : L10n.t("批量安全推送 \(safePushableItems.count) 个", "Push \(safePushableItems.count) Ready"),
                                 systemImage: "arrow.up.circle.fill"
                             )
                         }
@@ -524,7 +531,7 @@ struct CodeWorkspaceWindowView: View {
                     HStack {
                         PiTaskStatusBadge(actionFeedback, tone: .ok, showDot: true)
                         Spacer()
-                        Button("清除") { self.actionFeedback = nil }
+                        Button(L10n.t("清除", "Clear")) { self.actionFeedback = nil }
                             .buttonStyle(.borderless)
                             .font(.caption)
                     }
@@ -535,7 +542,7 @@ struct CodeWorkspaceWindowView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.up.circle.fill")
                                 .foregroundStyle(PiTaskTheme.accent)
-                            Text("可以安全推送")
+                            Text(L10n.t("可以安全推送", "Ready to Push"))
                                 .font(.system(size: 14, weight: .semibold))
                             PiTaskStatusBadge("\(safePushableItems.count)", tone: .neutral)
                         }
@@ -553,7 +560,7 @@ struct CodeWorkspaceWindowView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .foregroundStyle(PiTaskTheme.warnColor)
-                            Text("需要人工处理")
+                            Text(L10n.t("需要人工处理", "Needs Review"))
                                 .font(.system(size: 14, weight: .semibold))
                             PiTaskStatusBadge("\(manualAttentionItems.count)", tone: .warn)
                         }
@@ -569,8 +576,8 @@ struct CodeWorkspaceWindowView: View {
                 if attentionItems.isEmpty {
                     PiTaskEmptyState(
                         icon: "checkmark.seal.fill",
-                        title: "所有代码库状态正常",
-                        subtitle: "点击左侧任意仓库即可浏览代码、提交图谱与分支对比",
+                        title: L10n.t("所有代码库状态正常", "All Repositories Clean"),
+                        subtitle: L10n.t("点击左侧任意仓库即可浏览代码、提交图谱与分支对比", "Select any repository on the left to browse code, commit graph, and branch diffs."),
                         accent: PiTaskTheme.okColor
                     )
                     .frame(minHeight: 220)
@@ -600,12 +607,12 @@ struct CodeWorkspaceWindowView: View {
                     PiTaskStatusBadge(item.status.branch ?? "—", tone: .neutral)
                         .frame(width: 110, alignment: .leading)
 
-                    Text("↑\(item.status.ahead) 个提交")
+                    Text(L10n.t("↑\(item.status.ahead) 个提交", "↑\(item.status.ahead) commits"))
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(PiTaskTheme.accent)
                         .frame(width: 86, alignment: .leading)
 
-                    Text(item.status.unpushedCommits.first?.subject ?? "待推送提交")
+                    Text(item.status.unpushedCommits.first?.subject ?? L10n.t("待推送提交", "Unpushed commit"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -621,7 +628,7 @@ struct CodeWorkspaceWindowView: View {
                 if isBusy {
                     ProgressView().controlSize(.small)
                 } else {
-                    Label("推送", systemImage: "arrow.up")
+                    Label(L10n.t("推送", "Push"), systemImage: "arrow.up")
                 }
             }
             .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.code.color))
@@ -659,16 +666,16 @@ struct CodeWorkspaceWindowView: View {
 
                 HStack(spacing: 6) {
                     if !item.status.isGitRepo {
-                        PiTaskStatusBadge("非 Git 仓库", tone: .error)
+                        PiTaskStatusBadge(L10n.t("非 Git 仓库", "Not a Git Repo"), tone: .error)
                     } else {
                         if item.status.behind > 0 {
-                            PiTaskStatusBadge("落后 ↓\(item.status.behind)", tone: .error)
+                            PiTaskStatusBadge(L10n.t("落后 ↓\(item.status.behind)", "Behind ↓\(item.status.behind)"), tone: .error)
                         }
                         if item.status.ahead > 0 {
-                            PiTaskStatusBadge("领先 ↑\(item.status.ahead)", tone: .warn)
+                            PiTaskStatusBadge(L10n.t("领先 ↑\(item.status.ahead)", "Ahead ↑\(item.status.ahead)"), tone: .warn)
                         }
                         if item.status.upstream == nil {
-                            PiTaskStatusBadge("未设上游", tone: .warn)
+                            PiTaskStatusBadge(L10n.t("未设上游", "No Upstream"), tone: .warn)
                         }
                         if let op = item.status.operation {
                             PiTaskStatusBadge(op.rawValue, tone: .error)
@@ -678,13 +685,13 @@ struct CodeWorkspaceWindowView: View {
                 .frame(width: 180, alignment: .leading)
 
                 if item.status.dirty {
-                    PiTaskStatusBadge("\(item.status.changes.count) 个文件未提交", tone: .warn)
+                    PiTaskStatusBadge(L10n.t("\(item.status.changes.count) 个文件未提交", "\(item.status.changes.count) uncommitted"), tone: .warn)
                 }
 
                 Spacer()
 
                 HStack(spacing: 4) {
-                    Text("查看")
+                    Text(L10n.t("查看", "Inspect"))
                         .font(.system(size: 12, weight: .medium))
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10))
@@ -734,10 +741,10 @@ struct CodeWorkspaceWindowView: View {
         defer { busyRepoIDs.remove(item.repositoryId) }
         do {
             try await appState.gitService().push(repoPath: item.path)
-            actionFeedback = "已推送 \(item.projectName)/\(item.repositoryName)"
+            actionFeedback = L10n.t("已推送 \(item.projectName)/\(item.repositoryName)", "Pushed \(item.projectName)/\(item.repositoryName)")
             await appState.scanAllRepositories()
         } catch {
-            appState.errorMessage = "推送失败：\(error.localizedDescription)"
+            appState.errorMessage = L10n.t("推送失败：\(error.localizedDescription)", "Push failed: \(error.localizedDescription)")
         }
     }
 
@@ -756,9 +763,12 @@ struct CodeWorkspaceWindowView: View {
         }
         await appState.scanAllRepositories()
         if failMessages.isEmpty {
-            actionFeedback = "批量安全推送完成，共推送 \(okCount) 个仓库"
+            actionFeedback = L10n.t("批量安全推送完成，共推送 \(okCount) 个仓库", "Batch push finished (\(okCount) repositories)")
         } else {
-            appState.errorMessage = "成功 \(okCount) 个，失败 \(failMessages.count) 个：\(failMessages.first ?? "")"
+            appState.errorMessage = L10n.t(
+                "成功 \(okCount) 个，失败 \(failMessages.count) 个：\(failMessages.first ?? "")",
+                "Pushed \(okCount), failed \(failMessages.count): \(failMessages.first ?? "")"
+            )
         }
     }
 }
@@ -777,14 +787,14 @@ private struct CodeGlobalAddRepoSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("添加代码仓库")
+                Text(L10n.t("添加代码仓库", "Add Repository"))
                     .font(.system(size: 15, weight: .semibold))
-                Text("选择所属项目与本地 Git 仓库目录，自动纳入代码工作台扫描。")
+                Text(L10n.t("选择所属项目与本地 Git 仓库目录，自动纳入代码工作台扫描。", "Select a project and local Git directory to include in the Code workspace."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
 
-            PiTaskFormField("所属项目") {
+            PiTaskFormField(L10n.t("所属项目", "Project")) {
                 PiTaskSelect(
                     selection: $selectedProjectId,
                     options: projects.map { PiTaskSelectOption($0.id, title: $0.name) },
@@ -792,10 +802,10 @@ private struct CodeGlobalAddRepoSheet: View {
                 )
             }
 
-            PiTaskFormField("本地仓库目录", hint: "必填") {
+            PiTaskFormField(L10n.t("本地仓库目录", "Local Repository Path"), hint: L10n.t("必填", "Required")) {
                 HStack(spacing: 8) {
                     PiTaskTextField("/Users/.../repo", text: $repoPath, monospaced: true)
-                    Button("选择目录") {
+                    Button(L10n.t("选择目录", "Choose Folder")) {
                         let panel = NSOpenPanel()
                         panel.canChooseFiles = false
                         panel.canChooseDirectories = true
@@ -812,20 +822,20 @@ private struct CodeGlobalAddRepoSheet: View {
             }
 
             HStack(spacing: 10) {
-                PiTaskFormField("显示名称", hint: "留空则使用目录名") {
-                    PiTaskTextField("例如：后台 API", text: $name)
+                PiTaskFormField(L10n.t("显示名称", "Display Name"), hint: L10n.t("留空则使用目录名", "Defaults to folder name")) {
+                    PiTaskTextField(L10n.t("例如：后台 API", "e.g. Backend API"), text: $name)
                 }
-                PiTaskFormField("Slug", hint: "可选") {
-                    PiTaskTextField("例如：backend-api", text: $slug, monospaced: true)
+                PiTaskFormField("Slug", hint: L10n.t("可选", "Optional")) {
+                    PiTaskTextField(L10n.t("例如：backend-api", "e.g. backend-api"), text: $slug, monospaced: true)
                 }
             }
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(L10n.t("取消", "Cancel")) { dismiss() }
                     .buttonStyle(PiTaskGhostButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                Button("添加") {
+                Button(L10n.t("添加", "Add")) {
                     let cleanPath = repoPath.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !selectedProjectId.isEmpty, !cleanPath.isEmpty else { return }
                     appState.addProjectRepository(
@@ -864,7 +874,7 @@ private struct CodeRenameRepoSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("编辑代码库显示名称")
+                Text(L10n.t("编辑代码库显示名称", "Rename Repository"))
                     .font(.system(size: 15, weight: .semibold))
                 Text("\(project.name) · \(repo.path)")
                     .font(.system(size: 11, design: .monospaced))
@@ -873,16 +883,16 @@ private struct CodeRenameRepoSheet: View {
                     .truncationMode(.middle)
             }
 
-            PiTaskFormField("显示名称") {
-                PiTaskTextField("输入新的代码库名称", text: $displayName)
+            PiTaskFormField(L10n.t("显示名称", "Display Name")) {
+                PiTaskTextField(L10n.t("输入新的代码库名称", "Enter new repository name"), text: $displayName)
             }
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(L10n.t("取消", "Cancel")) { dismiss() }
                     .buttonStyle(PiTaskGhostButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                Button("保存") {
+                Button(L10n.t("保存", "Save")) {
                     appState.renameProjectRepository(projectRef: project.id, repoID: repo.id, newName: displayName)
                     dismiss()
                 }

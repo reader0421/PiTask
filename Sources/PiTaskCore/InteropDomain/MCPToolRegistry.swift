@@ -58,26 +58,40 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_update_task",
-            description: "Update task title, status, project binding, wake policy, or archive note.",
+            description: "Update task title, parent hierarchy (pass a parent task ID to reparent, or 'none' to promote to root task), status, project binding, wake policy, or archive note.",
             required: ["task_id"],
-            properties: ["task_id": "string", "title": "string", "project_id": "string", "status": "string", "wake_policy": "string", "archive_note": "string"],
+            properties: ["task_id": "string", "title": "string", "parent_id": "string", "project_id": "string", "status": "string", "wake_policy": "string", "archive_note": "string"],
             enums: ["status": ["todo", "active", "done", "archived"], "wake_policy": ["manual", "on_attention", "always"]]
         ),
 
         // Milestones
         toolSpec(
             name: "pitask_add_milestone",
-            description: "Add a milestone (optionally with DAG depends_on IDs) to a task.",
-            required: ["task_id", "title"],
-            properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string", "depends_on": "array"],
-            enums: ["status": ["pending", "active", "blocked", "done"]]
+            description: "Add one milestone (via title) or batch-create an entire deliverable DAG in one call (via milestones array, allowing intra-batch depends_on references). Prefer concrete deliverable stages over vague labels.",
+            required: ["task_id"],
+            properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string", "depends_on": "array", "milestones": "array"],
+            enums: ["status": ["pending", "active", "blocked", "done"]],
+            arrayItems: [
+                "milestones": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "id": .object(["type": .string("string")]),
+                        "milestone_id": .object(["type": .string("string")]),
+                        "title": .object(["type": .string("string")]),
+                        "status": .object(["type": .string("string"), "enum": .array(["pending", "active", "blocked", "done"].map(JSONValue.string))]),
+                        "note": .object(["type": .string("string")]),
+                        "depends_on": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
+                    ]),
+                    "required": .array([.string("title")]),
+                ]),
+            ]
         ),
         toolSpec(
             name: "pitask_update_milestone",
-            description: "Update milestone title, status, or note.",
+            description: "Update milestone title, status, outcome note, or DAG depends_on (pass [] to clear). Optionally include checkpoint_summary / checkpoint_pct to record a progress checkpoint in the same call.",
             required: ["task_id", "milestone_id"],
-            properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string"],
-            enums: ["status": ["pending", "active", "blocked", "done"]]
+            properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string", "depends_on": "array", "checkpoint_summary": "string", "checkpoint_level": "string", "checkpoint_pct": "integer"],
+            enums: ["status": ["pending", "active", "blocked", "done"], "checkpoint_level": ["ok", "warn", "error"]]
         ),
 
         // Checkpoints
@@ -89,10 +103,10 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_add_checkpoint",
-            description: "Add a progress checkpoint to a task.",
+            description: "Record an execution/diagnostic checkpoint heartbeat on a task. Optionally pass milestone_id / milestone_status / milestone_note to sync the active milestone in the same call.",
             required: ["task_id", "summary"],
-            properties: ["task_id": "string", "summary": "string", "level": "string", "pct": "integer"],
-            enums: ["level": ["ok", "warn", "error"]]
+            properties: ["task_id": "string", "summary": "string", "level": "string", "pct": "integer", "milestone_id": "string", "milestone_status": "string", "milestone_note": "string"],
+            enums: ["level": ["ok", "warn", "error"], "milestone_status": ["pending", "active", "blocked", "done"]]
         ),
 
         // Inbox
@@ -125,17 +139,47 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_add_todo",
-            description: "Create a todo reminder. Use scope='project' (with project_id slug or ID) for project-level tech debt or follow-ups discovered during a release/archive that are unrelated to the closing task; this leaves task_id unset and records source_task_id automatically. Use scope='standalone' for global todos, or scope='task' (default) for active task follow-ups.",
-            required: ["title"],
-            properties: ["title": "string", "scope": "string", "task_id": "string", "project_id": "string", "source_task_id": "string", "due_at": "string", "note": "string"],
-            enums: ["scope": ["task", "project", "standalone"]]
+            description: "Create one todo (via title) or batch-create multiple todos in one atomic transaction (via todos array). Use scope='project' (with project_id slug or ID) for project-level tech debt or follow-ups discovered during a release/archive that are unrelated to the closing task; this leaves task_id unset and records source_task_id automatically. Use scope='standalone' for global todos, or scope='task' (default) for active task follow-ups.",
+            required: [],
+            properties: ["title": "string", "scope": "string", "task_id": "string", "project_id": "string", "source_task_id": "string", "due_at": "string", "note": "string", "todos": "array"],
+            enums: ["scope": ["task", "project", "standalone"]],
+            arrayItems: [
+                "todos": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "title": .object(["type": .string("string")]),
+                        "scope": .object(["type": .string("string"), "enum": .array(["task", "project", "standalone"].map(JSONValue.string))]),
+                        "task_id": .object(["type": .string("string")]),
+                        "project_id": .object(["type": .string("string")]),
+                        "source_task_id": .object(["type": .string("string")]),
+                        "due_at": .object(["type": .string("string")]),
+                        "note": .object(["type": .string("string")]),
+                    ]),
+                    "required": .array([.string("title")]),
+                ]),
+            ]
         ),
         toolSpec(
             name: "pitask_update_todo",
-            description: "Update a todo's status, title, note, due_at, project_id, or task_id. Pass task_id='none' to detach from a task into the project backlog (automatically preserving source_task_id), or pass another task_id to reassign/escalate it.",
-            required: ["todo_id"],
-            properties: ["todo_id": "string", "status": "string", "title": "string", "note": "string", "due_at": "string", "task_id": "string", "project_id": "string"],
-            enums: ["status": ["open", "done", "dismissed"]]
+            description: "Update one todo (via todo_id) or batch-update multiple todos in one atomic transaction (via todos array). Pass task_id='none' to detach from a task into the project backlog (automatically preserving source_task_id), or pass another task_id to reassign/escalate it.",
+            required: [],
+            properties: ["todo_id": "string", "status": "string", "title": "string", "note": "string", "due_at": "string", "task_id": "string", "project_id": "string", "todos": "array"],
+            enums: ["status": ["open", "done", "dismissed"]],
+            arrayItems: [
+                "todos": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "todo_id": .object(["type": .string("string")]),
+                        "status": .object(["type": .string("string"), "enum": .array(["open", "done", "dismissed"].map(JSONValue.string))]),
+                        "title": .object(["type": .string("string")]),
+                        "note": .object(["type": .string("string")]),
+                        "due_at": .object(["type": .string("string")]),
+                        "task_id": .object(["type": .string("string")]),
+                        "project_id": .object(["type": .string("string")]),
+                    ]),
+                    "required": .array([.string("todo_id")]),
+                ]),
+            ]
         ),
 
         // Structured Lists
@@ -153,9 +197,19 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_upsert_list_item",
-            description: "Insert or update a validated row in a structured list.",
-            required: ["task_id", "key", "data"],
-            properties: ["task_id": "string", "key": "string", "record_id": "integer", "data": "object"]
+            description: "Insert or update one row (via data + optional record_id) or batch-upsert multiple rows in one atomic transaction (via items array of {data, record_id?}).",
+            required: ["key"],
+            properties: ["task_id": "string", "key": "string", "record_id": "integer", "data": "object", "items": "array"],
+            arrayItems: [
+                "items": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "record_id": .object(["type": .string("integer")]),
+                        "data": .object(["type": .string("object")]),
+                    ]),
+                    "required": .array([.string("data")]),
+                ]),
+            ]
         ),
         toolSpec(
             name: "pitask_list_stats",
@@ -167,9 +221,9 @@ extension MCPServer {
         // Conversation History Search & Read
         toolSpec(
             name: "pitask_history_search",
-            description: "Search conversation history across all segments of a task.",
-            required: ["task_id", "query"],
-            properties: ["task_id": "string", "query": "string", "roles": "array", "segment": "integer", "since": "string", "limit": "integer", "offset": "integer"]
+            description: "Search conversation history across all segments of a task. Optionally pass expand_top (1..5) to inline surrounding context for top hits in a single call.",
+            required: ["query"],
+            properties: ["task_id": "string", "query": "string", "roles": "array", "segment": "integer", "since": "string", "limit": "integer", "offset": "integer", "expand_top": "integer", "before": "integer", "after": "integer", "max_chars": "integer"]
         ),
         toolSpec(
             name: "pitask_history_read",
@@ -187,9 +241,9 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_create_job",
-            description: "Create a 0-Token deterministic shell scheduled job.",
+            description: "Create a 0-Token deterministic shell scheduled job. For delayed checks (>20s wait), use schedule_kind='once' + delay_seconds (defaults to inbox_trigger='always' & wake_override='always' so completion automatically delivers output and wakes this task — never sleep-poll in-turn); for recurring monitors, use schedule_kind='interval' + interval_seconds.",
             required: ["title", "shell_command"],
-            properties: ["title": "string", "shell_command": "string", "task_id": "string", "project_id": "string", "schedule_kind": "string", "interval_seconds": "integer", "working_directory": "string", "inbox_trigger": "string", "wake_override": "string", "max_runs": "integer"],
+            properties: ["title": "string", "shell_command": "string", "task_id": "string", "project_id": "string", "schedule_kind": "string", "delay_seconds": "integer", "interval_seconds": "integer", "working_directory": "string", "inbox_trigger": "string", "wake_override": "string", "max_runs": "integer"],
             enums: ["schedule_kind": ["interval", "once"], "inbox_trigger": ["never", "on_failure", "on_non_empty_output", "always"], "wake_override": ["inherit", "manual", "always"]]
         ),
         toolSpec(

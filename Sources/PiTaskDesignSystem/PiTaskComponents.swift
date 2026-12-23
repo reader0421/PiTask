@@ -777,7 +777,7 @@ public struct PiTaskSelect<Value: Hashable>: View {
     public init(
         selection: Binding<Value>,
         options: [PiTaskSelectOption<Value>],
-        placeholder: String = "请选择",
+        placeholder: String = L10n.t("请选择", "Select"),
         icon: String? = nil,
         compact: Bool = false
     ) {

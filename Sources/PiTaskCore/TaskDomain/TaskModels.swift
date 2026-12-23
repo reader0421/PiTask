@@ -172,6 +172,63 @@ public struct MilestoneRecord: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct MilestoneCreateSpec: Codable, Sendable, Equatable {
+    public var id: String?
+    public var title: String
+    public var status: MilestoneStatus
+    public var note: String
+    public var dependsOn: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case milestoneId = "milestone_id"
+        case title
+        case status
+        case note
+        case dependsOn = "depends_on"
+    }
+
+    public init(
+        id: String? = nil,
+        title: String,
+        status: MilestoneStatus = .pending,
+        note: String = "",
+        dependsOn: [String] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.note = note
+        self.dependsOn = dependsOn
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? c.decodeIfPresent(String.self, forKey: .milestoneId)
+        self.id = rawId
+        self.title = try c.decode(String.self, forKey: .title)
+        if let rawStatus = try c.decodeIfPresent(String.self, forKey: .status),
+           let parsed = MilestoneStatus(rawValue: rawStatus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        {
+            self.status = parsed
+        } else {
+            self.status = .pending
+        }
+        self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        self.dependsOn = try c.decodeIfPresent([String].self, forKey: .dependsOn) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(status.rawValue, forKey: .status)
+        try c.encode(note, forKey: .note)
+        try c.encode(dependsOn, forKey: .dependsOn)
+    }
+}
+
 // MARK: - Checkpoint
 
 public enum CheckpointLevel: String, Codable, Sendable, CaseIterable {

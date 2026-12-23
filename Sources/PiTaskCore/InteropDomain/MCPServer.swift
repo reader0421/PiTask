@@ -163,7 +163,7 @@ public final class MCPServer: Sendable {
                 "capabilities": .object(["tools": .object([:])]),
                 "serverInfo": .object([
                     "name": .string("pitask"),
-                    "version": .string("0.6.0"),
+                    "version": .string("0.7.0"),
                 ]),
             ]))
 
@@ -354,9 +354,22 @@ public final class MCPServer: Sendable {
                 let taskId = try resolveTaskId(stringArg(args, "task_id"))
                 let status = try optionalEnumArg(args, "status", TaskStatus.self)
                 let wakePolicy = try optionalEnumArg(args, "wake_policy", WakePolicy.self)
+                let parentUpdate: String??
+                if args["parent_id"] != nil {
+                    let raw = (stringArg(args, "parent_id") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lowered = raw.lowercased()
+                    if raw.isEmpty || lowered == "none" || lowered == "root" {
+                        parentUpdate = .some(nil)
+                    } else {
+                        parentUpdate = .some(raw)
+                    }
+                } else {
+                    parentUpdate = nil
+                }
                 let updated = try env.tasks.updateTask(
                     taskId,
                     title: stringArg(args, "title"),
+                    parentId: parentUpdate,
                     projectId: resolveOptionalProjectId(stringArg(args, "project_id")),
                     status: status,
                     wakePolicy: wakePolicy,
@@ -371,33 +384,73 @@ public final class MCPServer: Sendable {
             // MARK: Milestones (DAG)
             case "pitask_add_milestone":
                 let taskId = try resolveTaskId(stringArg(args, "task_id"))
-                let title = try requireStringArg(args, "title")
-                let status = try optionalEnumArg(args, "status", MilestoneStatus.self) ?? .pending
-                let deps = try stringArrayArg(args, "depends_on") ?? []
-                let created = try env.tasks.addMilestone(
-                    taskId: taskId,
-                    id: stringArg(args, "milestone_id"),
-                    title: title,
-                    status: status,
-                    note: stringArg(args, "note") ?? "",
-                    dependsOn: deps
-                )
-                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
-                jsonText = try CanonicalJSON.encodeCompact(created)
+                if let batchVal = args["milestones"], case .array = batchVal {
+                    let encoded = try CanonicalJSON.encodeCompact(batchVal)
+                    let specs = try JSONDecoder().decode([MilestoneCreateSpec].self, from: Data(encoded.utf8))
+                    let created = try env.tasks.addMilestonesBatch(taskId: taskId, specs: specs)
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                    struct BatchPayload: Codable {
+                        let createdCount: Int
+                        let milestones: [MilestoneRecord]
+                        enum CodingKeys: String, CodingKey {
+                            case createdCount = "created_count"
+                            case milestones
+                        }
+                    }
+                    jsonText = try CanonicalJSON.encodeCompact(BatchPayload(createdCount: created.count, milestones: created))
+                } else {
+                    let title = try requireStringArg(args, "title")
+                    let status = try optionalEnumArg(args, "status", MilestoneStatus.self) ?? .pending
+                    let deps = try stringArrayArg(args, "depends_on") ?? []
+                    let created = try env.tasks.addMilestone(
+                        taskId: taskId,
+                        id: stringArg(args, "milestone_id"),
+                        title: title,
+                        status: status,
+                        note: stringArg(args, "note") ?? "",
+                        dependsOn: deps
+                    )
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                    jsonText = try CanonicalJSON.encodeCompact(created)
+                }
 
             case "pitask_update_milestone":
                 let taskId = try resolveTaskId(stringArg(args, "task_id"))
                 let msId = try requireStringArg(args, "milestone_id")
                 let status = try optionalEnumArg(args, "status", MilestoneStatus.self)
+                let dependsOnUpdate: [String]? = (args["depends_on"] != nil) ? (try stringArrayArg(args, "depends_on") ?? []) : nil
                 let updated = try env.tasks.updateMilestone(
                     taskId: taskId,
                     id: msId,
                     title: stringArg(args, "title"),
                     status: status,
-                    note: stringArg(args, "note")
+                    note: stringArg(args, "note"),
+                    dependsOn: dependsOnUpdate
                 )
+                let cpSummary = (stringArg(args, "checkpoint_summary") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                var compoundCheckpoint: CheckpointRecord?
+                if !cpSummary.isEmpty {
+                    let cpLevel = try optionalEnumArg(args, "checkpoint_level", CheckpointLevel.self) ?? .ok
+                    let cpPct = try intArg(args, "checkpoint_pct")
+                    compoundCheckpoint = try env.tasks.addCheckpoint(
+                        taskId: taskId,
+                        summary: cpSummary,
+                        level: cpLevel,
+                        pct: cpPct,
+                        actor: actorName
+                    )
+                }
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
-                jsonText = try CanonicalJSON.encodeCompact(updated)
+                if let compoundCheckpoint {
+                    var obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(updated)) as? [String: Any] ?? [:]
+                    if let cpObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(compoundCheckpoint)) as? [String: Any] {
+                        obj["checkpoint"] = cpObj
+                    }
+                    let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+                    jsonText = String(decoding: data, as: UTF8.self)
+                } else {
+                    jsonText = try CanonicalJSON.encodeCompact(updated)
+                }
 
             // MARK: Checkpoints
             case "pitask_list_checkpoints":
@@ -412,8 +465,33 @@ public final class MCPServer: Sendable {
                 let level = try optionalEnumArg(args, "level", CheckpointLevel.self) ?? .ok
                 let pct = try intArg(args, "pct")
                 let cp = try env.tasks.addCheckpoint(taskId: taskId, summary: summary, level: level, pct: pct, actor: actorName)
+                var updatedMilestone: MilestoneRecord?
+                if let mid = stringArg(args, "milestone_id")?.trimmingCharacters(in: .whitespacesAndNewlines), !mid.isEmpty {
+                    let msStatus = try optionalEnumArg(args, "milestone_status", MilestoneStatus.self)
+                    updatedMilestone = try env.tasks.updateMilestone(
+                        taskId: taskId,
+                        id: mid,
+                        status: msStatus,
+                        note: stringArg(args, "milestone_note")
+                    )
+                }
+                let syncHint = env.tasks.milestoneSyncHint(taskId: taskId)
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
-                jsonText = try CanonicalJSON.encodeCompact(cp)
+                if updatedMilestone != nil || syncHint != nil {
+                    var obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cp)) as? [String: Any] ?? [:]
+                    if let updatedMilestone,
+                       let msObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(updatedMilestone)) as? [String: Any]
+                    {
+                        obj["milestone"] = msObj
+                    }
+                    if let syncHint {
+                        obj["milestone_hint"] = syncHint
+                    }
+                    let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+                    jsonText = String(decoding: data, as: UTF8.self)
+                } else {
+                    jsonText = try CanonicalJSON.encodeCompact(cp)
+                }
 
             // MARK: Inbox
             case "pitask_list_inbox":
@@ -482,96 +560,159 @@ public final class MCPServer: Sendable {
                 jsonText = try CanonicalJSON.encodeCompact(items)
 
             case "pitask_add_todo":
-                let title = try requireStringArg(args, "title")
-                let rawScope = stringArg(args, "scope")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if let rawScope, !rawScope.isEmpty, !["task", "project", "standalone"].contains(rawScope) {
-                    throw PiTaskError.invalidInput("Invalid scope '\(rawScope)'. Expected 'task', 'project', or 'standalone'.")
-                }
-                let rawTaskId = stringArg(args, "task_id")
-                let trimmedTaskId = rawTaskId?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let isDetachSentinel = trimmedTaskId?.lowercased() == "none" || trimmedTaskId?.lowercased() == "null"
+                func buildTodoAddSpec(_ obj: [String: JSONValue]) throws -> TodoAddSpec {
+                    let title = try requireStringArg(obj, "title")
+                    let rawScope = stringArg(obj, "scope")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if let rawScope, !rawScope.isEmpty, !["task", "project", "standalone"].contains(rawScope) {
+                        throw PiTaskError.invalidInput("Invalid scope '\(rawScope)'. Expected 'task', 'project', or 'standalone'.")
+                    }
+                    let rawTaskId = stringArg(obj, "task_id")
+                    let trimmedTaskId = rawTaskId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isDetachSentinel = trimmedTaskId?.lowercased() == "none" || trimmedTaskId?.lowercased() == "null"
 
-                let taskId: String?
-                let projectId: String
-                let sourceTaskId: String?
-                if rawScope == "project" || (rawScope == nil && isDetachSentinel) {
-                    taskId = nil
-                    projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
-                    sourceTaskId = stringArg(args, "source_task_id") ?? scope.scopedTaskId
-                } else if rawScope == "standalone" {
-                    taskId = nil
-                    projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? ""
-                    sourceTaskId = stringArg(args, "source_task_id") ?? scope.scopedTaskId
-                } else {
-                    taskId = isDetachSentinel ? nil : optionalScopedTaskId(rawTaskId)
-                    let targetTaskProject = taskId.flatMap { (try? env.tasks.getTask($0))?.projectId }.flatMap { $0.isEmpty ? nil : $0 }
-                    projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? targetTaskProject ?? scopedTaskProjectId() ?? ""
-                    let inferredSource = (taskId != nil && scope.scopedTaskId != nil && taskId != scope.scopedTaskId) ? scope.scopedTaskId : nil
-                    sourceTaskId = stringArg(args, "source_task_id") ?? inferredSource
+                    let taskId: String?
+                    let projectId: String
+                    let sourceTaskId: String?
+                    if rawScope == "project" || (rawScope == nil && isDetachSentinel) {
+                        taskId = nil
+                        projectId = resolveOptionalProjectId(stringArg(obj, "project_id")) ?? scopedTaskProjectId() ?? ""
+                        sourceTaskId = stringArg(obj, "source_task_id") ?? scope.scopedTaskId
+                    } else if rawScope == "standalone" {
+                        taskId = nil
+                        projectId = resolveOptionalProjectId(stringArg(obj, "project_id")) ?? ""
+                        sourceTaskId = stringArg(obj, "source_task_id") ?? scope.scopedTaskId
+                    } else {
+                        taskId = isDetachSentinel ? nil : optionalScopedTaskId(rawTaskId)
+                        let targetTaskProject = taskId.flatMap { (try? env.tasks.getTask($0))?.projectId }.flatMap { $0.isEmpty ? nil : $0 }
+                        projectId = resolveOptionalProjectId(stringArg(obj, "project_id")) ?? targetTaskProject ?? scopedTaskProjectId() ?? ""
+                        let inferredSource = (taskId != nil && scope.scopedTaskId != nil && taskId != scope.scopedTaskId) ? scope.scopedTaskId : nil
+                        sourceTaskId = stringArg(obj, "source_task_id") ?? inferredSource
+                    }
+                    let dueAt = stringArg(obj, "due_at") ?? ""
+                    let note = stringArg(obj, "note") ?? ""
+                    return TodoAddSpec(
+                        title: title,
+                        taskId: taskId,
+                        sourceTaskId: sourceTaskId,
+                        projectId: projectId,
+                        dueAt: dueAt,
+                        note: note
+                    )
                 }
-                let dueAt = stringArg(args, "due_at") ?? ""
-                let note = stringArg(args, "note") ?? ""
-                let created = try env.todos.add(
-                    title: title,
-                    taskId: taskId,
-                    sourceTaskId: sourceTaskId,
-                    projectId: projectId,
-                    dueAt: dueAt,
-                    note: note,
-                    actor: actorName
-                )
-                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
-                jsonText = try CanonicalJSON.encodeCompact(created)
+
+                if case let .array(rawTodos) = args["todos"] {
+                    let specs = try rawTodos.map { val -> TodoAddSpec in
+                        guard case let .object(obj) = val else {
+                            throw PiTaskError.invalidInput("Each element in 'todos' must be an object.")
+                        }
+                        return try buildTodoAddSpec(obj)
+                    }
+                    let created = try env.todos.addBatch(specs, actor: actorName)
+                    let touchedTasks = Set(created.compactMap(\.taskId))
+                    if touchedTasks.isEmpty {
+                        UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed")
+                    } else {
+                        for tid in touchedTasks {
+                            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: tid)
+                        }
+                    }
+                    jsonText = try CanonicalJSON.encodeCompact(created)
+                } else {
+                    let spec = try buildTodoAddSpec(args)
+                    let created = try env.todos.add(
+                        title: spec.title,
+                        taskId: spec.taskId,
+                        sourceTaskId: spec.sourceTaskId,
+                        projectId: spec.projectId,
+                        dueAt: spec.dueAt,
+                        note: spec.note,
+                        actor: actorName
+                    )
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: spec.taskId)
+                    jsonText = try CanonicalJSON.encodeCompact(created)
+                }
 
             case "pitask_update_todo":
-                let todoId = try requireStringArg(args, "todo_id")
-                let status = try optionalEnumArg(args, "status", TodoStatus.self)
-                let titleUpdate = stringArg(args, "title")
-                let noteUpdate = stringArg(args, "note")
-                let dueAtUpdate: String? = {
-                    guard let val = args["due_at"] else { return nil }
-                    if case .null = val { return "" }
-                    if case let .string(raw) = val {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return (trimmed.lowercased() == "none" || trimmed.lowercased() == "null") ? "" : trimmed
-                    }
-                    return nil
-                }()
-                let taskIdUpdate: String?? = {
-                    guard let val = args["task_id"] else { return nil }
-                    if case .null = val { return .some(nil) }
-                    if case let .string(raw) = val {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
-                            return .some(nil)
+                func buildTodoUpdateSpec(_ obj: [String: JSONValue]) throws -> TodoUpdateSpec {
+                    let todoId = try requireStringArg(obj, "todo_id")
+                    let status = try optionalEnumArg(obj, "status", TodoStatus.self)
+                    let titleUpdate = stringArg(obj, "title")
+                    let noteUpdate = stringArg(obj, "note")
+                    let dueAtUpdate: String? = {
+                        guard let val = obj["due_at"] else { return nil }
+                        if case .null = val { return "" }
+                        if case let .string(raw) = val {
+                            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return (trimmed.lowercased() == "none" || trimmed.lowercased() == "null") ? "" : trimmed
                         }
-                        return .some(trimmed)
-                    }
-                    return nil
-                }()
-                let projectIdUpdate: String? = {
-                    guard let val = args["project_id"] else { return nil }
-                    if case .null = val { return "" }
-                    if case let .string(raw) = val {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
-                            return ""
+                        return nil
+                    }()
+                    let taskIdUpdate: String?? = {
+                        guard let val = obj["task_id"] else { return nil }
+                        if case .null = val { return .some(nil) }
+                        if case let .string(raw) = val {
+                            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                                return .some(nil)
+                            }
+                            return .some(trimmed)
                         }
-                        return resolveOptionalProjectId(trimmed) ?? trimmed
+                        return nil
+                    }()
+                    let projectIdUpdate: String? = {
+                        guard let val = obj["project_id"] else { return nil }
+                        if case .null = val { return "" }
+                        if case let .string(raw) = val {
+                            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty || trimmed.lowercased() == "none" || trimmed.lowercased() == "null" {
+                                return ""
+                            }
+                            return resolveOptionalProjectId(trimmed) ?? trimmed
+                        }
+                        return nil
+                    }()
+                    return TodoUpdateSpec(
+                        id: todoId,
+                        title: titleUpdate,
+                        note: noteUpdate,
+                        dueAt: dueAtUpdate,
+                        status: status,
+                        taskId: taskIdUpdate,
+                        projectId: projectIdUpdate
+                    )
+                }
+
+                if case let .array(rawTodos) = args["todos"] {
+                    let specs = try rawTodos.map { val -> TodoUpdateSpec in
+                        guard case let .object(obj) = val else {
+                            throw PiTaskError.invalidInput("Each element in 'todos' must be an object.")
+                        }
+                        return try buildTodoUpdateSpec(obj)
                     }
-                    return nil
-                }()
-                let updated = try env.todos.update(
-                    id: todoId,
-                    title: titleUpdate,
-                    note: noteUpdate,
-                    dueAt: dueAtUpdate,
-                    status: status,
-                    taskId: taskIdUpdate,
-                    projectId: projectIdUpdate
-                )
-                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: updated.taskId)
-                jsonText = try CanonicalJSON.encodeCompact(updated)
+                    let updated = try env.todos.updateBatch(specs)
+                    let touchedTasks = Set(updated.compactMap(\.taskId))
+                    if touchedTasks.isEmpty {
+                        UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed")
+                    } else {
+                        for tid in touchedTasks {
+                            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: tid)
+                        }
+                    }
+                    jsonText = try CanonicalJSON.encodeCompact(updated)
+                } else {
+                    let spec = try buildTodoUpdateSpec(args)
+                    let updated = try env.todos.update(
+                        id: spec.id,
+                        title: spec.title,
+                        note: spec.note,
+                        dueAt: spec.dueAt,
+                        status: spec.status,
+                        taskId: spec.taskId,
+                        projectId: spec.projectId
+                    )
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: updated.taskId)
+                    jsonText = try CanonicalJSON.encodeCompact(updated)
+                }
 
             // MARK: Structured Lists
             case "pitask_create_list":
@@ -608,14 +749,30 @@ public final class MCPServer: Sendable {
             case "pitask_upsert_list_item":
                 let taskId = try resolveTaskId(stringArg(args, "task_id"))
                 let key = try requireStringArg(args, "key")
-                guard case let .object(rowData) = args["data"] else {
-                    throw PiTaskError.invalidInput("Missing required object 'data'")
-                }
                 let list = try env.lists.requireList(taskId: taskId, key: key)
-                let recordId = try intArg(args, "record_id").map(Int64.init)
-                let item = try env.lists.upsertItem(listId: list.id, recordId: recordId, data: rowData, actor: actorName)
-                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
-                jsonText = try CanonicalJSON.encodeCompact(item)
+                if case let .array(rawItems) = args["items"] {
+                    let specs: [ListUpsertItemSpec] = try rawItems.map { val in
+                        guard case let .object(itemObj) = val else {
+                            throw PiTaskError.invalidInput("Each element in 'items' must be an object.")
+                        }
+                        guard case let .object(rowData) = itemObj["data"] else {
+                            throw PiTaskError.invalidInput("Each item in 'items' requires an object 'data'.")
+                        }
+                        let rid = try intArg(itemObj, "record_id").map(Int64.init)
+                        return ListUpsertItemSpec(recordId: rid, data: rowData)
+                    }
+                    let items = try env.lists.upsertItemsBatch(listId: list.id, items: specs, actor: actorName)
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                    jsonText = try CanonicalJSON.encodeCompact(items)
+                } else {
+                    guard case let .object(rowData) = args["data"] else {
+                        throw PiTaskError.invalidInput("Missing required object 'data' (or array 'items').")
+                    }
+                    let recordId = try intArg(args, "record_id").map(Int64.init)
+                    let item = try env.lists.upsertItem(listId: list.id, recordId: recordId, data: rowData, actor: actorName)
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                    jsonText = try CanonicalJSON.encodeCompact(item)
+                }
 
             case "pitask_list_stats":
                 let taskId = try resolveTaskId(stringArg(args, "task_id"))
@@ -633,8 +790,24 @@ public final class MCPServer: Sendable {
                 let since = stringArg(args, "since")
                 let limit = try intArg(args, "limit") ?? 10
                 let offset = try intArg(args, "offset") ?? 0
+                let expandTop = try intArg(args, "expand_top") ?? 0
+                let before = try intArg(args, "before") ?? 1
+                let after = try intArg(args, "after") ?? 1
+                let maxChars = try intArg(args, "max_chars") ?? 4000
                 let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
-                let res = try segStore.searchHistory(taskId: taskId, query: query, roles: roles, segment: segment, since: since, limit: limit, offset: offset)
+                let res = try segStore.searchHistory(
+                    taskId: taskId,
+                    query: query,
+                    roles: roles,
+                    segment: segment,
+                    since: since,
+                    limit: limit,
+                    offset: offset,
+                    expandTop: expandTop,
+                    before: before,
+                    after: after,
+                    maxCharsPerEntry: maxChars
+                )
                 jsonText = try CanonicalJSON.encodeCompact(res)
 
             case "pitask_history_read":
@@ -674,10 +847,10 @@ public final class MCPServer: Sendable {
                 let taskId = optionalScopedTaskId(stringArg(args, "task_id"))
                 let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
                 let scheduleKind = try optionalEnumArg(args, "schedule_kind", JobScheduleKind.self) ?? .interval
-                let intervalSeconds = try intArg(args, "interval_seconds") ?? 300
+                let intervalSeconds = try intArg(args, "delay_seconds") ?? intArg(args, "interval_seconds") ?? 300
                 let workingDir = stringArg(args, "working_directory") ?? ""
-                let inboxTrigger = try optionalEnumArg(args, "inbox_trigger", JobInboxTrigger.self) ?? .onFailure
-                let wakeOverride = try optionalEnumArg(args, "wake_override", WakeOverride.self) ?? .inherit
+                let inboxTrigger = try optionalEnumArg(args, "inbox_trigger", JobInboxTrigger.self)
+                let wakeOverride = try optionalEnumArg(args, "wake_override", WakeOverride.self)
                 let maxRuns = try intArg(args, "max_runs") ?? 0
                 let scheduler = SchedulerEngine(env: env)
                 let created = try scheduler.createJob(

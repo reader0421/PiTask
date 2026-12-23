@@ -407,37 +407,43 @@ public final class LogStreamStore: Sendable {
         )
     }
 
-    /// Reads new bytes appended after `fromOffset`, or the last `initialTailBytes` when `fromOffset == nil`.
-    /// Handles file truncation/recreation gracefully by setting `resetBuffer = true`.
-    public static func readIncremental(
-        filePath: String,
-        fromOffset: UInt64?,
-        initialTailBytes: Int = 512 * 1024,
-        maxDeltaBytes: Int = 512 * 1024
-    ) -> LogReadChunk {
-        let fm = FileManager.default
-        guard let attrs = try? fm.attributesOfItem(atPath: filePath) else {
-            return LogReadChunk(appendedText: "", resetBuffer: false, newOffset: fromOffset ?? 0, fileSize: 0, modifiedAt: nil)
+    /// Lightweight file stat without opening or reading file contents.
+    public static func statFile(filePath: String) -> (fileSize: UInt64, modifiedAt: Date?) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: filePath) else {
+            return (0, nil)
         }
         let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         let modifiedAt = attrs[.modificationDate] as? Date
+        return (fileSize, modifiedAt)
+    }
+
+    /// Reads new bytes appended after `fromOffset`, or the last `initialTailBytes` when `fromOffset == nil`.
+    /// Strictly bounds every read, trims incomplete trailing multi-byte UTF-8 sequences so characters never split,
+    /// and aligns mid-file jumps to a newline boundary before decoding UTF-8.
+    public static func readIncremental(
+        filePath: String,
+        fromOffset: UInt64?,
+        initialTailBytes: Int = 128 * 1024,
+        maxDeltaBytes: Int = 256 * 1024
+    ) -> LogReadChunk {
+        let (fileSize, modifiedAt) = statFile(filePath: filePath)
+        guard FileManager.default.fileExists(atPath: filePath) else {
+            return LogReadChunk(appendedText: "", resetBuffer: false, newOffset: fromOffset ?? 0, fileSize: 0, modifiedAt: nil)
+        }
 
         guard fileSize > 0 else {
             let truncated = (fromOffset ?? 0) > 0
             return LogReadChunk(appendedText: "", resetBuffer: truncated, newOffset: 0, fileSize: 0, modifiedAt: modifiedAt)
         }
 
-        guard let handle = FileHandle(forReadingAtPath: filePath) else {
-            return LogReadChunk(appendedText: "", resetBuffer: false, newOffset: fromOffset ?? 0, fileSize: fileSize, modifiedAt: modifiedAt)
-        }
-        defer { try? handle.close() }
-
         let startOffset: UInt64
+        let bytesToRead: Int
         let resetBuffer: Bool
         if let fromOffset {
             if fileSize < fromOffset {
-                // File was truncated or recreated; reload tail
+                // File was truncated or recreated; reload bounded tail
                 startOffset = fileSize > UInt64(initialTailBytes) ? (fileSize - UInt64(initialTailBytes)) : 0
+                bytesToRead = Int(min(fileSize - startOffset, UInt64(max(1, initialTailBytes))))
                 resetBuffer = true
             } else if fileSize == fromOffset {
                 return LogReadChunk(appendedText: "", resetBuffer: false, newOffset: fromOffset, fileSize: fileSize, modifiedAt: modifiedAt)
@@ -445,35 +451,83 @@ public final class LogStreamStore: Sendable {
                 // Cap single delta read if a huge burst occurred
                 if fileSize - fromOffset > UInt64(maxDeltaBytes) {
                     startOffset = fileSize - UInt64(maxDeltaBytes)
+                    bytesToRead = max(1, maxDeltaBytes)
                     resetBuffer = true
                 } else {
                     startOffset = fromOffset
+                    bytesToRead = Int(fileSize - fromOffset)
                     resetBuffer = false
                 }
             }
         } else {
             startOffset = fileSize > UInt64(initialTailBytes) ? (fileSize - UInt64(initialTailBytes)) : 0
+            bytesToRead = Int(min(fileSize - startOffset, UInt64(max(1, initialTailBytes))))
             resetBuffer = true
         }
 
+        guard let handle = FileHandle(forReadingAtPath: filePath) else {
+            return LogReadChunk(appendedText: "", resetBuffer: false, newOffset: fromOffset ?? 0, fileSize: fileSize, modifiedAt: modifiedAt)
+        }
+        defer { try? handle.close() }
+
         do {
             try handle.seek(toOffset: startOffset)
-            let data = try handle.readToEnd() ?? Data()
-            var text = String(decoding: data, as: UTF8.self)
-            // If we jumped into the middle of a large file, drop the partial first line for cleanliness
-            if startOffset > 0, resetBuffer, let nl = text.firstIndex(of: "\n") {
-                text = String(text[text.index(after: nl)...])
+            let rawData = (try handle.read(upToCount: max(1, bytesToRead))) ?? Data()
+            let validData = trimIncompleteTrailingUTF8(rawData)
+            let consumedBytes = UInt64(validData.count)
+            // Align mid-file jumps to the next newline byte BEFORE UTF-8 decoding so we don't emit leading U+FFFD
+            let payload: Data
+            if startOffset > 0, resetBuffer, let nl = validData.firstIndex(of: 0x0A) {
+                let afterNL = validData.index(after: nl)
+                payload = afterNL < validData.endIndex ? validData[afterNL...] : Data()
+            } else {
+                payload = validData
             }
+            let text = String(decoding: payload, as: UTF8.self)
             return LogReadChunk(
                 appendedText: text,
                 resetBuffer: resetBuffer,
-                newOffset: startOffset + UInt64(data.count),
+                newOffset: startOffset + consumedBytes,
                 fileSize: fileSize,
                 modifiedAt: modifiedAt
             )
         } catch {
             return LogReadChunk(appendedText: "", resetBuffer: false, newOffset: fromOffset ?? 0, fileSize: fileSize, modifiedAt: modifiedAt)
         }
+    }
+
+    /// Slices off an incomplete multi-byte UTF-8 sequence at the end of a raw read buffer
+    /// so the next poll reads the completed character cleanly without emitting U+FFFD.
+    static func trimIncompleteTrailingUTF8(_ data: Data) -> Data {
+        guard !data.isEmpty else { return data }
+        let end = data.endIndex
+        var contCount = 0
+        var idx = data.index(before: end)
+        while contCount < 3 {
+            let byte = data[idx]
+            if (byte & 0xC0) == 0x80 {
+                contCount += 1
+                if idx == data.startIndex {
+                    return data
+                }
+                idx = data.index(before: idx)
+            } else {
+                break
+            }
+        }
+        let lead = data[idx]
+        let expectedLen: Int
+        switch lead {
+        case 0xC2...0xDF: expectedLen = 2
+        case 0xE0...0xEF: expectedLen = 3
+        case 0xF0...0xF4: expectedLen = 4
+        default: return data
+        }
+        let actualLen = contCount + 1
+        if actualLen < expectedLen {
+            return Data(data[..<idx])
+        }
+        return data
     }
 
     private func decode(_ row: SQLiteRow) throws -> LogStreamRecord {

@@ -12,6 +12,21 @@ public struct GlobalListSummary: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct ListUpsertItemSpec: Codable, Sendable, Equatable {
+    public var recordId: Int64?
+    public var data: [String: JSONValue]
+
+    enum CodingKeys: String, CodingKey {
+        case recordId = "record_id"
+        case data
+    }
+
+    public init(recordId: Int64? = nil, data: [String: JSONValue]) {
+        self.recordId = recordId
+        self.data = data
+    }
+}
+
 /// Store for strongly-typed structured wide-table lists (`lists`, `list_records`, `list_revisions`).
 public final class ListStore: Sendable {
     public let db: SQLiteDatabase
@@ -158,64 +173,91 @@ public final class ListStore: Sendable {
         actor: String = "cli",
         now: Date = Date()
     ) throws -> ListRecordItem {
+        try upsertItemsBatch(
+            listId: listId,
+            items: [ListUpsertItemSpec(recordId: recordId, data: data)],
+            actor: actor,
+            now: now
+        )[0]
+    }
+
+    @discardableResult
+    public func upsertItemsBatch(
+        listId: Int64,
+        items: [ListUpsertItemSpec],
+        actor: String = "cli",
+        now: Date = Date()
+    ) throws -> [ListRecordItem] {
+        guard !items.isEmpty else {
+            throw PiTaskError.invalidInput("Batch items array cannot be empty.")
+        }
         guard let list = try getList(id: listId) else {
             throw PiTaskError.notFound("Structured list #\(listId) not found.")
         }
-        let validated = try validateRecordData(data, schema: list.fields)
-        let dataJson = try CanonicalJSON.encodeCompact(validated)
+        let prepared: [(recordId: Int64?, dataJson: String)] = try items.map { item in
+            let validated = try validateRecordData(item.data, schema: list.fields)
+            let dataJson = try CanonicalJSON.encodeCompact(validated)
+            return (item.recordId, dataJson)
+        }
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        let resolvedRecordId: Int64 = try snapshots.mutate(.lists, listID: listId, in: db) {
-            if let recordId {
-                let existingRows = try db.query(
-                    "SELECT revision FROM list_records WHERE id = ? AND list_id = ?;",
-                    bindings: [.integer(recordId), .integer(listId)]
-                )
-                guard let existing = existingRows.first else {
-                    throw PiTaskError.notFound("List record #\(recordId) not found in list #\(listId).")
+        var resolvedIds: [Int64] = []
+        resolvedIds.reserveCapacity(prepared.count)
+        try snapshots.mutate(.lists, listID: listId, in: db) {
+            for entry in prepared {
+                if let recordId = entry.recordId {
+                    let existingRows = try db.query(
+                        "SELECT revision FROM list_records WHERE id = ? AND list_id = ?;",
+                        bindings: [.integer(recordId), .integer(listId)]
+                    )
+                    guard let existing = existingRows.first else {
+                        throw PiTaskError.notFound("List record #\(recordId) not found in list #\(listId).")
+                    }
+                    let nextRev = try existing.int("revision") + 1
+                    try db.execute(
+                        """
+                        UPDATE list_records
+                        SET data_json = ?, revision = ?, updated_at = ?
+                        WHERE id = ? AND list_id = ?;
+                        """,
+                        bindings: [.text(entry.dataJson), .integer(Int64(nextRev)), .text(nowStr), .integer(recordId), .integer(listId)]
+                    )
+                    try db.execute(
+                        """
+                        INSERT INTO list_revisions (list_id, record_id, revision, action, actor, occurred_at, changes_json)
+                        VALUES (?, ?, ?, 'update_record', ?, ?, ?);
+                        """,
+                        bindings: [.integer(listId), .integer(recordId), .integer(Int64(nextRev)), .text(actor), .text(nowStr), .text(entry.dataJson)]
+                    )
+                    resolvedIds.append(recordId)
+                } else {
+                    try db.execute(
+                        """
+                        INSERT INTO list_records (list_id, data_json, state, revision, created_at, updated_at)
+                        VALUES (?, ?, 'active', 1, ?, ?);
+                        """,
+                        bindings: [.integer(listId), .text(entry.dataJson), .text(nowStr), .text(nowStr)]
+                    )
+                    let newId = try db.lastInsertRowID()
+                    try db.execute(
+                        """
+                        INSERT INTO list_revisions (list_id, record_id, revision, action, actor, occurred_at, changes_json)
+                        VALUES (?, ?, 1, 'insert_record', ?, ?, ?);
+                        """,
+                        bindings: [.integer(listId), .integer(newId), .text(actor), .text(nowStr), .text(entry.dataJson)]
+                    )
+                    resolvedIds.append(newId)
                 }
-                let nextRev = try existing.int("revision") + 1
-                try db.execute(
-                    """
-                    UPDATE list_records
-                    SET data_json = ?, revision = ?, updated_at = ?
-                    WHERE id = ? AND list_id = ?;
-                    """,
-                    bindings: [.text(dataJson), .integer(Int64(nextRev)), .text(nowStr), .integer(recordId), .integer(listId)]
-                )
-                try db.execute(
-                    """
-                    INSERT INTO list_revisions (list_id, record_id, revision, action, actor, occurred_at, changes_json)
-                    VALUES (?, ?, ?, 'update_record', ?, ?, ?);
-                    """,
-                    bindings: [.integer(listId), .integer(recordId), .integer(Int64(nextRev)), .text(actor), .text(nowStr), .text(dataJson)]
-                )
-                return recordId
-            } else {
-                try db.execute(
-                    """
-                    INSERT INTO list_records (list_id, data_json, state, revision, created_at, updated_at)
-                    VALUES (?, ?, 'active', 1, ?, ?);
-                    """,
-                    bindings: [.integer(listId), .text(dataJson), .text(nowStr), .text(nowStr)]
-                )
-                let newId = try db.lastInsertRowID()
-                try db.execute(
-                    """
-                    INSERT INTO list_revisions (list_id, record_id, revision, action, actor, occurred_at, changes_json)
-                    VALUES (?, ?, 1, 'insert_record', ?, ?, ?);
-                    """,
-                    bindings: [.integer(listId), .integer(newId), .text(actor), .text(nowStr), .text(dataJson)]
-                )
-                return newId
             }
         }
 
-        let rows = try db.query("SELECT * FROM list_records WHERE id = ?;", bindings: [.integer(resolvedRecordId)])
-        guard let first = rows.first else {
-            throw PiTaskError.notFound("List record #\(resolvedRecordId) not found after upsert.")
+        return try resolvedIds.map { rid in
+            let rows = try db.query("SELECT * FROM list_records WHERE id = ?;", bindings: [.integer(rid)])
+            guard let first = rows.first else {
+                throw PiTaskError.notFound("List record #\(rid) not found after upsert.")
+            }
+            return try decodeRecord(first)
         }
-        return try decodeRecord(first)
     }
 
     @discardableResult

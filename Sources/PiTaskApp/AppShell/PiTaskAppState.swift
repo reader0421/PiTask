@@ -553,6 +553,34 @@ public final class PiTaskAppState {
         }
     }
 
+    @discardableResult
+    public func updateTaskParent(taskId: String, parentId: String?) -> Bool {
+        do {
+            _ = try env.tasks.updateTask(taskId, parentId: .some(parentId))
+            reloadAll()
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    public func descendantTaskIds(of rootTaskId: String) -> Set<String> {
+        var childrenByParent: [String: [String]] = [:]
+        for task in allTasks {
+            if let pid = task.parentId, !pid.isEmpty {
+                childrenByParent[pid, default: []].append(task.id)
+            }
+        }
+        var result = Set<String>()
+        var stack = [rootTaskId]
+        while let current = stack.popLast() {
+            guard result.insert(current).inserted else { continue }
+            stack.append(contentsOf: childrenByParent[current] ?? [])
+        }
+        return result
+    }
+
     public func moveTaskSibling(taskId: String, direction: Int) {
         do {
             try env.tasks.moveTaskSibling(taskId: taskId, direction: direction)
@@ -596,11 +624,32 @@ public final class PiTaskAppState {
     }
 
     public func updateMilestoneStatus(taskId: String, milestoneId: String, status: MilestoneStatus) {
+        _ = updateMilestone(taskId: taskId, milestoneId: milestoneId, status: status)
+    }
+
+    @discardableResult
+    public func updateMilestone(
+        taskId: String,
+        milestoneId: String,
+        title: String? = nil,
+        status: MilestoneStatus? = nil,
+        note: String? = nil,
+        dependsOn: [String]? = nil
+    ) -> Bool {
         do {
-            _ = try env.tasks.updateMilestone(taskId: taskId, id: milestoneId, status: status)
+            _ = try env.tasks.updateMilestone(
+                taskId: taskId,
+                id: milestoneId,
+                title: title,
+                status: status,
+                note: note,
+                dependsOn: dependsOn
+            )
             reloadAll()
+            return true
         } catch {
             errorBanner = error.localizedDescription
+            return false
         }
     }
 
@@ -867,7 +916,7 @@ public final class PiTaskAppState {
                 let sess = try await runtime.session(for: taskId)
                 let res = try await sess.setModel(provider: model.provider, modelId: model.modelId)
                 if !res.success {
-                    self.errorBanner = res.error ?? "切换模型失败"
+                    self.errorBanner = res.error ?? L10n.t("切换模型失败", "Failed to switch model")
                 }
                 if let snap = try? await sess.getStateSnapshot() {
                     self.applySessionSnapshot(snap, for: taskId)
@@ -969,7 +1018,7 @@ public final class PiTaskAppState {
                 let sess = try await runtime.session(for: taskId)
                 let res = try await sess.compact()
                 if !res.success {
-                    self.errorBanner = res.error ?? "压缩上下文失败"
+                    self.errorBanner = res.error ?? L10n.t("压缩上下文失败", "Failed to compact context")
                 }
                 if let snap = try? await sess.getStateSnapshot() {
                     self.applySessionSnapshot(snap, for: taskId)
@@ -1283,7 +1332,7 @@ public final class PiTaskAppState {
                 let sess = try await runtime.session(for: taskId)
                 let res = try await sess.setThinkingLevel(level)
                 if !res.success {
-                    self.errorBanner = res.error ?? "切换思考强度失败"
+                    self.errorBanner = res.error ?? L10n.t("切换思考强度失败", "Failed to change thinking level")
                 }
             } catch {
                 self.errorBanner = error.localizedDescription
@@ -1465,8 +1514,11 @@ public final class PiTaskAppState {
                         let title = self.taskTitle(for: tid)
                         self.postSystemNotification(
                             identifier: "secret-\(slotId)",
-                            title: "PiTask · 需要填写临时凭据",
-                            body: "「\(title)」正在等待你填写临时凭据槽（\(slotId)）",
+                            title: L10n.t("PiTask · 需要填写临时凭据", "PiTask · Secret Input Required"),
+                            body: L10n.t(
+                                "「\(title)」正在等待你填写临时凭据槽（\(slotId)）",
+                                "\"\(title)\" is waiting for ephemeral secret slot (\(slotId))"
+                            ),
                             taskId: tid
                         )
                         self.dispatchWorkspaceHook(event: "secret.requested", taskId: tid, payload: [
@@ -1663,8 +1715,10 @@ public final class PiTaskAppState {
                 let summary = [req.title, req.message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 postSystemNotification(
                     identifier: "ui-\(req.id)",
-                    title: "PiTask · 等待人工确认",
-                    body: summary.isEmpty ? "「\(taskName)」正在等待你确认操作" : "「\(taskName)」\(summary)",
+                    title: L10n.t("PiTask · 等待人工确认", "PiTask · Confirmation Required"),
+                    body: summary.isEmpty
+                        ? L10n.t("「\(taskName)」正在等待你确认操作", "\"\(taskName)\" is waiting for your confirmation")
+                        : L10n.t("「\(taskName)」\(summary)", "\"\(taskName)\" \(summary)"),
                     taskId: taskId
                 )
                 dispatchWorkspaceHook(event: "pi.waiting_input", taskId: taskId, payload: [
@@ -1801,7 +1855,7 @@ public final class PiTaskAppState {
                 setNeedsReview(taskId, true)
                 if !isViewingLatest(taskId) {
                     let notifExcerpt = lastExcerpt.isEmpty
-                        ? "任务已回复，点击查看详情"
+                        ? L10n.t("任务已回复，点击查看详情", "Task replied. Click to view details.")
                         : String(lastExcerpt.prefix(120))
                     postSystemNotification(
                         identifier: "agent-\(taskId)-\(Int(Date().timeIntervalSince1970))",
@@ -1824,8 +1878,11 @@ public final class PiTaskAppState {
                 let taskName = taskTitle(for: taskId)
                 postSystemNotification(
                     identifier: "exit-\(taskId)-\(Int(Date().timeIntervalSince1970))",
-                    title: "PiTask · 任务进程异常退出",
-                    body: "「\(taskName)」退出码 \(exitCode)，点击查看详情",
+                    title: L10n.t("PiTask · 任务进程异常退出", "PiTask · Runtime Exited Unexpectedly"),
+                    body: L10n.t(
+                        "「\(taskName)」退出码 \(exitCode)，点击查看详情",
+                        "\"\(taskName)\" exited with code \(exitCode). Click for details."
+                    ),
                     taskId: taskId
                 )
                 dispatchWorkspaceHook(event: "pi.process_exited", taskId: taskId, payload: [
@@ -1922,7 +1979,10 @@ public final class PiTaskAppState {
         if !rawPrompt.isEmpty {
             kickoffPrompt = rawPrompt
         } else {
-            kickoffPrompt = "请结合系统上下文中的 TaskBrief 开始推进本子任务里程碑，并在完成后通过 pitask_inbox(action: \"send\", ...) 向父任务汇报结果。"
+            kickoffPrompt = L10n.t(
+                "请结合系统上下文中的 TaskBrief 开始推进本子任务里程碑，并在完成后通过 pitask_inbox(action: \"send\", ...) 向父任务汇报结果。",
+                "Follow the TaskBrief in system context to execute this subtask's milestones, and report results back to the parent task via pitask_inbox(action: \"send\", ...) when done."
+            )
         }
 
         if approved {

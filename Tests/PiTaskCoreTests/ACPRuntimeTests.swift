@@ -757,6 +757,34 @@ struct ACPRuntimeTests {
                             } else {
                                 Issue.record("\(catalogName).\(toolName).fields.items missing object properties")
                             }
+                        case "milestones" where toolName == "pitask_add_milestone":
+                            #expect(itemType == "object")
+                            if case let .object(msProps) = itemsObj["properties"] {
+                                #expect(msProps["title"] != nil)
+                            } else {
+                                Issue.record("\(catalogName).\(toolName).milestones.items missing object properties")
+                            }
+                        case "todos" where toolName == "pitask_add_todo":
+                            #expect(itemType == "object")
+                            if case let .object(todoProps) = itemsObj["properties"] {
+                                #expect(todoProps["title"] != nil)
+                            } else {
+                                Issue.record("\(catalogName).\(toolName).todos.items missing object properties")
+                            }
+                        case "todos" where toolName == "pitask_update_todo":
+                            #expect(itemType == "object")
+                            if case let .object(todoProps) = itemsObj["properties"] {
+                                #expect(todoProps["todo_id"] != nil)
+                            } else {
+                                Issue.record("\(catalogName).\(toolName).todos.items missing object properties")
+                            }
+                        case "items" where toolName == "pitask_upsert_list_item":
+                            #expect(itemType == "object")
+                            if case let .object(itemProps) = itemsObj["properties"] {
+                                #expect(itemProps["data"] != nil)
+                            } else {
+                                Issue.record("\(catalogName).\(toolName).items.items missing object properties")
+                            }
                         default:
                             #expect(itemType == "string")
                         }

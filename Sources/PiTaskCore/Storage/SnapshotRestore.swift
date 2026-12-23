@@ -370,10 +370,10 @@ extension SnapshotManager {
                 throw PiTaskError.validationError("Duplicate task ID in tasks.json.")
             }
             try TaskScaffolder.validateID(task.id)
+            try validateTaskDirectory(task)
             if let parent = task.parentId {
                 children[parent, default: []].append(task)
             } else {
-                try validateDirectory(task, under: "tasks/\(task.status)")
                 ordered.append(task)
             }
         }
@@ -381,7 +381,6 @@ extension SnapshotManager {
         while index < ordered.count {
             let parent = ordered[index]
             for child in children[parent.id] ?? [] {
-                try validateDirectory(child, under: "\(parent.path)/subtasks")
                 ordered.append(child)
             }
             index += 1
@@ -392,11 +391,25 @@ extension SnapshotManager {
         return ordered
     }
 
-    private func validateDirectory(_ task: TaskSnapshotItem, under parent: String) throws {
-        let prefix = parent + "/"
-        let leaf = task.path.dropFirst(prefix.count)
-        guard TaskStatus(rawValue: task.status) != nil, task.path.hasPrefix(prefix),
-              leaf.hasPrefix(task.id + "-"), !leaf.contains("/"), !leaf.contains("\0") else {
+    private func validateTaskDirectory(_ task: TaskSnapshotItem) throws {
+        guard TaskStatus(rawValue: task.status) != nil,
+              !task.path.contains("\0"),
+              !task.path.hasPrefix("/"),
+              !task.path.hasSuffix("/")
+        else {
+            throw PiTaskError.validationError("Invalid task directory for \(task.id).")
+        }
+        if task.path == TaskScaffolder.flatRelativePath(id: task.id) {
+            return
+        }
+        // Legacy snapshot compatibility (`tasks/<status>/<id>-<title>` or nested `.../subtasks/<id>-<title>`).
+        let parts = task.path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 2,
+              parts[0] == "tasks",
+              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              let leaf = parts.last,
+              leaf == Substring(task.id) || leaf.hasPrefix(task.id + "-")
+        else {
             throw PiTaskError.validationError("Invalid task directory for \(task.id).")
         }
     }

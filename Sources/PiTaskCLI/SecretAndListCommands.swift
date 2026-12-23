@@ -55,20 +55,35 @@ enum ListCommands {
 
         case "upsert":
             let list = try resolveList(parsed, env: env)
-            let dataRaw = try parsed.requireOption("data")
-            let data = try CanonicalJSON.decodeData([String: JSONValue].self, from: Data(dataRaw.utf8), context: "--data JSON")
-            let recordId = parsed.option("record-id").flatMap(Int64.init)
-            let item = try env.lists.upsertItem(
-                listId: list.id,
-                recordId: recordId,
-                data: data,
-                actor: parsed.option("actor") ?? "cli"
-            )
-            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: list.taskId)
-            if parsed.jsonOutput {
-                try CLIOutput.printJSON(item)
+            if let batchRaw = parsed.option("batch-json") {
+                let specs = try CanonicalJSON.decodeData([ListUpsertItemSpec].self, from: Data(batchRaw.utf8), context: "--batch-json JSON")
+                let items = try env.lists.upsertItemsBatch(
+                    listId: list.id,
+                    items: specs,
+                    actor: parsed.option("actor") ?? "cli"
+                )
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: list.taskId)
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(items)
+                } else {
+                    print("Upserted \(items.count) record(s) in list '\(list.key)'")
+                }
             } else {
-                print("Upserted record #\(item.id) in list '\(list.key)'")
+                let dataRaw = try parsed.requireOption("data")
+                let data = try CanonicalJSON.decodeData([String: JSONValue].self, from: Data(dataRaw.utf8), context: "--data JSON")
+                let recordId = parsed.option("record-id").flatMap(Int64.init)
+                let item = try env.lists.upsertItem(
+                    listId: list.id,
+                    recordId: recordId,
+                    data: data,
+                    actor: parsed.option("actor") ?? "cli"
+                )
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: list.taskId)
+                if parsed.jsonOutput {
+                    try CLIOutput.printJSON(item)
+                } else {
+                    print("Upserted record #\(item.id) in list '\(list.key)'")
+                }
             }
 
         case "archive":

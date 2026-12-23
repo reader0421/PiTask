@@ -30,6 +30,7 @@ struct TaskTreeSidebarView: View {
     @State private var newTaskParentId: String?
     @State private var renamingTask: TaskRecord?
     @State private var renameTaskTitleDraft = ""
+    @State private var reparentingTask: TaskRecord?
     @State private var draggingTaskId: String?
     @State private var draggingParentId: String?
     @State private var dropTarget: TaskDropTarget?
@@ -309,6 +310,9 @@ struct TaskTreeSidebarView: View {
                                 onRenameTask: { task in
                                     renamingTask = task
                                     renameTaskTitleDraft = task.title
+                                },
+                                onReparentTask: { task in
+                                    reparentingTask = task
                                 }
                             )
                         }
@@ -359,6 +363,18 @@ struct TaskTreeSidebarView: View {
         } message: {
             if let task = renamingTask {
                 Text("\(task.id)")
+            }
+        }
+        .sheet(item: $reparentingTask) { task in
+            ReparentTaskSheetView(
+                appState: appState,
+                task: task,
+                onDismiss: { reparentingTask = nil }
+            ) { newParentId in
+                if let newParentId, !newParentId.isEmpty {
+                    expandedTaskIDs.insert(newParentId)
+                }
+                reparentingTask = nil
             }
         }
     }
@@ -474,6 +490,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     let onSelectTask: (String) -> Void
     let onCreateSubtask: (String) -> Void
     let onRenameTask: (TaskRecord) -> Void
+    let onReparentTask: (TaskRecord) -> Void
 
     @State private var isHovered = false
     @State private var isChevronHovered = false
@@ -806,6 +823,14 @@ private struct WorkbenchStyleTaskTreeRow: View {
                 Button(L10n.t("新建子任务…", "Add Subtask…")) {
                     onCreateSubtask(node.task.id)
                 }
+                if let pid = node.task.parentId, !pid.isEmpty {
+                    Button(L10n.t("设为独立根任务", "Promote to Root Task")) {
+                        _ = appState.updateTaskParent(taskId: node.task.id, parentId: nil)
+                    }
+                }
+                Button(L10n.t("移动到父任务…", "Move to Parent Task…")) {
+                    onReparentTask(node.task)
+                }
                 Divider()
                 if let idx = siblingIds.firstIndex(of: node.task.id) {
                     Button(L10n.t("上移", "Move Up")) {
@@ -851,7 +876,8 @@ private struct WorkbenchStyleTaskTreeRow: View {
                         dropTarget: $dropTarget,
                         onSelectTask: onSelectTask,
                         onCreateSubtask: onCreateSubtask,
-                        onRenameTask: onRenameTask
+                        onRenameTask: onRenameTask,
+                        onReparentTask: onReparentTask
                     )
                 }
             }
@@ -1116,6 +1142,103 @@ private struct CreateTaskSheetView: View {
                 parentId = defaultParentId
             }
         }
+    }
+}
+
+// MARK: - Reparent Task Sheet
+
+private struct ReparentTaskSheetView: View {
+    @Bindable var appState: PiTaskAppState
+    let task: TaskRecord
+    let onDismiss: () -> Void
+    let onSaved: (String?) -> Void
+
+    @State private var selectedParentId: String
+
+    init(
+        appState: PiTaskAppState,
+        task: TaskRecord,
+        onDismiss: @escaping () -> Void,
+        onSaved: @escaping (String?) -> Void
+    ) {
+        self.appState = appState
+        self.task = task
+        self.onDismiss = onDismiss
+        self.onSaved = onSaved
+        let currentParent = (task.parentId?.isEmpty == false) ? (task.parentId ?? "") : ""
+        self._selectedParentId = State(initialValue: currentParent)
+    }
+
+    var body: some View {
+        let excluded = appState.descendantTaskIds(of: task.id)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "arrow.up.and.down.text.horizontal")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(PiTaskTheme.accent)
+                Text(L10n.t("调整父子层级", "Move Task Hierarchy"))
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(task.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(2)
+                Text(task.id)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(PiTaskTheme.inputBackground)
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.t("目标父任务", "Target Parent Task"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TaskPickerButton(
+                    selection: $selectedParentId,
+                    tasks: appState.allTasks,
+                    projects: appState.projects,
+                    noneLabel: L10n.t("无（独立根任务）", "None (Independent Root Task)"),
+                    icon: "arrow.turn.down.right",
+                    excludingTaskIds: excluded,
+                    defaultProjectFilter: task.projectId
+                )
+                Text(L10n.t(
+                    "仅更新任务层级关系，磁盘目录 tasks/\(task.id) 保持不变。",
+                    "Only updates logical hierarchy; the directory tasks/\(task.id) stays unchanged."
+                ))
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+            }
+
+            Spacer(minLength: 0)
+
+            HStack {
+                Button(L10n.t("取消", "Cancel")) {
+                    onDismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button(L10n.t("保存", "Save")) {
+                    let target: String? = selectedParentId.isEmpty ? nil : selectedParentId
+                    if appState.updateTaskParent(taskId: task.id, parentId: target) {
+                        onSaved(target)
+                    }
+                }
+                .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 420, height: 245)
     }
 }
 

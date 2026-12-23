@@ -62,7 +62,7 @@ struct SessionStoreTests {
             try env.db.executeScript("CREATE TRIGGER fail_copy BEFORE INSERT ON task_stream_segments BEGIN SELECT RAISE(ABORT,'fail'); END;")
             #expect(throws: (any Error).self) { try env.sessions.promote(s.id, title: "go", projectId: main, projectIds: [], useConfirmedReferences: true) }
             #expect(try env.tasks.listTasks().isEmpty)
-            #expect(try FileManager.default.contentsOfDirectory(atPath: env.paths.activeTasksDir.path).isEmpty)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: env.paths.tasksDir.path).isEmpty)
             #expect(try env.secrets.get(id: "private") != nil)
             #expect(try String(contentsOf: store.absoluteURL(for: first), encoding: .utf8) == jsonl)
             try env.db.execute("DROP TRIGGER fail_copy")

@@ -101,15 +101,18 @@ extension PiTaskAppState {
             ?? repo.defaultOpenerId
             ?? config.defaultOpenerId
         guard let opener = config.openers.first(where: { $0.id == chosenID }) ?? config.openers.first else {
-            errorBanner = "未找到可用的外部编辑器 Opener"
+            errorBanner = L10n.t("未找到可用的外部编辑器 Opener", "No external editor opener configured")
             return
         }
         guard opener.isAvailableOnCurrentMac() else {
-            errorBanner = "本机未安装「\(opener.name)」，请在 Opener 设置中重新探测或更换默认编辑器。"
+            errorBanner = L10n.t(
+                "本机未安装「\(opener.name)」，请在 Opener 设置中重新探测或更换默认编辑器。",
+                "\"\(opener.name)\" is not installed on this Mac. Re-detect or pick another default editor in Opener Settings."
+            )
             return
         }
         guard let bin = ShellEnvironmentResolver.shared.resolveExecutable(opener.command) else {
-            errorBanner = "找不到外部命令：\(opener.command)"
+            errorBanner = L10n.t("找不到外部命令：\(opener.command)", "External command not found: \(opener.command)")
             return
         }
         let args = opener.args.map {

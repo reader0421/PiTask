@@ -653,7 +653,7 @@ export default function piTaskBridge(pi: any) {
     name: "pitask_milestone",
     label: "PiTask Milestone",
     description:
-      "Add or update a milestone on the current task. Supports optional inline `checkpoint_summary` and `ack_inbox_ids` so completing a milestone, recording a checkpoint, and acknowledging related inbox items can happen in one call.",
+      "Add single or batch deliverable milestones (via `milestones` array allowing intra-batch `depends_on`), or update an existing milestone's title/status/note/`depends_on`. Supports optional inline `checkpoint_summary` and `ack_inbox_ids` so completing a milestone, recording a checkpoint, and acknowledging related inbox items happen in one call.",
     parameters: {
       type: "object",
       properties: {
@@ -663,6 +663,21 @@ export default function piTaskBridge(pi: any) {
         status: { type: "string", enum: ["pending", "active", "blocked", "done"] },
         note: { type: "string" },
         depends_on: { type: "array", items: { type: "string" } },
+        milestones: {
+          type: "array",
+          description: "Batch-create multiple milestones (with optional intra-batch depends_on) when action='add'.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              title: { type: "string" },
+              status: { type: "string", enum: ["pending", "active", "blocked", "done"] },
+              note: { type: "string" },
+              depends_on: { type: "array", items: { type: "string" } },
+            },
+            required: ["title"],
+          },
+        },
         checkpoint_summary: {
           type: "string",
           description: "Optional checkpoint summary to record atomically alongside this milestone change",
@@ -682,16 +697,26 @@ export default function piTaskBridge(pi: any) {
     async execute(_id: string, params: any) {
       let milestone: any;
       if (params.action === "add") {
-        const args = ["milestone", "add", PITASK_TASK_ID, "--title", params.title];
-        if (params.id) args.push("--id", params.id);
-        if (params.note) args.push("--note", params.note);
-        for (const dep of params.depends_on || []) args.push("--depends-on", dep);
-        milestone = await runPiTask(args);
+        if (Array.isArray(params.milestones) && params.milestones.length > 0) {
+          milestone = await runPiTask([
+            "milestone", "add", PITASK_TASK_ID, "--batch-json", JSON.stringify(params.milestones),
+          ]);
+        } else {
+          const args = ["milestone", "add", PITASK_TASK_ID, "--title", params.title];
+          if (params.id) args.push("--id", params.id);
+          if (params.status) args.push("--status", params.status);
+          if (params.note) args.push("--note", params.note);
+          for (const dep of params.depends_on || []) args.push("--depends-on", dep);
+          milestone = await runPiTask(args);
+        }
       } else {
         const args = ["milestone", "update", params.id, "--task", PITASK_TASK_ID];
         if (params.title) args.push("--title", params.title);
         if (params.status) args.push("--status", params.status);
         if (params.note) args.push("--note", params.note);
+        if (Array.isArray(params.depends_on)) {
+          args.push("--depends-on", params.depends_on.length > 0 ? params.depends_on.join(",") : "none");
+        }
         milestone = await runPiTask(args);
       }
 
@@ -721,13 +746,16 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_checkpoint",
     label: "PiTask Checkpoint",
-    description: "Record a structured progress checkpoint heartbeat on the current task.",
+    description: "Record a structured execution/diagnostic checkpoint heartbeat on the current task. Optionally sync milestone status/note inline via milestone_id.",
     parameters: {
       type: "object",
       properties: {
         summary: { type: "string" },
         level: { type: "string", enum: ["ok", "warn", "error"] },
         pct: { type: "number" },
+        milestone_id: { type: "string", description: "Optional milestone ID to update alongside this checkpoint" },
+        milestone_status: { type: "string", enum: ["pending", "active", "blocked", "done"] },
+        milestone_note: { type: "string" },
       },
       required: ["summary"],
     },
@@ -735,6 +763,11 @@ export default function piTaskBridge(pi: any) {
       const args = ["checkpoint", "add", PITASK_TASK_ID, "--summary", params.summary];
       if (params.level) args.push("--level", params.level);
       if (typeof params.pct === "number") args.push("--pct", String(Math.round(params.pct)));
+      if (typeof params.milestone_id === "string" && params.milestone_id.trim()) {
+        args.push("--milestone", params.milestone_id.trim());
+        if (params.milestone_status) args.push("--milestone-status", params.milestone_status);
+        if (typeof params.milestone_note === "string") args.push("--milestone-note", params.milestone_note);
+      }
       return textResult(await runPiTask(args));
     },
   });
@@ -861,12 +894,13 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_task_update",
     label: "PiTask Update Task",
-    description: "Update the title, status, or wake policy of the current task (or a specified task_id).",
+    description: "Update the title, parent hierarchy, status, or wake policy of the current task (or a specified task_id).",
     parameters: {
       type: "object",
       properties: {
         task_id: { type: "string", description: "Target task ID (defaults to current task)" },
         title: { type: "string", description: "New task title" },
+        parent_id: { type: "string", description: "New parent task ID, or 'none' to promote to root task" },
         status: { type: "string", enum: ["todo", "active", "done", "archived"] },
         wake_policy: { type: "string", enum: ["manual", "on_attention", "always"] },
       },
@@ -875,9 +909,10 @@ export default function piTaskBridge(pi: any) {
       const targetId = String(params.task_id || PITASK_TASK_ID).trim();
       const args = ["task", "update", targetId];
       if (typeof params.title === "string" && params.title.trim()) args.push("--title", params.title.trim());
+      if (typeof params.parent_id === "string") args.push("--parent", params.parent_id.trim() || "none");
       if (typeof params.status === "string" && params.status.trim()) args.push("--status", params.status.trim());
       if (typeof params.wake_policy === "string" && params.wake_policy.trim()) args.push("--wake", params.wake_policy.trim());
-      if (args.length === 3) throw new Error("Provide at least one field to update: title, status, or wake_policy.");
+      if (args.length === 3) throw new Error("Provide at least one field to update: title, parent_id, status, or wake_policy.");
       return textResult(await runPiTask(args));
     },
   });
@@ -930,13 +965,18 @@ export default function piTaskBridge(pi: any) {
     name: "pitask_todo",
     label: "PiTask Todo",
     description:
-      "List, add, update, complete, or dismiss todos. For action='add', use scope='project' (with project_id slug or ID) for project-level tech debt/follow-ups unrelated to the current closing task so task_id stays unset and source_task_id records origin; use scope='standalone' for global todos or scope='task' (default) for active task follow-ups. For action='update', pass task_id='none' to detach a todo into the project backlog while preserving source_task_id.",
+      "List, add, update, complete, or dismiss todos. Supports batch arrays via `todos: [...]` for action='add' and action='update' (single atomic transaction). For action='add', use scope='project' (with project_id slug or ID) for project-level tech debt/follow-ups unrelated to the current closing task so task_id stays unset and source_task_id records origin; use scope='standalone' for global todos or scope='task' (default) for active task follow-ups. For action='update', pass task_id='none' to detach a todo into the project backlog while preserving source_task_id.",
     parameters: {
       type: "object",
       properties: {
         action: { type: "string", enum: ["list", "add", "update", "done", "dismiss"] },
-        title: { type: "string", description: "Todo title (required for add, optional for update)" },
-        todo_id: { type: "string", description: "Todo ID (required for update, done, or dismiss)" },
+        title: { type: "string", description: "Todo title (required for single add, optional for update)" },
+        todo_id: { type: "string", description: "Todo ID (required for single update, done, or dismiss)" },
+        todos: {
+          type: "array",
+          description: "Optional batch array for action='add' (objects with title, scope?, task_id?, project_id?, due?, note?) or action='update' (objects with todo_id, status?, title?, task_id?, project_id?, due?, note?).",
+          items: { type: "object" },
+        },
         scope: { type: "string", enum: ["task", "project", "standalone"], description: "Ownership scope for action=add (default 'task')" },
         task_id: { type: "string", description: "Target task ID, or 'none' to detach into project backlog" },
         project_id: { type: "string", description: "Project slug or ID, or 'none' to clear project on update" },
@@ -965,6 +1005,12 @@ export default function piTaskBridge(pi: any) {
         return textResult(await runPiTask(args));
       }
       if (params.action === "add") {
+        if (Array.isArray(params.todos)) {
+          const batchArgs = ["todo", "add", "--batch-json", JSON.stringify(params.todos)];
+          if (PITASK_TASK_ID) batchArgs.push("--task", PITASK_TASK_ID, "--source-task", PITASK_TASK_ID);
+          if (PITASK_PROJECT_ID) batchArgs.push("--project", PITASK_PROJECT_ID);
+          return textResult(await runPiTask(batchArgs));
+        }
         const args = ["todo", "add", "--title", params.title];
         const scope = typeof params.scope === "string" ? params.scope.toLowerCase() : "task";
         const requestedTask = typeof params.task_id === "string" ? params.task_id.trim() : "";
@@ -992,6 +1038,9 @@ export default function piTaskBridge(pi: any) {
         return textResult(await runPiTask(args));
       }
       if (params.action === "update") {
+        if (Array.isArray(params.todos)) {
+          return textResult(await runPiTask(["todo", "update", "--batch-json", JSON.stringify(params.todos)]));
+        }
         const args = ["todo", "update", params.todo_id];
         if (params.title !== undefined) args.push("--title", params.title);
         if (params.status !== undefined) args.push("--status", params.status);
@@ -1035,7 +1084,19 @@ export default function piTaskBridge(pi: any) {
           },
         },
         record_id: { type: "number", description: "Optional existing record ID to update when action=upsert" },
-        data: { type: "object", description: "Row values map for action=upsert (keys match defined fields)" },
+        data: { type: "object", description: "Row values map for single action=upsert (keys match defined fields)" },
+        items: {
+          type: "array",
+          description: "Optional batch array for action=upsert: [{ data: {...}, record_id?: number }]",
+          items: {
+            type: "object",
+            properties: {
+              record_id: { type: "number" },
+              data: { type: "object" },
+            },
+            required: ["data"],
+          },
+        },
         group_by: { type: "string", description: "Field name to group counts by when action=stats" },
       },
       required: ["action", "key"],
@@ -1064,6 +1125,9 @@ export default function piTaskBridge(pi: any) {
         return textResult(await runPiTask(["list", "items", params.key, "--task", PITASK_TASK_ID]));
       }
       if (params.action === "upsert") {
+        if (Array.isArray(params.items)) {
+          return textResult(await runPiTask(["list", "upsert", params.key, "--task", PITASK_TASK_ID, "--batch-json", JSON.stringify(params.items)]));
+        }
         const args = ["list", "upsert", params.key, "--task", PITASK_TASK_ID, "--data", JSON.stringify(params.data || {})];
         if (params.record_id) args.push("--record-id", String(params.record_id));
         return textResult(await runPiTask(args));
@@ -1122,7 +1186,7 @@ function registerJobTool(pi: any) {
     name: "pitask_job",
     label: "PiTask Scheduled Job",
     description:
-      "Manage 0-Token deterministic shell scheduled jobs across 6 actions: 'list' (defaults to current task unless all_tasks=true), 'create' (interval or once, delivers output to task Inbox), 'run_now', 'pause', 'resume', or 'runs' (inspect recent executions).",
+      "Manage 0-Token deterministic shell scheduled jobs across 6 actions: 'list' (defaults to current task unless all_tasks=true), 'create' (use kind='once' + delay_seconds for delayed checks that auto-wake this task — defaults to inbox_trigger='always' & wake='always'; use kind='interval' + interval_seconds for recurring monitors), 'run_now', 'pause', 'resume', or 'runs' (inspect recent executions).",
     parameters: {
       type: "object",
       properties: {
@@ -1136,13 +1200,14 @@ function registerJobTool(pi: any) {
         title: { type: "string", description: "Job title (required for action='create')" },
         cmd: { type: "string", description: "Shell command (required for action='create')" },
         kind: { type: "string", enum: ["interval", "once"], description: "Schedule kind for action='create'" },
+        delay_seconds: { type: "number", description: "Delay in seconds for kind='once' (equivalent to interval_seconds)" },
         interval_seconds: { type: "number", description: "Interval or delay in seconds (default: 300)" },
         inbox_trigger: {
           type: "string",
           enum: ["never", "on_failure", "on_non_empty_output", "always"],
-          description: "When to deliver execution summary into Inbox (default: on_failure)",
+          description: "When to deliver execution summary into Inbox (defaults: 'always' for kind='once', 'on_failure' for kind='interval')",
         },
-        wake: { type: "string", enum: ["inherit", "manual", "always"], description: "Inbox wake override policy" },
+        wake: { type: "string", enum: ["inherit", "manual", "always"], description: "Inbox wake override policy (defaults: 'always' for kind='once', 'inherit' for kind='interval')" },
         cwd: { type: "string", description: "Optional working directory for action='create'" },
         max_runs: { type: "number", description: "Optional max run count (0 = unlimited)" },
         task_id: { type: "string", description: "Target task ID for action='create' (defaults to current task)" },
@@ -1177,8 +1242,11 @@ function registerJobTool(pi: any) {
         if (PITASK_PROJECT_ID) args.push("--project", PITASK_PROJECT_ID);
         if (params.id) args.push("--id", params.id);
         if (params.kind) args.push("--kind", params.kind);
-        if (typeof params.interval_seconds === "number") {
-          args.push("--interval", String(Math.max(1, Math.round(params.interval_seconds))));
+        const delayOrInterval = typeof params.delay_seconds === "number"
+          ? params.delay_seconds
+          : params.interval_seconds;
+        if (typeof delayOrInterval === "number") {
+          args.push("--interval", String(Math.max(1, Math.round(delayOrInterval))));
         }
         if (params.inbox_trigger) args.push("--inbox-trigger", params.inbox_trigger);
         if (params.wake) args.push("--wake", params.wake);

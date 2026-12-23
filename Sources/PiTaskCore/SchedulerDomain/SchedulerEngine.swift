@@ -62,8 +62,8 @@ public actor SchedulerEngine {
         scheduleKind: JobScheduleKind = .interval,
         intervalSeconds: Int = 300,
         workingDirectory: String = "",
-        inboxTrigger: JobInboxTrigger = .onFailure,
-        wakeOverride: WakeOverride = .inherit,
+        inboxTrigger: JobInboxTrigger? = nil,
+        wakeOverride: WakeOverride? = nil,
         maxRuns: Int = 0,
         actor: String = "cli",
         now: Date = Date()
@@ -72,6 +72,9 @@ public actor SchedulerEngine {
         let cleanCmd = shellCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { throw PiTaskError.invalidInput("Job title cannot be empty.") }
         guard !cleanCmd.isEmpty else { throw PiTaskError.invalidInput("Job shell_command cannot be empty.") }
+
+        let resolvedInboxTrigger = inboxTrigger ?? (scheduleKind == .once ? .always : .onFailure)
+        let resolvedWakeOverride = wakeOverride ?? (scheduleKind == .once ? .always : .inherit)
 
         let id = (customId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? "JOB-\(String(UUID().uuidString.prefix(8)).uppercased())"
@@ -98,8 +101,8 @@ public actor SchedulerEngine {
                     .integer(Int64(max(0, maxRuns))),
                     .text(cleanCmd),
                     .text(workingDirectory),
-                    .text(inboxTrigger.rawValue),
-                    .text(wakeOverride.rawValue),
+                    .text(resolvedInboxTrigger.rawValue),
+                    .text(resolvedWakeOverride.rawValue),
                     .text(actor),
                     .text(nowStr),
                     .text(nowStr),

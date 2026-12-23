@@ -10,15 +10,27 @@ struct CodeFileTarget: Equatable {
 }
 
 private enum CodeSidebarMode: String, CaseIterable, Identifiable {
-    case files = "文件"
-    case search = "搜索"
+    case files
+    case search
     var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .files: return L10n.t("文件", "Files")
+        case .search: return L10n.t("搜索", "Search")
+        }
+    }
 }
 
 private enum MarkdownViewMode: String, CaseIterable, Identifiable {
-    case preview = "预览"
-    case source = "源码"
+    case preview
+    case source
     var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .preview: return L10n.t("预览", "Preview")
+        case .source: return L10n.t("源码", "Source")
+        }
+    }
 }
 
 /// Full Code Browser matching original CodeBrowser.vue:
@@ -162,7 +174,7 @@ struct CodeFileBrowserView: View {
             HStack(spacing: 6) {
                 PiTaskSegmentedBar(
                     selection: $mode,
-                    items: CodeSidebarMode.allCases.map { PiTaskSegmentedItem($0, title: $0.rawValue) },
+                    items: CodeSidebarMode.allCases.map { PiTaskSegmentedItem($0, title: $0.title) },
                     compact: true
                 )
                 Spacer()
@@ -170,7 +182,7 @@ struct CodeFileBrowserView: View {
                     openPalette()
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
-                .help("按文件名快速查找 (⌘P)")
+                .help(L10n.t("按文件名快速查找 (⌘P)", "Quick open file by name (⌘P)"))
 
                 Button {
                     sideHidden = true
@@ -178,7 +190,7 @@ struct CodeFileBrowserView: View {
                     Image(systemName: "sidebar.leading")
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
-                .help("收起文件树")
+                .help(L10n.t("收起文件树", "Hide file tree"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -200,7 +212,7 @@ struct CodeFileBrowserView: View {
             if let treeError {
                 PiTaskEmptyState(icon: "exclamationmark.triangle", title: treeError, accent: PiTaskTheme.errorColor)
             } else if visibleTreeRows.isEmpty && dirChildren[""] != nil {
-                PiTaskEmptyState(icon: "folder", title: "目录为空", accent: PiTaskModuleAccent.code.color)
+                PiTaskEmptyState(icon: "folder", title: L10n.t("目录为空", "Directory is empty"), accent: PiTaskModuleAccent.code.color)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
@@ -214,7 +226,7 @@ struct CodeFileBrowserView: View {
 
             Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
             HStack {
-                Toggle("显示被忽略的文件", isOn: $showIgnored)
+                Toggle(L10n.t("显示被忽略的文件", "Show ignored files"), isOn: $showIgnored)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -284,59 +296,59 @@ struct CodeFileBrowserView: View {
             Button {
                 NSWorkspace.shared.open(fullURL)
             } label: {
-                Label("在 Finder 中打开目录", systemImage: "folder")
+                Label(L10n.t("在 Finder 中打开目录", "Open Folder in Finder"), systemImage: "folder")
             }
 
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([fullURL])
             } label: {
-                Label("在 Finder 中定位", systemImage: "magnifyingglass")
+                Label(L10n.t("在 Finder 中定位", "Reveal in Finder"), systemImage: "magnifyingglass")
             }
 
             Divider()
 
             Button {
-                appState.copyToClipboard(fullURL.path, label: "已复制目录路径")
+                appState.copyToClipboard(fullURL.path, label: L10n.t("已复制目录路径", "Folder path copied"))
             } label: {
-                Label("复制目录完整路径", systemImage: "doc.on.doc")
+                Label(L10n.t("复制目录完整路径", "Copy Full Folder Path"), systemImage: "doc.on.doc")
             }
 
             Button {
-                appState.copyToClipboard(row.entry.path, label: "已复制相对路径")
+                appState.copyToClipboard(row.entry.path, label: L10n.t("已复制相对路径", "Relative path copied"))
             } label: {
-                Label("复制相对路径", systemImage: "link")
+                Label(L10n.t("复制相对路径", "Copy Relative Path"), systemImage: "link")
             }
         } else {
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([fullURL])
             } label: {
-                Label("在 Finder 中定位文件", systemImage: "magnifyingglass")
+                Label(L10n.t("在 Finder 中定位文件", "Reveal File in Finder"), systemImage: "magnifyingglass")
             }
 
             Button {
                 NSWorkspace.shared.open(parentDirURL)
             } label: {
-                Label("在 Finder 中打开所在目录", systemImage: "folder")
+                Label(L10n.t("在 Finder 中打开所在目录", "Open Enclosing Folder in Finder"), systemImage: "folder")
             }
 
             Divider()
 
             Button {
-                appState.copyToClipboard(fullURL.path, label: "已复制文件路径")
+                appState.copyToClipboard(fullURL.path, label: L10n.t("已复制文件路径", "File path copied"))
             } label: {
-                Label("复制文件完整路径", systemImage: "doc.on.doc")
+                Label(L10n.t("复制文件完整路径", "Copy Full File Path"), systemImage: "doc.on.doc")
             }
 
             Button {
-                appState.copyToClipboard(parentDirURL.path, label: "已复制目录路径")
+                appState.copyToClipboard(parentDirURL.path, label: L10n.t("已复制目录路径", "Folder path copied"))
             } label: {
-                Label("复制所在目录路径", systemImage: "folder.badge.plus")
+                Label(L10n.t("复制所在目录路径", "Copy Enclosing Folder Path"), systemImage: "folder.badge.plus")
             }
 
             Button {
-                appState.copyToClipboard(row.entry.path, label: "已复制相对路径")
+                appState.copyToClipboard(row.entry.path, label: L10n.t("已复制相对路径", "Relative path copied"))
             } label: {
-                Label("复制相对路径", systemImage: "link")
+                Label(L10n.t("复制相对路径", "Copy Relative Path"), systemImage: "link")
             }
         }
     }
@@ -347,7 +359,7 @@ struct CodeFileBrowserView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                TextField("搜索代码内容，回车开始", text: $grepQuery)
+                TextField(L10n.t("搜索代码内容，回车开始", "Search code content, press Enter"), text: $grepQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .onSubmit { Task { await runGrep() } }
@@ -374,7 +386,7 @@ struct CodeFileBrowserView: View {
             } else if grepMatches.isEmpty {
                 PiTaskEmptyState(
                     icon: "text.magnifyingglass",
-                    title: grepQuery.isEmpty ? "输入关键词全文搜索" : "没有找到匹配内容",
+                    title: grepQuery.isEmpty ? L10n.t("输入关键词全文搜索", "Enter a keyword to search") : L10n.t("没有找到匹配内容", "No matches found"),
                     accent: PiTaskModuleAccent.code.color
                 )
             } else {
@@ -426,7 +438,7 @@ struct CodeFileBrowserView: View {
                     Button {
                         sideHidden = false
                     } label: {
-                        Label("文件树", systemImage: "sidebar.leading")
+                        Label(L10n.t("文件树", "Files"), systemImage: "sidebar.leading")
                     }
                     .buttonStyle(PiTaskGhostButtonStyle())
                 }
@@ -438,12 +450,14 @@ struct CodeFileBrowserView: View {
                         .truncationMode(.middle)
 
                     PiTaskStatusBadge(
-                        selectedRevision != nil ? "只读 · \(fileResult?.revisionLabel ?? "历史版本")" : "只读 · 工作区",
+                        selectedRevision != nil
+                            ? L10n.t("只读 · \(fileResult?.revisionLabel ?? "历史版本")", "Read-only · \(fileResult?.revisionLabel ?? "Revision")")
+                            : L10n.t("只读 · 工作区", "Read-only · Working Tree"),
                         tone: selectedRevision != nil ? .warn : .neutral
                     )
 
                     if selectedRevision != nil {
-                        Button("看工作区版本") {
+                        Button(L10n.t("看工作区版本", "View Working Copy")) {
                             Task { await openFile(path: selectedPath, revision: nil, line: nil) }
                         }
                         .buttonStyle(PiTaskGhostButtonStyle())
@@ -453,7 +467,7 @@ struct CodeFileBrowserView: View {
                         PiTaskStatusBadge("L\(line)", tone: .warn)
                     }
                 } else {
-                    Text("代码预览")
+                    Text(L10n.t("代码预览", "Code Preview"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -463,7 +477,7 @@ struct CodeFileBrowserView: View {
                 if isMarkdown && selectedPath != nil {
                     PiTaskSegmentedBar(
                         selection: $markdownMode,
-                        items: MarkdownViewMode.allCases.map { PiTaskSegmentedItem($0, title: $0.rawValue) },
+                        items: MarkdownViewMode.allCases.map { PiTaskSegmentedItem($0, title: $0.title) },
                         compact: true
                     )
                 }
@@ -488,13 +502,13 @@ struct CodeFileBrowserView: View {
             if selectedPath == nil {
                 PiTaskEmptyState(
                     icon: "doc.plaintext",
-                    title: "从左侧目录树选择文件，或按 ⌘P 快速查找",
+                    title: L10n.t("从左侧目录树选择文件，或按 ⌘P 快速查找", "Select a file from the tree or press ⌘P to quick open"),
                     accent: PiTaskModuleAccent.code.color
                 )
             } else if readingFile {
                 VStack(spacing: 8) {
                     ProgressView()
-                    Text("正在读取文件…").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.t("正在读取文件…", "Loading file…")).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let fileError {
@@ -534,7 +548,7 @@ struct CodeFileBrowserView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField("输入文件名或路径片段（空格分隔多关键词）...", text: $paletteQuery)
+                    TextField(L10n.t("输入文件名或路径片段（空格分隔多关键词）...", "Type a filename or path fragment (space-separated)…"), text: $paletteQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
                         .onSubmit {
@@ -553,11 +567,11 @@ struct CodeFileBrowserView: View {
                 if loadingAllFiles {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("正在索引仓库文件…").font(.caption).foregroundStyle(.secondary)
+                        Text(L10n.t("正在索引仓库文件…", "Indexing repository files…")).font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(20)
                 } else if paletteMatches.isEmpty {
-                    Text("没有匹配的文件")
+                    Text(L10n.t("没有匹配的文件", "No matching files"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(20)

@@ -264,10 +264,18 @@ public struct HistorySearchHit: Codable, Sendable, Equatable {
 public struct HistorySearchResult: Codable, Sendable, Equatable {
     public var totalHits: Int
     public var hits: [HistorySearchHit]
+    public var expanded: [HistoryReadResult]?
 
     enum CodingKeys: String, CodingKey {
         case totalHits = "total_hits"
         case hits
+        case expanded
+    }
+
+    public init(totalHits: Int, hits: [HistorySearchHit], expanded: [HistoryReadResult]? = nil) {
+        self.totalHits = totalHits
+        self.hits = hits
+        self.expanded = expanded
     }
 }
 

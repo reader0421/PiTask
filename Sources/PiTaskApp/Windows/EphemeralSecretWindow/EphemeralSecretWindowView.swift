@@ -91,6 +91,11 @@ struct EphemeralSecretWindowView: View {
             }
         }
         .background(PiTaskTheme.canvasBackground)
+        .onAppear {
+            if selectedSlotId == nil {
+                selectedSlotId = appState.allSecretSlots.first?.id
+            }
+        }
         .sheet(isPresented: $showNewSlotSheet) {
             CreateSecretSlotSheet(appState: appState, isPresented: $showNewSlotSheet) { createdId in
                 selectedSlotId = createdId

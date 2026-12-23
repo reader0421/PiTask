@@ -230,7 +230,7 @@ public extension GitService {
                 path: path,
                 content: "",
                 isBinary: false,
-                notice: "文件较大（\(ByteCountFormatter.string(fromByteCount: preview.size, countStyle: .file))），暂不在内置预览中加载，请使用外部编辑器打开。",
+                notice: "File is too large (\(ByteCountFormatter.string(fromByteCount: preview.size, countStyle: .file))) for inline preview. Open it in an external editor.",
                 revisionLabel: revLabel
             )
         }
@@ -239,7 +239,7 @@ public extension GitService {
                 path: path,
                 content: "",
                 isBinary: true,
-                notice: "二进制文件无法按文本预览。",
+                notice: "Binary files cannot be previewed as text.",
                 revisionLabel: revLabel
             )
         }
@@ -461,7 +461,7 @@ public extension GitService {
                 original: "",
                 modified: "",
                 isBinary: false,
-                notice: "文件较大，暂不在内置 Diff 中加载。"
+                notice: "File is too large for inline diff preview."
             )
         }
         let originalData = original.data
@@ -472,7 +472,7 @@ public extension GitService {
                 original: "",
                 modified: "",
                 isBinary: true,
-                notice: "二进制文件无法按文本展示 Diff。"
+                notice: "Binary files cannot be displayed as a text diff."
             )
         }
         let origText = String(data: originalData, encoding: .utf8) ?? String(data: originalData, encoding: .isoLatin1) ?? ""

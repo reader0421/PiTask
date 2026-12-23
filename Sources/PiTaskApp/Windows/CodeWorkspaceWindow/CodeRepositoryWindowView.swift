@@ -33,7 +33,7 @@ struct CodeRepositoryWindowView: View {
             } else {
                 PiTaskEmptyState(
                     icon: "folder.badge.questionmark",
-                    title: "未找到该代码仓库",
+                    title: L10n.t("未找到该代码仓库", "Repository Not Found"),
                     accent: PiTaskModuleAccent.code.color
                 )
                 .background(PiTaskTheme.canvasBackground)
