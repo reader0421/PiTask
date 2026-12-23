@@ -14,14 +14,21 @@ PiTask 是一款纯原生 macOS（Swift 6 + SwiftUI）桌面端与任务运行�
 
 ---
 
-## 适合谁使用？
+## 适合谁使用？（以及它解决的真实痛点）
 
-不同形态的 AI 编程工具各有擅长：
-- 如果你的工作主要是单仓库原型搭建、轻量一次性问答，或重度依赖内置浏览器 DOM 拾取来做视觉前端微调，轻量的对话式客户端或 IDE 内置 Worktree 工具通常会更直接轻便。
-- **PiTask 更适合面对多仓库、长周期、重状态核验的工程团队与个人开发者**：
-  - **全栈 / 后端 / 系统工程师**：日常同时维护后端 API、管理后台、客户端、基础设施脚本等多个关联仓库。
-  - **[`pi`](https://github.com/earendil-works/pi) 重度用户**：希望在零配置复用本机 `~/.pi`（模型、登录态、Skills、MCP）的前提下，获得轻量原生 macOS GUI、多窗口代码检视与长任务进度沉淀。
-  - **Tech Lead 与独立开发者**：多任务并行推进，希望 AI 协作产出可追溯的里程碑、检查点与结构化核验表，而不是淹没在海量聊天记录里。
+不同形态的 AI 编程工具各有擅长：如果你的工作主要是单仓库原型搭建、轻量一次性问答，或重度依赖内置浏览器 DOM 拾取来做视觉前端微调，轻量的对话式客户端或 IDE 内置 Worktree 工具通常会更直接轻便。
+
+**PiTask 专为在多仓、长周期、有状态工程中踩过以下痛点的开发者设计：**
+
+- **全栈 / 后端 / 系统工程师**
+  - **痛点**：一个需求经常横跨后端 API、管理后台、客户端与部署脚本 3~4 个仓库；单仓工具逼着你频繁切窗口、维护一堆清理不完的 Git Worktree，AI 生成的临时脚本和迁移日志还会把干净的代码仓弄脏。
+  - **PiTask 解法**：一个逻辑 Project 挂载 `0..N` 个仓库，Agent 运行在隔离的任务目录中，所有仓库的代码与 Diff 集中在独立代码窗口一站式审阅。
+- **[`pi`](https://github.com/earendil-works/pi) 重度用户**
+  - **痛点**：喜欢 `pi` 的极简哲学和 `~/.pi` 生态，但任务一旦跨天、多终端并行，终端回滚刷屏看不清进度，长耗时迁移/构建日志直接淹没对话，也很难一眼看出哪个任务跑完了、哪个卡在等确认。
+  - **PiTask 解法**：零配置直接复用 `~/.pi`（模型、登录态、Skills、MCP、`AGENTS.md`），提供轻量原生 macOS 界面、结构化进度面板、聚合实时输出窗与全局待处理提醒。
+- **多任务并行的 Tech Lead 与独立开发者**
+  - **痛点**：同时推进 4~5 条线时，一个长任务很快裂变成 `大版本迁移 (1)`、`大版本迁移 (2)` 一堆重名聊天标签；上下文压缩后容易忘掉前置约束；黑盒 Subagent 跑偏了没法中途纠偏；等 CI/CD 或线上核验要么写循环轮询白烧 Token，要么人工死盯。
+  - **PiTask 解法**：单任务单连续流 + Flush-then-Relay 原地接力、可观测可纠偏的子任务、里程碑 DAG 依赖图，以及 0 轮询 Token 的事件驱动外部唤醒。
 
 ---
 
@@ -30,41 +37,48 @@ PiTask 是一款纯原生 macOS（Swift 6 + SwiftUI）桌面端与任务运行�
 ### 1. 跨多代码库联动交付，无需维护多份 Git Worktree
 **典型场景**：一次支付或鉴权改造同时涉及 `checkout-api`、`merchant-console` 与 `infra-deploy` 三个独立仓库。
 
-- **Project-First（0..N 仓库）**：在一个逻辑 `Project` 下挂载磁盘任意位置的多个代码库，Agent 运行在独立的任务数据目录中，过程草稿与测试日志不污染业务仓库，无需为每个任务创建和清理多份 Worktree。
+- **Project-First（`0..N` 仓库，Git 可选）**：在一个逻辑 `Project` 下挂载磁盘任意位置的多个代码库（也可不挂仓库，用于架构 RFC 与故障演练手册）。Agent 默认运行在独立的任务数据目录，过程草稿与日志绝不污染业务仓库。
 - **独立多项目代码窗口**：所有关联仓库的目录树、提交图谱、分支对比和完整上下文 Diff 集中在一个独立代码窗内检视（内置本地离线 Monaco 编辑器，关窗即释放 WebView 进程），对话流保持清爽无局部 Diff 噪音。
 
 ![PiTask 独立多项目代码窗口](docs/assets/02-code-workspace.png)
 
-### 2. 跨天/跨周长任务与大版本割接，防止上下文腐化
-**典型场景**：持续数天的数据库平滑迁移或大版本上线割接，包含数十个前后依赖的核验步骤，单次上下文窗口不可避免地会撑满。
+### 2. 跨天长任务：里程碑 DAG + 原地接力 + 强类型核验宽表
+**典型场景**：持续数天的数据库平滑迁移或大版本上线割接，包含并行前置依赖、严格先后次序与数十项跨环境核验，单次上下文窗口不可避免地会撑满。
 
-- **单任务单连续流（One Task, One Stream）**：点开任何任务都只呈现一条连续滚动的时间线，避免同一个任务裂变出多个重名会话标签。
-- **先落盘再原地接力（Flush-then-Relay）**：与运行时内置压缩（`/compact`）并存；需要换血时先把目标、里程碑、检查点、阻塞项和下一步动作结构化落盘，原地开启新分段继续执行，并支持**跨引擎接力**（`Pi <-> Antigravity ACP <-> Codex`）。历史分段可通过 `pitask_history` 按需检索，不拖累活跃上下文。
+- **里程碑 DAG（带前置依赖的阶段图）**：不只是平面清单，支持并行分支与汇聚依赖、自动防成环校验、实时计算 `Ready` 与 `Blocked/Wait` 状态，确保人机双方都不会漏掉前置环节。
+- **单任务单连续流 + Flush-then-Relay**：与运行时内置 `/compact` 并存；需要换血时先把目标、里程碑、检查点、阻塞项和下一步动作结构化落盘，原地开启新分段继续推进，并支持**跨引擎接力**（`Pi <-> Antigravity ACP <-> Codex`）。旧分段可通过 `pitask_history` 按需检索，不拖累活跃上下文。
+- **强类型结构化清单**：内置带字段校验（`text`、`number`、`select`、`date`、`link`、`bool`）的宽表清单，支持搜索与分组统计，替代散落在聊天里的零碎表格。
 
-### 3. 可观测、可纠偏的持久化子任务（而非黑盒 Subagent）
+| 里程碑 DAG（并行与顺序依赖） | 强类型结构化清单（上线核验矩阵） |
+| :---: | :---: |
+| ![里程碑 DAG](docs/assets/06-milestones-dag.png) | ![强类型结构化清单](docs/assets/03-structured-lists.png) |
+
+### 3. 外部双向交互：主动订阅快通道 + 收件箱自动唤醒（0 轮询 Token）
+**典型场景**：触发 15 分钟的 CI/CD 云端发布流水线并等待结果，或由外部监控脚本发现线上告警后自动通知对应任务排查。
+
+- **主动订阅快通道（`pitask_subscribe` / `pitask sub emit`）**：AI 触发外部耗时流程后，调用 `pitask_subscribe` 登记订阅通道即可进入休眠（**等待期间 0 Token 消耗**）；15 分钟后流水线回调脚本执行一条 `pitask sub emit <channel-id> --summary "..."`，立刻精准唤醒原任务继续做冒烟验证或自动回滚。
+- **收件箱自动唤醒（Inbox Auto-Wake）**：子任务回执、0-Token 巡检脚本或外部系统调用 `pitask inbox send` 投递消息后，按任务 `wake_policy`（`manual` / `on_attention` / `always`），空闲任务自动 `prompt` 唤醒、忙碌任务自动排队 `follow_up`；全程受时间/步数预算、只读命令白名单与每日费用熔断保护。
+- **0-Token 确定性脚本调度器**：在本地按周期执行纯 Shell 健康检查（零 Token 消耗），只在触发报错或设定条件时向任务 `Inbox` 投递告警并按策略唤醒 AI。
+- **开放标准双向互联**：不设封闭 UI 插件沙盒，提供 `pitask` CLI（全量 `--json`）、内置 `pitask mcp`（36 个工具）、生命周期 `Hooks` 与 `pitask://` URL Scheme。
+
+![0-Token 确定性脚本调度器](docs/assets/05-scheduler.png)
+
+### 4. 可观测、可纠偏的持久化子任务（而非黑盒 Subagent）
 **典型场景**：把主迁移任务拆出“数据库表结构变更”和“历史死信队列回补”两个子方向并行推进，同时需要随时查看细节与中途干预。
 
-- **子任务即持久化子智能体**：父任务通过 `pitask_subtask_spawn` 派生的分支工作直接落入左侧任务树，拥有独立工作目录与时间线，支持 `confirm`（人工确认后开跑）或 `auto`（自动后台开跑）策略。
-- **随时检视与中途插话（Steer）**：可随时点进子任务查看进度或发送纠偏指令；子任务完成后自动向父任务 `Inbox` 投递结构化回执，并按预算与策略自动唤醒父流。
+- **子任务即持久化子智能体**：父任务通过 `pitask_subtask_spawn` 派生的分支工作直接落入左侧任务树，拥有独立工作目录与时间线，支持 `confirm`（人工确认后开跑）或 `auto`（自动后台开跑）。
+- **随时检视与中途插话（Steer）**：可随时点进子任务查看进度或发送纠偏指令；完成后自动向父任务 `Inbox` 投递结构化回执并按策略唤醒父流。
 
-### 4. 结构化核验宽表与无代码库任务
-**典型场景**：上线前跨环境（staging / canary / production）逐项核对服务状态，或进行架构 RFC 评审、故障演练手册编写等不绑定 Git 仓库的工作。
+### 5. 聚合实时输出流（`pitask_log`）+ 临时凭据注入槽（`pitask secret`）
+**典型场景**：运行数千行输出的数据迁移/灰度压测脚本不想刷爆对话流，同时联调脚本需要安全注入临时 API Key / 数据库连接串。
 
-- **Git 可选（Repo-Optional）**：不绑定任何代码库也能创建项目和任务，统一管理架构调研、排障文档与研发任务。
-- **四层结构化任务记忆**：内置**里程碑依赖图（Milestones DAG）**、**检查点（Checkpoints）**、**跨任务待办（Todos）**与**强类型宽表清单（Structured Lists）**，支持字段校验（`text`、`number`、`select`、`date`、`link`、`bool`）、全文搜索与分组统计。
-
-![PiTask 强类型结构化清单](docs/assets/03-structured-lists.png)
-
-### 5. 降低误泄露的临时凭据槽 + 0-Token 定时巡检
-**典型场景**：联调测试脚本需要临时传入 API Key / 数据库连接串，或每隔 15 分钟巡检一次死信队列深度而不想白白消耗模型 Token。
-
-- **临时环境变量 / 凭据注入槽（`pitask secret`）**：AI 按字段名申请槽位，PiTask 弹出原生掩码表单供人工填写（支持一键粘贴 `.env` / JSON / YAML，`0600` 权限仅存本机，TTL 到期自动销毁）；AI 通过 `pitask secret exec <slot> -- <cmd>` 注入执行并对输出做流式反向脱敏，在正常路径下避免明文进入对话上下文、会话日志或代码库。
+- **聚合实时输出（`pitask_log`）**：AI 执行长耗时脚本时通过 `pitask_log` 申请持久化输出端口并将 `stdout`/`stderr` 重定向过去。在全局 **Live Output（聚合输出）** 窗口中可跨任务集中查看所有活跃/已结束日志，支持实时跟随、按 `All / WARN+ / ERR` 过滤、关键词搜索与暂停复制；由于直接写盘，**即使关闭 PiTask 应用，后台脚本也不会中断**。
+- **临时环境变量 / 凭据注入槽（`pitask secret`）**：AI 按字段名申请槽位，PiTask 弹出原生掩码表单（`0600` 权限仅存本机，支持一键粘贴 `.env` / JSON / YAML，TTL 到期自动销毁）；AI 通过 `pitask secret exec <slot> -- <cmd>` 注入执行并对输出做流式反向脱敏，在正常路径下避免明文进入对话上下文、会话日志或代码库。
   *（安全边界说明：该能力旨在防范日常研发中的误泄露，不构成对抗性安全沙箱——在 Agent 具备本机 Shell 权限的前提下无法阻止主动越权读取。）*
-- **0-Token 确定性脚本调度器**：在本地按周期执行纯 Shell 巡检脚本，零 Token 消耗；仅在触发报错或设定条件时向任务 `Inbox` 投递告警并按策略唤醒 AI。
 
-| 临时凭据注入槽（`0600` + TTL） | 0-Token 确定性脚本调度器 |
+| 聚合实时输出流（`pitask_log`） | 临时凭据注入槽（`0600` + TTL） |
 | :---: | :---: |
-| ![临时凭据注入槽](docs/assets/04-ephemeral-secrets.png) | ![0-Token 定时调度器](docs/assets/05-scheduler.png) |
+| ![聚合实时输出流](docs/assets/07-live-output.png) | ![临时凭据注入槽](docs/assets/04-ephemeral-secrets.png) |
 
 ---
 
@@ -72,9 +86,8 @@ PiTask 是一款纯原生 macOS（Swift 6 + SwiftUI）桌面端与任务运行�
 
 - **纯原生 macOS 多窗口体验**：Swift 6 + SwiftUI（`macOS 15+`）+ 系统内置 `libsqlite3`，日常常驻内存轻量；仅在打开独立代码窗口时按需加载本地离线 Monaco（`WKURLSchemeHandler`）。
 - **仅接入官方第一方结构化运行时**：通过标准 stdio JSON 协议接入 `pi --mode rpc`、`agy acp --stdio` 与 `codex app-server`，告别终端 ANSI 爬屏与脆弱胶水脚本。
-- **零配置复用原厂认证与生态**：无缝沿用 `~/.pi`（Provider、登录态、全局 `AGENTS.md`、Skills、MCP）、`~/.gemini/antigravity-cli` 与 `~/.codex`。
+- **零配置复用原厂认证与生态**：无缝沿用 `~/.pi`、`~/.gemini/antigravity-cli` 与 `~/.codex`。
 - **轻量临时会话（`⌘⇧N`）**：随时发起临时提问，通过 `@project:` / `@task:` / `@file:`（或 `@项目` / `@任务` / `@文件`）按需引用上下文；需要长期跟进时按 `⌘⇧P` 一键晋升为正式任务。
-- **开放标准互联，无封闭 UI 插件**：GUI 与 CLI 共享同一 `PiTaskCore` 核心库，通过 `pitask` CLI（全量 `--json`）、内置 `pitask mcp`（36 个标准工具）、生命周期 `Hooks` 与 `pitask://` URL Scheme 与外部脚本和工具双向协作。
 - **中英双语界面**：完整支持英文与简体中文，默认跟随系统语言，亦可在设置中手动切换。
 
 ---
@@ -99,7 +112,11 @@ pi
 
 *（可选）* 如本机已安装并登录 `agy`（`agy --login`）或 `codex`，PiTask 会自动探测并支持一键切换与跨引擎接力。
 
-### 构建并安装
+### 方式一：直接下载预编译安装包（macOS 15+ Apple Silicon）
+
+前往 [GitHub Releases](https://github.com/reader0421/PiTask/releases) 下载 `PiTask-v0.7.0-macos-arm64.zip`，解压后将 `PiTask.app` 拖入 `/Applications`（或 `~/Applications`），将 `pitask` 放到 `~/.local/bin/pitask`。
+
+### 方式二：源码编译安装
 
 ```bash
 git clone https://github.com/reader0421/PiTask.git
@@ -126,16 +143,9 @@ open ~/Applications/PiTask.app
 
 ---
 
-## 模块架构
-
-- **`PiTaskCore`**：App 与 CLI 共享的唯一核心库（`Storage`、`ProjectDomain`、`TaskDomain`、`PiRuntime`、`GitDomain`、`SecretDomain`、`SchedulerDomain`、`InteropDomain`）
-- **`PiTaskDesignSystem`**：原生 SwiftUI 组件库、流式 Markdown 渲染、状态卡片以及仅供代码窗口按需加载的离线 Monaco 检视组件（`pitask-monaco://`）
-- **`PiTaskCLI`（`pitask`）**：统一命令行工具，供终端、外部脚本、Hooks 及内置 `pitask-bridge.ts` 扩展调用
-- **`PiTaskApp`（`PiTask.app`）**：原生 macOS 多窗口桌面客户端 + `MenuBarExtra` 轻量常驻入口
-
----
-
 ## 设计文档索引
+
+英文精炼核心指南见 [`docs/en/`](docs/en/)；完整中文架构与规格文档如下：
 
 0. [00 · 工程哲学与适用边界](docs/00-工程哲学与核心理念.md)
 1. [AGENTS.md](AGENTS.md) — 开发规范与工程红线

@@ -14,14 +14,21 @@ PiTask is a pure native macOS (Swift 6 + SwiftUI) client and task harness design
 
 ---
 
-## Who Is PiTask For?
+## Who Is PiTask For? (And the Pain Points It Solves)
 
-Different AI coding tools excel at different workflows:
-- If you primarily build single-repo prototypes, run quick one-off chats, or rely on an embedded browser DOM picker for visual frontend iteration, lightweight chat clients or IDE-centric worktree tools are often faster and simpler.
-- **PiTask is built for engineers whose work spans multiple repositories, multiple days, and stateful operations**, including:
-  - **Full-stack, backend, and systems engineers** maintaining coordinated repositories (API services, admin consoles, mobile clients, infrastructure scripts).
-  - **Heavy [`pi`](https://github.com/earendil-works/pi) users** who want a lightweight native macOS GUI, multi-window code review, and persistent task tracking while reusing their existing `~/.pi` setup with zero reconfiguration.
-  - **Tech leads and solo builders** juggling parallel initiatives who want AI work to leave behind auditable milestones, checkpoints, and structured verification tables instead of buried chat logs.
+Different AI coding tools excel at different workflows: if you mainly build single-repo prototypes, run quick one-off chats, or rely on an embedded browser DOM picker for visual frontend tweaking, lightweight chat clients or IDE worktree tools are often faster and simpler.
+
+**PiTask is built for engineers hitting real friction on multi-repo, multi-day, stateful engineering work:**
+
+- **Full-Stack, Backend & Systems Engineers**
+  - *The pain*: One feature touches 3–4 repos (API, admin UI, mobile, infra). Single-repo tools force constant window switching, messy Git worktrees, or agents dumping scratch scripts and migration logs directly into clean working trees.
+  - *With PiTask*: Bind `0..N` repos under one logical Project, run agents in an isolated task directory, and review all cross-repo diffs in one dedicated Code window.
+- **Heavy [`pi`](https://github.com/earendil-works/pi) Users**
+  - *The pain*: You love `pi`'s minimal CLI and `~/.pi` setup, but once a task spans multiple days, terminal scrollback overflows, long-running build/migration logs drown out the conversation, and parallel terminal tabs make it hard to see what is done, blocked, or waiting for input.
+  - *With PiTask*: Reuse `~/.pi` (auth, providers, skills, MCP, `AGENTS.md`) with zero reconfiguration inside a lightweight native macOS GUI with structured progress, aggregated live output, and instant attention badges.
+- **Tech Leads & Solo Builders Running Parallel Initiatives**
+  - *The pain*: Juggling 4–5 active tracks splits a single initiative into duplicate chat tabs (`Migration (1)`, `Migration (2)`). Context rots after compaction, black-box subagents can't be inspected or steered mid-flight, and waiting on CI/CD or staging checks either burns tokens on polling loops or forces manual babysitting.
+  - *With PiTask*: Keep one continuous timeline per task with Flush-then-Relay, observable subtasks, Milestones DAG, and event-driven external wakeups at zero polling token cost.
 
 ---
 
@@ -30,55 +37,57 @@ Different AI coding tools excel at different workflows:
 ### 1. Cross-Repository Feature Delivery Without Worktree Friction
 **Scenario**: Rolling out a payment or auth change across `checkout-api`, `merchant-console`, and `infra-deploy` simultaneously.
 
-- **How PiTask handles it**: Group `0..N` local repositories under a single logical **Project**. Each agent runs inside an isolated task workspace directory—so scratch notes, migration logs, and test outputs stay out of your Git working trees—while referencing all bound repositories cleanly.
-- **Dedicated Multi-Repo Code Window**: Review full-context files, commit graphs, branch comparisons, and side-by-side diffs across all repositories in one native window powered by an offline local Monaco bundle (unloaded automatically when the window closes).
+- **Project-First (`0..N` Repos, Git Optional)**: Group multiple local repositories under one logical **Project** (or attach zero repos for RFCs and incident runbooks). Agents execute in an isolated per-task directory so scratch notes and test logs never pollute your Git trees.
+- **Dedicated Multi-Repo Code Window**: Browse files, commit graphs, branch comparisons, and full-context side-by-side diffs across all repositories in one native window powered by an offline local Monaco bundle (unloaded automatically when the window closes).
 
 ![PiTask Multi-Project Code Workspace](docs/assets/02-code-workspace.png)
 
-### 2. Multi-Day Migrations & Production Cutovers Without Context Rot
-**Scenario**: Executing a multi-day database migration or release cutover with dozens of sequential checks, where a single LLM context window inevitably fills up.
+### 2. Multi-Day Migrations with Milestones DAG, Flush-then-Relay & Typed Matrices
+**Scenario**: Executing a multi-day database migration or production cutover with parallel prerequisites, strict ordering, and dozens of verification items—where a single LLM context window inevitably fills up.
 
-- **One Task, One Stream**: Every task renders as a single continuous timeline instead of splitting into duplicate chat tabs (`Migration (1)`, `Migration (2)`).
-- **Flush-then-Relay**: Alongside built-in runtime compaction (`/compact`), PiTask lets you flush structured progress (goals, milestones, checkpoints, blockers, next actions) to local SQLite + JSON snapshots and start a fresh segment inline—even **across runtimes** (`Pi <-> Antigravity ACP <-> Codex`). Older segments remain searchable via `pitask_history` without bloating the active prompt.
+- **Milestones DAG (Dependency-Aware Stages)**: Model sequential and parallel prerequisites with automatic cycle detection and live `Ready` / `Blocked/Wait` status computation—so neither you nor the agent skips an upstream dependency.
+- **One Task, One Stream + Flush-then-Relay**: Alongside built-in `/compact`, flush structured progress (goals, milestones, checkpoints, blockers, next actions) to local SQLite + JSON snapshots and start a fresh segment inline—even **across runtimes** (`Pi <-> Antigravity ACP <-> Codex`). Older segments stay searchable via `pitask_history` without bloating the active prompt.
+- **Typed Structured Lists**: Track cross-environment rollout checklists in schema-validated wide tables (`text`, `number`, `select`, `date`, `link`, `bool`) with search and group-by statistics.
 
-### 3. Observable, Persistent Subtasks Instead of Black-Box Subagents
-**Scenario**: Splitting a large migration into parallel tracks (e.g., schema migration + dead-letter queue backfill) while keeping visibility and control.
-
-- **Subtask = Persistent Subagent**: When a parent agent spawns a subtask (`pitask_subtask_spawn`), it appears as a real child node in the task tree with its own workspace, timeline, and optional approval gate (`confirm` or `auto` dispatch).
-- **Inspect & Steer Anytime**: Click into any running subtask to inspect its progress or send mid-turn guidance (`steer`). When finished, it delivers a structured report to the parent task's **Inbox**, optionally auto-waking the parent stream under transparent time/step/budget caps.
-
-### 4. Structured Verification Matrices & Repo-Optional Planning
-**Scenario**: Tracking rollout checklists across staging/canary/production environments, or writing architecture RFCs and incident runbooks with no Git repository attached.
-
-- **Repo-Optional Projects**: Projects do not require a Git repository. You can organize RFCs, investigations, and ops runbooks alongside code projects.
-- **Four-Layer Structured Memory**: Track progress with **Milestones (DAG dependencies)**, **Checkpoints**, **Cross-Task Todos**, and **Typed Structured Lists**—wide tables with schema validation (`text`, `number`, `select`, `date`, `link`, `bool`), search, and group-by statistics.
-
-![PiTask Typed Structured Lists](docs/assets/03-structured-lists.png)
-
-### 5. Safe Credential Injection & 0-Token Background Monitoring
-**Scenario**: Running staging verification scripts that need API keys or DB URLs, and monitoring a queue or health endpoint every 15 minutes without burning LLM tokens.
-
-- **Ephemeral Secret Slots (`pitask secret`)**: The agent requests named fields; PiTask opens a native masked form (supporting one-click `.env` / JSON / YAML paste, `0600` local-only storage, and automatic TTL expiration). The agent runs commands via `pitask secret exec <slot> -- <cmd>` with streaming output redaction, keeping credentials out of chat prompts, session JSONL logs, and Git repos in normal usage.
-  *(Note: Ephemeral Secrets are designed to prevent accidental leakage in daily workflows, not as an adversarial sandbox against an agent with host shell access.)*
-- **0-Token Deterministic Scheduler**: Run recurring shell health checks locally at zero token cost. Results only enter a task's Inbox (and wake the agent if configured) when a failure or configured condition triggers.
-
-| Ephemeral Secret Slots (`0600` + TTL) | 0-Token Deterministic Shell Scheduler |
+| Milestones DAG (Parallel & Sequential Dependencies) | Typed Structured Lists (Cutover Matrix) |
 | :---: | :---: |
-| ![Ephemeral Secrets](docs/assets/04-ephemeral-secrets.png) | ![0-Token Scheduler](docs/assets/05-scheduler.png) |
+| ![Milestones DAG](docs/assets/06-milestones-dag.png) | ![Typed Structured Lists](docs/assets/03-structured-lists.png) |
+
+### 3. Bidirectional External Interop: Event Subscriptions & Inbox Auto-Wake
+**Scenario**: Waiting for a 15-minute CI/CD deployment pipeline, or triaging a production alert triggered by an external monitoring script—without wasting tokens on polling loops.
+
+- **Active Subscription Fast-Path (`pitask_subscribe` / `pitask sub emit`)**: When the agent triggers a slow external job (CI build, cloud deploy, batch pipeline), it registers a subscription channel and goes idle (**zero polling tokens**). When the external webhook finishes, one `pitask sub emit <channel-id> --summary "..."` immediately wakes that exact task to run smoke tests or roll back.
+- **Inbox Auto-Wake (`pitask inbox send`)**: External scripts, 0-Token scheduled jobs, or child subtasks deliver structured reports to any task's Inbox. Depending on `wake_policy` (`manual` / `on_attention` / `always`), PiTask wakes an idle task with a `prompt` or queues a `follow_up` if busy—protected by transparent time/step budgets, optional bash command whitelists, and daily USD circuit breakers.
+- **0-Token Deterministic Scheduler**: Run recurring local shell health probes at zero token cost; results only enter the task's Inbox (and wake the agent) when a failure or configured condition triggers.
+- **Open Standards Everywhere**: Integrate any external tool or agent via `pitask` CLI (`--json`), built-in `pitask mcp` (36 tools), lifecycle Event `Hooks`, and `pitask://` URLs.
+
+![0-Token Deterministic Shell Scheduler](docs/assets/05-scheduler.png)
+
+### 4. Observable, Persistent Subtasks Instead of Black-Box Subagents
+**Scenario**: Splitting a migration into parallel tracks (e.g., schema migration + 72h dead-letter queue backfill) while keeping full visibility and control.
+
+- **Subtask = Persistent Subagent**: Spawned subtasks (`pitask_subtask_spawn`) appear as real child nodes in the left task tree with their own directory, timeline, and optional approval gate (`confirm` or `auto` dispatch).
+- **Inspect & Steer Anytime**: Click into any running subtask to watch its progress or send mid-turn guidance (`steer`). When done, it reports back to the parent task's **Inbox** and can auto-wake the parent stream.
+
+### 5. Aggregated Live Output (`pitask_log`) & Ephemeral Secret Slots (`pitask secret`)
+**Scenario**: Running long-lived migration or soak-test scripts that emit thousands of log lines, while safely injecting staging API keys or DB credentials without pasting secrets into chat.
+
+- **Aggregated Live Output (`pitask_log`)**: Agents allocate managed stdout ports and redirect long-running script output there—keeping the main conversation clean. View all active and finished streams across tasks in one **Live Output** window with real-time follow, `All / WARN+ / ERR` filtering, line search, and pause-to-copy. Because logs stream directly to disk, **background scripts keep running even if you close PiTask**.
+- **Ephemeral Secret Slots (`pitask secret`)**: The agent requests named keys; PiTask opens a native masked form (`0600` local-only storage, one-click `.env` / JSON / YAML paste, automatic TTL expiration). The agent runs commands via `pitask secret exec <slot> -- <cmd>` with streaming output redaction, keeping credentials out of chat prompts, `.jsonl` logs, and Git repos in normal usage.
+  *(Note: Ephemeral Secrets prevent accidental leakage in daily workflows; they are not an adversarial sandbox against a process with host shell access.)*
+
+| Aggregated Live Output (`pitask_log`) | Ephemeral Secret Slots (`0600` + TTL) |
+| :---: | :---: |
+| ![Aggregated Live Output](docs/assets/07-live-output.png) | ![Ephemeral Secrets](docs/assets/04-ephemeral-secrets.png) |
 
 ---
 
 ## Key Features at a Glance
 
-- **Pure Native macOS Multi-Window App**: Built with Swift 6 + SwiftUI (`macOS 15+`) and system `libsqlite3`. Lightweight memory footprint for daily task work; offline Monaco (`WKURLSchemeHandler`) is loaded only inside the Code Workspace window.
-- **First-Party Structured Runtimes Only**: Directly integrates `pi --mode rpc`, Google Antigravity `agy acp --stdio`, and `codex app-server` over structured stdio JSON protocols—no terminal ANSI scraping or tmux wrappers.
-- **Zero-Config Native Auth Reuse**: Inherits your existing `~/.pi` (providers, auth, global `AGENTS.md`, skills, MCP), `~/.gemini/antigravity-cli`, and `~/.codex` configurations out of the box.
-- **Quick Temporary Sessions (`⌘⇧N`)**: Start an ad-hoc session without picking a project, reference registered projects on demand (`@project:`, `@task:`, `@file:`), and promote to a full persistent task (`⌘⇧P`) whenever the work grows.
-- **Open Interop, Zero Closed UI Plugins**: Share a single `PiTaskCore` engine across GUI and CLI, and integrate with any external tool via:
-  - `pitask` CLI (full `--json` output across all commands)
-  - `pitask mcp` (built-in stdio MCP server with 36 tools)
-  - Lifecycle Event `Hooks` (JSON event delivery over `stdin`)
-  - `pitask://` URL Scheme & declarative External Actions
+- **Pure Native macOS Multi-Window App**: Swift 6 + SwiftUI (`macOS 15+`) + system `libsqlite3`. Lightweight memory footprint for daily work; offline Monaco (`WKURLSchemeHandler`) loads only inside the Code Workspace window.
+- **First-Party Structured Runtimes Only**: Integrates `pi --mode rpc`, Google Antigravity `agy acp --stdio`, and `codex app-server` over structured stdio JSON protocols—zero terminal ANSI scraping or tmux glue.
+- **Zero-Config Native Auth Reuse**: Inherits `~/.pi`, `~/.gemini/antigravity-cli`, and `~/.codex` directly.
+- **Quick Temporary Sessions (`⌘⇧N`)**: Ask ad-hoc questions without picking a project, reference registered projects/tasks/files on demand (`@project:`, `@task:`, `@file:`), and promote to a full persistent task (`⌘⇧P`) whenever the work grows.
 - **Bilingual UI**: Built-in English and Simplified Chinese (`en` / `zh-Hans`), following macOS language settings or overridable in Settings.
 
 ---
@@ -103,7 +112,11 @@ pi
 
 *(Optional)* You can also use `agy` (`agy --login`) or `codex` if installed in your `PATH`.
 
-### Build & Install PiTask
+### Option A: Download Prebuilt Release (macOS 15+ Apple Silicon)
+
+Download the latest `PiTask-v0.7.0-macos-arm64.zip` from [GitHub Releases](https://github.com/reader0421/PiTask/releases), unzip it, move `PiTask.app` to `/Applications` (or `~/Applications`), and place `pitask` in `~/.local/bin/pitask`.
+
+### Option B: Build from Source
 
 ```bash
 git clone https://github.com/reader0421/PiTask.git
@@ -130,30 +143,17 @@ open ~/Applications/PiTask.app
 
 ---
 
-## Architecture Overview
-
-PiTask is organized as a single Swift 6 package where GUI and CLI share one source of truth:
-
-- **`PiTaskCore`** — Shared core library (`Storage`, `ProjectDomain`, `TaskDomain`, `PiRuntime`, `GitDomain`, `SecretDomain`, `SchedulerDomain`, `InteropDomain`)
-- **`PiTaskDesignSystem`** — Native SwiftUI design system, streaming Markdown renderer, structured status cards, and offline Monaco code/diff host (`pitask-monaco://`)
-- **`PiTaskCLI` (`pitask`)** — Native CLI for terminal workflows, scripts, hooks, and the bundled `pitask-bridge.ts` Pi extension
-- **`PiTaskApp` (`PiTask.app`)** — Native macOS multi-window desktop client + lightweight `MenuBarExtra`
-
----
-
 ## Documentation
 
-Deep-dive technical and architectural specifications (currently in Chinese):
+### Core English Guides (`docs/en/`)
+- [Architecture & Four-Layer Task Memory](docs/en/architecture.md) — Shared `PiTaskCore` layout, three-tier storage isolation, and structured memory
+- [External Interop, Event Subscriptions & Automation](docs/en/interop-and-automation.md) — `pitask` CLI, `pitask mcp` (36 tools), Hooks, `pitask_subscribe`, Inbox Auto-Wake, `pitask_log`, and 0-Token Scheduler
+- [First-Party Runtimes & Segmented Relay](docs/en/runtimes-and-relay.md) — `pi --mode rpc`, `agy acp`, `codex app-server`, and Flush-then-Relay cross-engine handoff
+- [Security, Permissions & Ephemeral Secrets](docs/en/security-and-secrets.md) — Native approval cards, auto-wake guardrails, and `pitask secret` threat model
+- [Contributing Guide](CONTRIBUTING.md) & [Engineering Guardrails (`AGENTS.md`)](AGENTS.md)
 
-0. [00 · Engineering Philosophy & Scope Boundaries](docs/00-工程哲学与核心理念.md)
-1. [AGENTS.md](AGENTS.md) — Engineering guidelines and architectural guardrails
-2. [01 · Product Architecture & Module Layout](docs/01-产品哲学与总体架构.md)
-3. [02 · Domain Data Model & SQLite/Snapshot Storage](docs/02-领域数据模型与存储规范.md)
-4. [03 · Pi RPC Runtime & Segmented Stream Relay Protocol](docs/03-Pi-RPC运行时与单流接力协议.md)
-5. [04 · Multi-Window UX & External Interop Protocols](docs/04-窗口交互与外部解耦通信协议.md)
-6. [05 · Phased Implementation Roadmap](docs/05-分阶段实施路线与开发指南.md)
-7. [06 · Security & Permission Design](docs/06-安全与权限设计.md)
-8. [07 · Multi-Runtime Integration via ACP](docs/07-通过ACP接入Gemini可行性报告.md)
+### Detailed Design Specs (Chinese, `docs/`)
+Full internal specifications (`00`–`08`) are also available in Chinese under [`docs/`](docs/) (see [README.zh-CN.md](README.zh-CN.md#设计文档索引)).
 
 ---
 
