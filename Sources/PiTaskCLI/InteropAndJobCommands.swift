@@ -106,6 +106,19 @@ enum JobCommands {
                 }
             }
 
+        case "reassign", "update":
+            let id = try parsed.requirePositional(2, label: "job-id")
+            guard let target = parsed.option("task"), !target.isEmpty else {
+                throw PiTaskError.invalidInput("`job \(sub)` requires --task <task-id>.")
+            }
+            let job = try scheduler.reassignJob(id, toTaskId: target)
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: target)
+            if parsed.jsonOutput {
+                try CLIOutput.printJSON(job)
+            } else {
+                print("Reassigned job \(job.id) -> \(target) [\(job.status.rawValue)]")
+            }
+
         default:
             throw PiTaskError.invalidInput("Unknown `job` subcommand '\(sub)'.")
         }

@@ -395,6 +395,11 @@ public final class MCPServer: Sendable {
                 } else {
                     milestoneUpdate = nil
                 }
+                let goingInactive = status == .done || status == .archived
+                let transferred = try goingInactive
+                    ? stringArg(args, "transfer_jobs_to").map { try env.tasks.transferJobs(fromTaskId: taskId, toTaskId: $0) } ?? []
+                    : []
+                let pausable = goingInactive ? try env.tasks.activeJobIds(forTaskId: taskId) : []
                 let updated = try env.tasks.updateTask(
                     taskId,
                     title: stringArg(args, "title"),
@@ -410,8 +415,10 @@ public final class MCPServer: Sendable {
                 if updated.status == .done || updated.status == .archived {
                     _ = env.secrets.purgeForCompletedTask(taskId: taskId)
                 }
+                let stillActive = Set((try? env.tasks.activeJobIds(forTaskId: taskId)) ?? [])
+                let paused = pausable.filter { !stillActive.contains($0) }
                 UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
-                jsonText = try CanonicalJSON.encodeCompact(updated)
+                jsonText = try CanonicalJSON.encodeCompact(TaskStatusChangeOutput(task: updated, autoPausedJobs: paused, transferredJobs: transferred))
 
             // MARK: Milestones (DAG)
             case "pitask_add_milestone":
@@ -560,10 +567,11 @@ public final class MCPServer: Sendable {
                     checkpoint: try intArg(args, "checkpoint_id").map { Int64($0) },
                     ref: stringArg(args, "ref") ?? "",
                     level: level,
-                    actor: actorName
+                    actor: actorName,
+                    cooldownSeconds: try intArg(args, "cooldown_seconds").map { max(0, $0) }
                 )
                 _ = UnixSocketIPCClient.sendFrame(socketURL: env.paths.socketFile, frame: IPCNotificationFrame(
-                    event: res.deduplicated ? "inbox_updated" : "inbox_received", taskId: toTaskId, requestId: String(res.message.id)))
+                    event: res.deduplicated && !res.escalated ? "inbox_updated" : "inbox_received", taskId: toTaskId, requestId: String(res.message.id)))
                 jsonText = try CanonicalJSON.encodeCompact(res)
 
             case "pitask_ack_inbox":
@@ -933,8 +941,13 @@ public final class MCPServer: Sendable {
                     let run = try runBlockingAsync { try await scheduler.runNow(jobId: jobId) }
                     UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: nil)
                     jsonText = try CanonicalJSON.encodeCompact(run)
+                case "reassign":
+                    let target = try requireStringArg(args, "target_task_id")
+                    let job = try scheduler.reassignJob(jobId, toTaskId: target)
+                    UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: target)
+                    jsonText = try CanonicalJSON.encodeCompact(job)
                 default:
-                    throw PiTaskError.invalidInput("Invalid action '\(action)'. Expected one of: pause, resume, cancel, done, run_now.")
+                    throw PiTaskError.invalidInput("Invalid action '\(action)'. Expected one of: pause, resume, cancel, done, run_now, reassign.")
                 }
 
             // MARK: Ephemeral Secrets (AI-Safe Zero-Leak Summaries, Wait-For-Fill, & Redacted Exec)

@@ -75,8 +75,13 @@ public actor InboxWakeCoordinator {
         _ result: InboxSendResult,
         wakeOverride: WakeOverride = .inherit
     ) async throws -> Bool {
-        // 1. Idempotent dedup: do NOT re-wake for deduplicated unread inbox updates
-        guard !result.deduplicated, !result.message.suppressesWake else {
+        // 1. Idempotent dedup: do NOT re-wake for deduplicated unread inbox updates,
+        //    unless a cooldown-deferred repeat escalated in level.
+        guard !result.deduplicated || result.escalated, !result.message.suppressesWake else {
+            return false
+        }
+        // 1a. Repeats in cooldown stay visible but wake later via `releaseDeferredWakes`.
+        guard result.message.wakeAfter.isEmpty else {
             return false
         }
 
@@ -121,6 +126,24 @@ public actor InboxWakeCoordinator {
             await self?.flushWake(for: taskId)
         }
         return true
+    }
+
+    /// Wakes repeats whose cooldown expired while they were still unread (a persistent signal
+    /// re-wakes once per cooldown with its aggregated repeat count instead of being silenced).
+    public func releaseDeferredWakes(now: Date = Date()) async {
+        guard let ids = try? env.tasks.dueDeferredInboxIds(now: now) else { return }
+        for id in ids {
+            guard let message = try? env.tasks.releaseDeferredWake(id: id) else { continue }
+            var override: WakeOverride = .inherit
+            if message.fromTaskId.hasPrefix("scheduler:") {
+                let jobId = String(message.fromTaskId.dropFirst("scheduler:".count))
+                if let raw = try? env.db.query("SELECT wake_override FROM jobs WHERE id = ?;", bindings: [.text(jobId)]).first?.string("wake_override"),
+                   let parsed = WakeOverride(rawValue: raw) {
+                    override = parsed
+                }
+            }
+            _ = try? await handleInboxArrival(InboxSendResult(message: message, deduplicated: false), wakeOverride: override)
+        }
     }
 
     public func cancelAll() {
@@ -374,7 +397,7 @@ public actor InboxWakeCoordinator {
 
         // Never replay an earlier batch, manual-only messages or already acknowledged items.
         guard let task = try? env.tasks.requireTask(taskId), task.status != .archived, task.status != .done,
-              let unread = try? env.tasks.listInbox(taskId: taskId, state: .unread).filter({ !$0.suppressesWake && sources.contains("inbox:\($0.id)") }),
+              let unread = try? env.tasks.listInbox(taskId: taskId, state: .unread).filter({ !$0.suppressesWake && $0.wakeAfter.isEmpty && sources.contains("inbox:\($0.id)") }),
               !unread.isEmpty else { return }
         let triggerSource = unread.map { "inbox:\($0.id)" }.joined(separator: ",")
 
@@ -423,7 +446,10 @@ public actor InboxWakeCoordinator {
         var lines: [String] = [header]
         for msg in unread.reversed() {
             let fromTag = msg.fromTaskId.isEmpty ? msg.actor : msg.fromTaskId
-            lines.append("- #\(msg.id) [\(msg.level.rawValue)/\(msg.kind.rawValue)] from \(fromTag): \(msg.summary)")
+            let repeatTag = msg.repeatCount > 1
+                ? " (repeated x\(msg.repeatCount) since \(msg.firstSeenAt.isEmpty ? msg.createdAt : msg.firstSeenAt))"
+                : ""
+            lines.append("- #\(msg.id) [\(msg.level.rawValue)/\(msg.kind.rawValue)]\(repeatTag) from \(fromTag): \(msg.summary)")
         }
         return lines.joined(separator: "\n")
     }

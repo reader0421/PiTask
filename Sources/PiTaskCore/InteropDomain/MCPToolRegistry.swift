@@ -58,9 +58,9 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_update_task",
-            description: "Update task title, parent hierarchy (pass a parent task ID to reparent, or 'none' to promote to root task), kind ('standard' or 'steward'), status, project binding, secondary_project_ids (pass [] to clear), wake policy, or archive note.",
+            description: "Update task title, parent hierarchy (pass a parent task ID to reparent, or 'none' to promote to root task), kind ('standard' or 'steward'), status, project binding, secondary_project_ids (pass [] to clear), wake policy, or archive note. Setting status done/archived pauses the task's active scheduled jobs unless transfer_jobs_to names a live task to hand them to.",
             required: ["task_id"],
-            properties: ["task_id": "string", "title": "string", "parent_id": "string", "project_id": "string", "secondary_project_ids": "array", "kind": "string", "status": "string", "wake_policy": "string", "archive_note": "string"],
+            properties: ["task_id": "string", "title": "string", "parent_id": "string", "project_id": "string", "secondary_project_ids": "array", "kind": "string", "status": "string", "wake_policy": "string", "archive_note": "string", "transfer_jobs_to": "string"],
             enums: ["kind": ["standard", "steward"], "status": ["todo", "active", "done", "archived"], "wake_policy": ["manual", "on_attention", "always"]]
         ),
 
@@ -124,9 +124,9 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_send_inbox",
-            description: "Send an inbox message to a task (supports ref deduplication).",
+            description: "Send an inbox message to a task (supports ref deduplication; repeated alert/scheduler refs are cooled down instead of re-waking, escalations still wake; cooldown_seconds overrides, 0 disables).",
             required: ["to_task_id", "summary"],
-            properties: ["to_task_id": "string", "from_task_id": "string", "reply_to": "integer", "checkpoint_id": "integer", "kind": "string", "level": "string", "summary": "string", "ref": "string"],
+            properties: ["to_task_id": "string", "from_task_id": "string", "reply_to": "integer", "checkpoint_id": "integer", "kind": "string", "level": "string", "summary": "string", "ref": "string", "cooldown_seconds": "integer"],
             enums: ["kind": ["milestone", "checkpoint", "report", "alert"], "level": ["ok", "warn", "error"]]
         ),
         toolSpec(
@@ -254,10 +254,10 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_manage_job",
-            description: "Pause, resume, cancel, mark done, or run a scheduled job immediately.",
+            description: "Pause, resume, cancel, mark done, run a scheduled job immediately, or reassign it to another live task (action='reassign' + target_task_id).",
             required: ["job_id", "action"],
-            properties: ["job_id": "string", "action": "string"],
-            enums: ["action": ["pause", "resume", "cancel", "done", "run_now"]]
+            properties: ["job_id": "string", "action": "string", "target_task_id": "string"],
+            enums: ["action": ["pause", "resume", "cancel", "done", "run_now", "reassign"]]
         ),
 
         // Ephemeral Secrets (AI-Safe)

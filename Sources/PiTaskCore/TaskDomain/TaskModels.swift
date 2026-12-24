@@ -377,6 +377,21 @@ public struct InboxMessage: Codable, Sendable, Equatable, Identifiable {
         return Int64(exactly: value)
     }
     public var suppressesWake: Bool { fields["no_wake"] == .bool(true) || replyTo != nil }
+    /// Occurrences folded into this message by ref repeat tracking (1 = first occurrence).
+    public var repeatCount: Int {
+        guard case let .number(value) = fields[InboxRepeatFields.repeatCount] else { return 1 }
+        return max(1, Int(value))
+    }
+    /// First occurrence time of a continuously repeating ref, or empty when not repeating.
+    public var firstSeenAt: String {
+        guard case let .string(value) = fields[InboxRepeatFields.firstSeenAt] else { return "" }
+        return value
+    }
+    /// Non-empty while a repeated ref is in cooldown: the message is visible but must not wake before this time.
+    public var wakeAfter: String {
+        guard case let .string(value) = fields[InboxRepeatFields.wakeAfter] else { return "" }
+        return value
+    }
     public var ref: String
     public var level: CheckpointLevel
     public var state: InboxState
@@ -400,13 +415,80 @@ public struct InboxMessage: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Payload keys used by ref repeat tracking (kept in `payload_json` so snapshots need no schema change).
+public enum InboxRepeatFields {
+    public static let repeatCount = "repeat_count"
+    public static let firstSeenAt = "first_seen_at"
+    public static let wakeAfter = "wake_after"
+}
+
 public struct InboxSendResult: Codable, Sendable, Equatable {
     public var message: InboxMessage
     public var deduplicated: Bool
+    /// A cooldown-deferred repeat escalated in level and should wake immediately.
+    public var escalated: Bool
+    /// Set when the repeat is in cooldown; the message stays visible but wakes no earlier than this.
+    public var cooldownUntil: String?
+    /// The recipient task is archived or done, so the message will not wake anyone.
+    public var targetInactive: Bool
 
-    public init(message: InboxMessage, deduplicated: Bool) {
+    enum CodingKeys: String, CodingKey {
+        case message
+        case deduplicated
+        case escalated
+        case cooldownUntil = "cooldown_until"
+        case targetInactive = "target_inactive"
+    }
+
+    public init(message: InboxMessage, deduplicated: Bool, escalated: Bool = false, cooldownUntil: String? = nil, targetInactive: Bool = false) {
         self.message = message
         self.deduplicated = deduplicated
+        self.escalated = escalated
+        self.cooldownUntil = cooldownUntil
+        self.targetInactive = targetInactive
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        message = try c.decode(InboxMessage.self, forKey: .message)
+        deduplicated = try c.decode(Bool.self, forKey: .deduplicated)
+        escalated = try c.decodeIfPresent(Bool.self, forKey: .escalated) ?? false
+        cooldownUntil = try c.decodeIfPresent(String.self, forKey: .cooldownUntil)
+        targetInactive = try c.decodeIfPresent(Bool.self, forKey: .targetInactive) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(message, forKey: .message)
+        try c.encode(deduplicated, forKey: .deduplicated)
+        if escalated { try c.encode(true, forKey: .escalated) }
+        try c.encodeIfPresent(cooldownUntil, forKey: .cooldownUntil)
+        if targetInactive { try c.encode(true, forKey: .targetInactive) }
+    }
+}
+
+/// Task JSON plus the scheduled jobs touched by a status change (paused on archive/done or transferred).
+public struct TaskStatusChangeOutput: Encodable, Sendable {
+    public var task: TaskRecord
+    public var autoPausedJobs: [String]
+    public var transferredJobs: [String]
+
+    enum ExtraKeys: String, CodingKey {
+        case autoPausedJobs = "auto_paused_jobs"
+        case transferredJobs = "transferred_jobs"
+    }
+
+    public init(task: TaskRecord, autoPausedJobs: [String] = [], transferredJobs: [String] = []) {
+        self.task = task
+        self.autoPausedJobs = autoPausedJobs
+        self.transferredJobs = transferredJobs
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try task.encode(to: encoder)
+        var c = encoder.container(keyedBy: ExtraKeys.self)
+        if !autoPausedJobs.isEmpty { try c.encode(autoPausedJobs, forKey: .autoPausedJobs) }
+        if !transferredJobs.isEmpty { try c.encode(transferredJobs, forKey: .transferredJobs) }
     }
 }
 

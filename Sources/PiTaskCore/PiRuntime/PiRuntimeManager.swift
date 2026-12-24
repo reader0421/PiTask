@@ -337,7 +337,9 @@ public actor PiRuntimeManager {
                     lines.append("## Unread Inbox (\(brief.unreadInbox.count))")
                     for msg in brief.unreadInbox.prefix(10) {
                         let from = msg.fromTaskId.isEmpty ? msg.actor : msg.fromTaskId
-                        lines.append("- #\(msg.id) [\(msg.level.rawValue)/\(msg.kind.rawValue)] from \(from): \(msg.summary)")
+                        let repeatTag = msg.repeatCount > 1 ? " (repeated x\(msg.repeatCount) since \(msg.firstSeenAt.isEmpty ? msg.createdAt : msg.firstSeenAt))" : ""
+                        let cooldownTag = msg.wakeAfter.isEmpty ? "" : " [cooldown until \(msg.wakeAfter)]"
+                        lines.append("- #\(msg.id) [\(msg.level.rawValue)/\(msg.kind.rawValue)]\(repeatTag)\(cooldownTag) from \(from): \(msg.summary)")
                     }
                 }
 

@@ -56,10 +56,16 @@ enum InboxCommands {
                 replyTo: try linkedID("reply-to"), checkpoint: try linkedID("checkpoint"), suppressWake: parsed.hasFlag("no-wake"),
                 ref: parsed.option("ref") ?? "",
                 level: level,
-                actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli"
+                actor: parsed.option("actor") ?? ProcessInfo.processInfo.environment["PITASK_ACTOR"] ?? "cli",
+                cooldownSeconds: try parsed.option("cooldown").map { raw -> Int in
+                    guard let value = Int(raw), value >= 0 else {
+                        throw PiTaskError.invalidInput("--cooldown expects a non-negative number of seconds.")
+                    }
+                    return value
+                }
             )
             _ = UnixSocketIPCClient.sendFrame(socketURL: env.paths.socketFile, frame: IPCNotificationFrame(
-                event: result.deduplicated ? "inbox_updated" : "inbox_received", taskId: toTask,
+                event: result.deduplicated && !result.escalated ? "inbox_updated" : "inbox_received", taskId: toTask,
                 requestId: String(result.message.id)))
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(result)

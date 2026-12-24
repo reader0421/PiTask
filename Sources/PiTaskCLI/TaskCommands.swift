@@ -2,6 +2,11 @@ import Foundation
 import PiTaskCore
 
 enum TaskCommands {
+    static func printJobLifecycle(paused: [String], transferred: [String]) {
+        if !transferred.isEmpty { print("Transferred jobs: \(transferred.joined(separator: ", "))") }
+        if !paused.isEmpty { print("Auto-paused jobs: \(paused.joined(separator: ", ")) (resume or `pitask job reassign <id> --task <task-id>`)") }
+    }
+
     // MARK: - Task Commands
 
     static func handle(_ parsed: ParsedArgs, env: PiTaskEnvironment) throws {
@@ -269,6 +274,11 @@ enum TaskCommands {
             } else {
                 milestoneUpdate = nil
             }
+            let goingInactive = status == .archived || status == .done
+            let transferred = try goingInactive
+                ? parsed.option("transfer-jobs-to").map { try env.tasks.transferJobs(fromTaskId: id, toTaskId: $0) } ?? []
+                : []
+            let pausable = goingInactive ? try env.tasks.activeJobIds(forTaskId: id) : []
             let task = try env.tasks.updateTask(
                 id,
                 title: parsed.option("title"),
@@ -281,25 +291,31 @@ enum TaskCommands {
                 wakePolicy: wakePolicy,
                 archiveNote: parsed.option("archive-note")
             )
+            let paused = pausable.filter { (try? env.tasks.activeJobIds(forTaskId: id).contains($0)) == false }
             UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
             if parsed.jsonOutput {
-                try CLIOutput.printJSON(task)
+                try CLIOutput.printJSON(TaskStatusChangeOutput(task: task, autoPausedJobs: paused, transferredJobs: transferred))
             } else {
                 print("Updated task \(task.id) [\(task.status.rawValue)]")
+                Self.printJobLifecycle(paused: paused, transferred: transferred)
             }
 
         case "archive":
             let id = try parsed.requirePositional(2, label: "task-id")
+            let transferred = try parsed.option("transfer-jobs-to").map { try env.tasks.transferJobs(fromTaskId: id, toTaskId: $0) } ?? []
+            let pausable = try env.tasks.activeJobIds(forTaskId: id)
             let task = try env.tasks.updateTask(
                 id,
                 status: .archived,
                 archiveNote: parsed.option("note") ?? parsed.option("archive-note")
             )
+            let paused = pausable.filter { (try? env.tasks.activeJobIds(forTaskId: id).contains($0)) == false }
             UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: task.id)
             if parsed.jsonOutput {
-                try CLIOutput.printJSON(task)
+                try CLIOutput.printJSON(TaskStatusChangeOutput(task: task, autoPausedJobs: paused, transferredJobs: transferred))
             } else {
                 print("Archived task \(task.id) -> \(task.path)")
+                Self.printJobLifecycle(paused: paused, transferred: transferred)
             }
 
         case "migrate-flat":

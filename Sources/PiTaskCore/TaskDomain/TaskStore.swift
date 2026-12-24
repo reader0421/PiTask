@@ -330,6 +330,11 @@ public final class TaskStore: Sendable {
             )
             let logStore = LogStreamStore(db: db, paths: paths)
             _ = try? logStore.finishForCompletedTask(taskId: task.id, now: now)
+            _ = try? pauseActiveJobs(
+                forTaskId: task.id,
+                reason: "auto-paused: task \(task.id) \(task.status.rawValue)",
+                now: now
+            )
         }
 
         try snapshots.exportTasks(from: db)
@@ -339,6 +344,63 @@ public final class TaskStore: Sendable {
         }
 
         return try resolvingProject(task).task
+    }
+
+    // MARK: - Scheduled jobs bound to a task lifecycle
+
+    /// IDs of jobs that would keep running for this task.
+    public func activeJobIds(forTaskId taskId: String) throws -> [String] {
+        try db.query(
+            "SELECT id FROM jobs WHERE task_id = ? AND status = 'active' ORDER BY id;",
+            bindings: [.text(taskId)]
+        ).map { try $0.string("id") }
+    }
+
+    /// Pauses (never cancels) active jobs of an inactive task so they can be resumed or transferred later.
+    @discardableResult
+    public func pauseActiveJobs(forTaskId taskId: String, reason: String, now: Date = Date()) throws -> [String] {
+        let ids = try activeJobIds(forTaskId: taskId)
+        guard !ids.isEmpty else { return [] }
+        let nowStr = ISO8601Clock.nowString(date: now)
+        try snapshots.mutate(.jobs, in: db) {
+            try db.execute(
+                "UPDATE jobs SET status = 'paused', last_summary = ? || ' | ' || last_summary, updated_at = ? WHERE task_id = ? AND status = 'active';",
+                bindings: [.text("[\(reason)]"), .text(nowStr), .text(taskId)]
+            )
+        }
+        return ids
+    }
+
+    /// Moves active and paused jobs to another live task (e.g. handing a retired task's monitors to a steward).
+    @discardableResult
+    public func transferJobs(fromTaskId: String, toTaskId: String, now: Date = Date()) throws -> [String] {
+        _ = try requireLiveJobTarget(toTaskId, excluding: fromTaskId)
+        let ids = try db.query(
+            "SELECT id FROM jobs WHERE task_id = ? AND status IN ('active', 'paused') ORDER BY id;",
+            bindings: [.text(fromTaskId)]
+        ).map { try $0.string("id") }
+        guard !ids.isEmpty else { return [] }
+        let nowStr = ISO8601Clock.nowString(date: now)
+        try snapshots.mutate(.jobs, in: db) {
+            try db.execute(
+                "UPDATE jobs SET task_id = ?, updated_at = ? WHERE task_id = ? AND status IN ('active', 'paused');",
+                bindings: [.text(toTaskId), .text(nowStr), .text(fromTaskId)]
+            )
+        }
+        return ids
+    }
+
+    /// Validates that a job can be (re)bound to this task.
+    @discardableResult
+    public func requireLiveJobTarget(_ taskId: String, excluding: String? = nil) throws -> TaskRecord {
+        let target = try requireTask(taskId)
+        guard target.status != .archived, target.status != .done else {
+            throw PiTaskError.invalidInput("Cannot bind jobs to inactive task \(taskId) [\(target.status.rawValue)].")
+        }
+        if let excluding, excluding == taskId {
+            throw PiTaskError.invalidInput("Job transfer target must differ from the source task.")
+        }
+        return target
     }
 
     private func applyTaskUpdate(
@@ -1077,9 +1139,10 @@ public final class TaskStore: Sendable {
         ref: String = "",
         level: CheckpointLevel = .ok,
         actor: String = "cli",
+        cooldownSeconds: Int? = nil,
         now: Date = Date()
     ) throws -> InboxSendResult {
-        _ = try requireTask(toTaskId)
+        let target = try requireTask(toTaskId)
         let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanSummary.isEmpty else {
             throw PiTaskError.invalidInput("Inbox summary cannot be empty.")
@@ -1110,14 +1173,43 @@ public final class TaskStore: Sendable {
         }
         let nowStr = ISO8601Clock.nowString(date: now)
 
-        let result: (Int64, Bool) = try snapshots.mutate(.inbox, in: db) {
+        // Repeat tracking: repeated alert/scheduler refs are folded and cooled down instead of
+        // re-waking after every acknowledgement; level escalation still wakes immediately.
+        let cooldown: Int = {
+            guard !cleanRef.isEmpty, !suppressWake, replyTo == nil else { return 0 }
+            if let cooldownSeconds { return max(0, cooldownSeconds) }
+            let systemSender = fromTaskId.isEmpty || fromTaskId.hasPrefix("scheduler:") || fromTaskId.hasPrefix("pitask:") || fromTaskId.hasPrefix("external:")
+            guard kind == .alert || systemSender else { return 0 }
+            return ((try? PiTaskConfig.load(from: paths)) ?? PiTaskConfig(openers: [])).inboxRefCooldownSeconds
+        }()
+
+        struct Outcome { var id: Int64; var deduplicated: Bool; var escalated = false; var cooldownUntil: String? = nil }
+        let result: Outcome = try snapshots.mutate(.inbox, in: db) {
             if !cleanRef.isEmpty {
                 let existing = try db.query(
-                    "SELECT id FROM inbox WHERE to_task_id = ? AND ref = ? AND from_task_id = ? AND state = 'unread' ORDER BY id DESC LIMIT 1;",
+                    "SELECT * FROM inbox WHERE to_task_id = ? AND ref = ? AND from_task_id = ? AND state = 'unread' ORDER BY id DESC LIMIT 1;",
                     bindings: [.text(toTaskId), .text(cleanRef), .text(fromTaskId)]
                 )
                 if let row = existing.first {
-                    let existingId = try row.int64("id")
+                    let previous = try decodeInbox(row)
+                    var mergedPayload = payload
+                    var escalated = false
+                    var cooldownUntil: String?
+                    if cooldown > 0 {
+                        var extra: [String: JSONValue] = [
+                            InboxRepeatFields.repeatCount: .number(Double(previous.repeatCount + 1)),
+                            InboxRepeatFields.firstSeenAt: .string(previous.firstSeenAt.isEmpty ? previous.createdAt : previous.firstSeenAt),
+                        ]
+                        if !previous.wakeAfter.isEmpty {
+                            if Self.levelRank(level) > Self.levelRank(previous.level) {
+                                escalated = true
+                            } else {
+                                extra[InboxRepeatFields.wakeAfter] = .string(previous.wakeAfter)
+                                cooldownUntil = previous.wakeAfter
+                            }
+                        }
+                        mergedPayload = try Self.mergePayload(payload, extra)
+                    }
                     try db.execute(
                         """
                         UPDATE inbox
@@ -1128,15 +1220,40 @@ public final class TaskStore: Sendable {
                             .text(fromTaskId),
                             .text(kind.rawValue),
                             .text(body),
-                            .text(payload),
+                            .text(mergedPayload),
                             .text(level.rawValue),
                             .text(actor),
                             .text(nowStr),
-                            .integer(existingId),
+                            .integer(previous.id),
                         ]
                     )
-                    return (existingId, true)
+                    return Outcome(id: previous.id, deduplicated: true, escalated: escalated, cooldownUntil: cooldownUntil)
                 }
+            }
+
+            var insertPayload = payload
+            var cooldownUntil: String?
+            if cooldown > 0, let row = try db.query(
+                "SELECT * FROM inbox WHERE to_task_id = ? AND ref = ? AND from_task_id = ? ORDER BY id DESC LIMIT 1;",
+                bindings: [.text(toTaskId), .text(cleanRef), .text(fromTaskId)]
+            ).first {
+                let previous = try decodeInbox(row)
+                var extra: [String: JSONValue] = [:]
+                // A ref seen again within the cooldown window continues the same repeat chain.
+                if let lastSeen = ISO8601Clock.parse(previous.createdAt),
+                   now.timeIntervalSince(lastSeen) <= TimeInterval(cooldown) {
+                    extra[InboxRepeatFields.repeatCount] = .number(Double(previous.repeatCount + 1))
+                    extra[InboxRepeatFields.firstSeenAt] = .string(previous.firstSeenAt.isEmpty ? previous.createdAt : previous.firstSeenAt)
+                }
+                if let ackedRaw = previous.ackedAt, let acked = ISO8601Clock.parse(ackedRaw) {
+                    let until = acked.addingTimeInterval(TimeInterval(cooldown))
+                    if now < until, Self.levelRank(level) <= Self.levelRank(previous.level) {
+                        let untilStr = ISO8601Clock.nowString(date: until)
+                        extra[InboxRepeatFields.wakeAfter] = .string(untilStr)
+                        cooldownUntil = untilStr
+                    }
+                }
+                if !extra.isEmpty { insertPayload = try Self.mergePayload(payload, extra) }
             }
 
             try db.execute(
@@ -1149,21 +1266,77 @@ public final class TaskStore: Sendable {
                     .text(fromTaskId),
                     .text(kind.rawValue),
                     .text(body),
-                    .text(payload),
+                    .text(insertPayload),
                     .text(cleanRef),
                     .text(level.rawValue),
                     .text(actor),
                     .text(nowStr),
                 ]
             )
-            return (try db.lastInsertRowID(), false)
+            return Outcome(id: try db.lastInsertRowID(), deduplicated: false, cooldownUntil: cooldownUntil)
         }
 
-        let rows = try db.query("SELECT * FROM inbox WHERE id = ?;", bindings: [.integer(result.0)])
+        let rows = try db.query("SELECT * FROM inbox WHERE id = ?;", bindings: [.integer(result.id)])
         guard let first = rows.first else {
-            throw PiTaskError.notFound("Inbox message #\(result.0) not found.")
+            throw PiTaskError.notFound("Inbox message #\(result.id) not found.")
         }
-        return InboxSendResult(message: try decodeInbox(first), deduplicated: result.1)
+        return InboxSendResult(
+            message: try decodeInbox(first),
+            deduplicated: result.deduplicated,
+            escalated: result.escalated,
+            cooldownUntil: result.cooldownUntil,
+            targetInactive: target.status == .archived || target.status == .done
+        )
+    }
+
+    static func levelRank(_ level: CheckpointLevel) -> Int {
+        switch level {
+        case .ok: return 0
+        case .warn: return 1
+        case .error: return 2
+        }
+    }
+
+    private static func mergePayload(_ payload: String, _ extra: [String: JSONValue]) throws -> String {
+        var fields = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(payload.utf8))) ?? [:]
+        for key in [InboxRepeatFields.repeatCount, InboxRepeatFields.firstSeenAt, InboxRepeatFields.wakeAfter] {
+            fields[key] = nil
+        }
+        for (key, value) in extra { fields[key] = value }
+        return try CanonicalJSON.encodeCompact(fields)
+    }
+
+    /// Clears an expired cooldown so the repeat can wake normally; returns the refreshed unread message.
+    public func releaseDeferredWake(id: Int64) throws -> InboxMessage? {
+        try snapshots.mutate(.inbox, in: db) {
+            let rows = try db.query("SELECT * FROM inbox WHERE id = ? AND state = 'unread';", bindings: [.integer(id)])
+            guard let row = rows.first else { return nil }
+            let message = try decodeInbox(row)
+            guard !message.wakeAfter.isEmpty else { return nil }
+            let fields = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(message.payloadJson.utf8))) ?? [:]
+            let kept = fields.filter { $0.key != InboxRepeatFields.wakeAfter }
+            try db.execute(
+                "UPDATE inbox SET payload_json = ? WHERE id = ?;",
+                bindings: [.text(try CanonicalJSON.encodeCompact(kept)), .integer(id)]
+            )
+            guard let refreshed = try db.query("SELECT * FROM inbox WHERE id = ?;", bindings: [.integer(id)]).first else { return nil }
+            return try decodeInbox(refreshed)
+        }
+    }
+
+    /// Unread messages whose cooldown has expired and may now wake their task.
+    public func dueDeferredInboxIds(now: Date = Date()) throws -> [Int64] {
+        let nowStr = ISO8601Clock.nowString(date: now)
+        return try db.query(
+            """
+            SELECT id FROM inbox
+            WHERE state = 'unread' AND json_valid(payload_json)
+              AND COALESCE(json_extract(payload_json, '$.wake_after'), '') != ''
+              AND json_extract(payload_json, '$.wake_after') <= ?
+            ORDER BY id ASC;
+            """,
+            bindings: [.text(nowStr)]
+        ).map { try $0.int64("id") }
     }
 
     @discardableResult

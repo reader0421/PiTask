@@ -376,3 +376,20 @@ test('prompt inspector redacts both the system prompt and nested transport crede
   assert.equal(snapshot.system_prompt, 'context Bearer [REDACTED]');
   assert.doesNotMatch(JSON.stringify(snapshot), /private-/);
 });
+
+test('inbox brief shows repeat/cooldown tags and avoids repeating bodies already quoted in the wake message', async () => {
+  const { formatInboxSection } = await import('../../Sources/PiTaskApp/Resources/pi-extensions/lib/context.ts');
+  const brief = {
+    unread_inbox: [
+      { id: 7, level: 'warn', kind: 'alert', summary: 'long body A', created_at: 't0', payload_json: JSON.stringify({ repeat_count: 3, first_seen_at: 't-1', wake_after: 't9' }) },
+      { id: 8, level: 'ok', kind: 'report', summary: 'body B', created_at: 't1', payload_json: '{}' },
+    ],
+  };
+  const normal = formatInboxSection(brief);
+  assert.match(normal, /#7 \[warn\/alert\] \(repeated x3 since t-1\) \[cooldown until t9\] long body A/);
+  assert.match(normal, /#8 \[ok\/report\] body B/);
+  const wake = formatInboxSection(brief, '[PiTask Inbox Auto-Wake]\n- #8 [ok/report] from x: body B');
+  assert.match(wake, /#8 \[ok\/report\] \(full text in the wake message\)/);
+  assert.doesNotMatch(wake, /body B/);
+  assert.match(wake, /long body A/);
+});

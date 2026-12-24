@@ -542,8 +542,19 @@ public final class PiTaskAppState {
             }
         }
         do {
+            let goingInactive = status == .done || status == .archived
+            let pausable = goingInactive ? ((try? env.tasks.activeJobIds(forTaskId: taskId)) ?? []) : []
             _ = try env.tasks.updateTask(taskId, status: status)
             reloadAll()
+            if !pausable.isEmpty {
+                showInfoNotice(
+                    L10n.t(
+                        "已自动暂停 \(pausable.count) 个定时任务：\(pausable.joined(separator: ", "))",
+                        "Auto-paused \(pausable.count) scheduled job(s): \(pausable.joined(separator: ", "))"
+                    ),
+                    durationSeconds: 8
+                )
+            }
         } catch {
             errorBanner = error.localizedDescription
         }

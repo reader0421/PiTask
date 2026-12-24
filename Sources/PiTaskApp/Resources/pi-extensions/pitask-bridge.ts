@@ -495,7 +495,7 @@ export default function piTaskBridge(pi: any) {
       sections.pitask_identity = formatIdentitySection(info);
       sections.pitask_handoff = formatHandoffSection(info);
       sections.pitask_progress = formatProgressSection(info);
-      sections.pitask_inbox = formatInboxSection(info);
+      sections.pitask_inbox = formatInboxSection(info, autoWakeRun ? String(event?.prompt || "") : undefined);
       sections.pitask_secrets = formatSecretsSection(info);
     }
 
@@ -812,6 +812,7 @@ export default function piTaskBridge(pi: any) {
         kind: { type: "string", enum: ["milestone", "checkpoint", "report", "alert"] },
         level: { type: "string", enum: ["ok", "warn", "error"] },
         ref: { type: "string", description: "Optional idempotent deduplication key for action='send'" },
+        cooldown_seconds: { type: "integer", minimum: 0, description: "Optional repeat cooldown for this ref after acknowledgement (0 disables; alerts default to the global setting)" },
         id: { type: "number", description: "Single inbox message ID for action='ack'" },
         ids: {
           type: "array",
@@ -846,6 +847,7 @@ export default function piTaskBridge(pi: any) {
         if (params.kind) args.push("--kind", params.kind);
         if (params.level) args.push("--level", params.level);
         if (params.ref) args.push("--ref", params.ref);
+        if (typeof params.cooldown_seconds === "number") args.push("--cooldown", String(Math.max(0, Math.round(params.cooldown_seconds))));
         return textResult(await runPiTask(args));
       }
       if (action === "ack") {
@@ -932,7 +934,7 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_task_update",
     label: "PiTask Update Task",
-    description: "Update the title, parent hierarchy, status, or wake policy of the current task (or a specified task_id).",
+    description: "Update the title, parent hierarchy, status, or wake policy of the current task (or a specified task_id). Marking done/archived pauses the task's active scheduled jobs unless transfer_jobs_to hands them to a live task.",
     parameters: {
       type: "object",
       properties: {
@@ -941,6 +943,7 @@ export default function piTaskBridge(pi: any) {
         parent_id: { type: "string", description: "New parent task ID, or 'none' to promote to root task" },
         status: { type: "string", enum: ["todo", "active", "done", "archived"] },
         wake_policy: { type: "string", enum: ["manual", "on_attention", "always"] },
+        transfer_jobs_to: { type: "string", description: "With status done/archived: move active/paused jobs to this live task instead of pausing them" },
       },
     },
     async execute(_id: string, params: any) {
@@ -951,6 +954,7 @@ export default function piTaskBridge(pi: any) {
       if (typeof params.status === "string" && params.status.trim()) args.push("--status", params.status.trim());
       if (typeof params.wake_policy === "string" && params.wake_policy.trim()) args.push("--wake", params.wake_policy.trim());
       if (args.length === 3) throw new Error("Provide at least one field to update: title, parent_id, status, or wake_policy.");
+      if (typeof params.transfer_jobs_to === "string" && params.transfer_jobs_to.trim()) args.push("--transfer-jobs-to", params.transfer_jobs_to.trim());
       return textResult(await runPiTask(args));
     },
   });
@@ -1226,13 +1230,13 @@ function registerJobTool(pi: any) {
     name: "pitask_job",
     label: "PiTask Scheduled Job",
     description:
-      "Manage 0-Token deterministic shell scheduled jobs across 6 actions: 'list' (defaults to current task unless all_tasks=true), 'create' (use kind='once' + delay_seconds for delayed checks that auto-wake this task — defaults to inbox_trigger='always' & wake='always'; use kind='interval' + interval_seconds for recurring monitors), 'run_now', 'pause', 'resume', or 'runs' (inspect recent executions).",
+      "Manage 0-Token deterministic shell scheduled jobs across 7 actions: 'list' (defaults to current task unless all_tasks=true), 'create' (use kind='once' + delay_seconds for delayed checks that auto-wake this task — defaults to inbox_trigger='always' & wake='always'; use kind='interval' + interval_seconds for recurring monitors), 'run_now', 'pause', 'resume', 'runs' (inspect recent executions), or 'reassign' (move job_id to target task_id).",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "create", "run_now", "pause", "resume", "runs"],
+          enum: ["list", "create", "run_now", "pause", "resume", "runs", "reassign"],
           description: "Scheduled job operation to perform",
         },
         status: { type: "string", enum: ["active", "paused", "done", "cancelled"], description: "Filter for action='list'" },
@@ -1250,7 +1254,7 @@ function registerJobTool(pi: any) {
         wake: { type: "string", enum: ["inherit", "manual", "always"], description: "Inbox wake override policy (defaults: 'always' for kind='once', 'inherit' for kind='interval')" },
         cwd: { type: "string", description: "Optional working directory for action='create'" },
         max_runs: { type: "number", description: "Optional max run count (0 = unlimited)" },
-        task_id: { type: "string", description: "Target task ID for action='create' (defaults to current task)" },
+        task_id: { type: "string", description: "Target task ID for action='create' or 'reassign' (create defaults to current task)" },
         id: { type: "string", description: "Optional custom job ID for action='create'" },
         job_id: { type: "string", description: "Existing job ID (required for run_now/pause/resume/runs)" },
         limit: { type: "number", description: "Max runs to return when action='runs' (default: 20)" },
@@ -1305,6 +1309,12 @@ function registerJobTool(pi: any) {
           args.push("--limit", String(Math.max(1, Math.round(params.limit))));
         }
         return textResult(await runPiTask(args));
+      }
+      if (action === "reassign") {
+        const jobId = String(params?.job_id || "").trim();
+        const target = String(params?.task_id || "").trim();
+        if (!jobId || !target) throw new Error("pitask_job(action='reassign') requires `job_id` and `task_id`.");
+        return textResult(await runPiTask(["job", "reassign", jobId, "--task", target]));
       }
       throw new Error(`Unsupported pitask_job action: ${action}`);
     },

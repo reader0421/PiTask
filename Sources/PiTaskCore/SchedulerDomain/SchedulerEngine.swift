@@ -125,6 +125,21 @@ public actor SchedulerEngine {
         return try requireJob(id)
     }
 
+    /// Rebinds a job to another live task so its inbox deliveries follow the new owner.
+    @discardableResult
+    public nonisolated func reassignJob(_ id: String, toTaskId: String, now: Date = Date()) throws -> JobRecord {
+        let job = try requireJob(id)
+        try env.tasks.requireLiveJobTarget(toTaskId, excluding: job.taskId)
+        let nowStr = ISO8601Clock.nowString(date: now)
+        try env.snapshots.mutate(.jobs, in: env.db) {
+            try env.db.execute(
+                "UPDATE jobs SET task_id = ?, updated_at = ? WHERE id = ?;",
+                bindings: [.text(toTaskId), .text(nowStr), .text(id)]
+            )
+        }
+        return try requireJob(id)
+    }
+
     public nonisolated func listRuns(jobId: String, limit: Int = 30) throws -> [JobRunRecord] {
         _ = try requireJob(jobId)
         let rows = try env.db.query(
@@ -161,10 +176,24 @@ public actor SchedulerEngine {
     }
 
     public func tickOnce(now: Date = Date()) async {
+        if let wakeCoordinator {
+            await wakeCoordinator.releaseDeferredWakes(now: now)
+        }
         guard let activeJobs = try? listJobs(status: .active) else { return }
         for job in activeJobs {
             guard !shuttingDown, !Task.isCancelled else { return }
             if let nextRun = ISO8601Clock.parse(job.nextRunAt), now >= nextRun {
+                // Safety net for jobs whose owner was archived/finished outside the normal update path.
+                if let ownerId = job.taskId, !ownerId.isEmpty,
+                   let owner = try? env.tasks.requireTask(ownerId),
+                   owner.status == .archived || owner.status == .done {
+                    _ = try? env.tasks.pauseActiveJobs(
+                        forTaskId: ownerId,
+                        reason: "auto-paused: task \(ownerId) \(owner.status.rawValue)",
+                        now: now
+                    )
+                    continue
+                }
                 _ = try? await run(jobId: job.id, timeoutSeconds: 120, now: now, scheduled: true)
             }
         }

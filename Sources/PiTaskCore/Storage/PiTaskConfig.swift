@@ -130,6 +130,8 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var defaultWakePolicy: WakePolicy
     public var wakeDebounceMs: Int
     public var maxAutoWakesPerHour: Int
+    /// Cooldown for repeated alert/scheduler inbox refs after acknowledgement (0 disables).
+    public var inboxRefCooldownSeconds: Int
     public var quietHours: String
     public var autoWakeBudgetUsdPerDay: Double
     public var autoWakeBudgetUsdPerTaskPerDay: Double
@@ -155,6 +157,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case defaultWakePolicy = "default_wake_policy"
         case wakeDebounceMs = "wake_debounce_ms"
         case maxAutoWakesPerHour = "max_auto_wakes_per_hour"
+        case inboxRefCooldownSeconds = "inbox_ref_cooldown_seconds"
         case quietHours = "quiet_hours"
         case autoWakeBudgetUsdPerDay = "auto_wake_budget_usd_per_day"
         case autoWakeBudgetUsdPerTaskPerDay = "auto_wake_budget_usd_per_task_per_day"
@@ -181,6 +184,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         defaultWakePolicy: WakePolicy = .onAttention,
         wakeDebounceMs: Int = 3000,
         maxAutoWakesPerHour: Int = 20,
+        inboxRefCooldownSeconds: Int = 3600,
         quietHours: String = "",
         autoWakeBudgetUsdPerDay: Double = 5.0,
         autoWakeBudgetUsdPerTaskPerDay: Double = 2.0,
@@ -206,6 +210,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.defaultWakePolicy = defaultWakePolicy
         self.wakeDebounceMs = wakeDebounceMs
         self.maxAutoWakesPerHour = maxAutoWakesPerHour
+        self.inboxRefCooldownSeconds = max(0, inboxRefCooldownSeconds)
         self.quietHours = quietHours
         self.autoWakeBudgetUsdPerDay = autoWakeBudgetUsdPerDay
         self.autoWakeBudgetUsdPerTaskPerDay = autoWakeBudgetUsdPerTaskPerDay
@@ -238,6 +243,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         defaultWakePolicy = (try? c.decode(WakePolicy.self, forKey: .defaultWakePolicy)) ?? .onAttention
         wakeDebounceMs = (try? c.decode(Int.self, forKey: .wakeDebounceMs)) ?? 3000
         maxAutoWakesPerHour = (try? c.decode(Int.self, forKey: .maxAutoWakesPerHour)) ?? 20
+        inboxRefCooldownSeconds = max(0, (try? c.decode(Int.self, forKey: .inboxRefCooldownSeconds)) ?? 3600)
         quietHours = (try? c.decode(String.self, forKey: .quietHours)) ?? ""
         autoWakeBudgetUsdPerDay = (try? c.decode(Double.self, forKey: .autoWakeBudgetUsdPerDay)) ?? 5.0
         autoWakeBudgetUsdPerTaskPerDay = (try? c.decode(Double.self, forKey: .autoWakeBudgetUsdPerTaskPerDay)) ?? 2.0

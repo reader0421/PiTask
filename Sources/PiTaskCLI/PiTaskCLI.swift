@@ -277,6 +277,7 @@ struct PiTaskCLI {
               pitask job pause <job-id> [--json]
               pitask job resume <job-id> [--json]
               pitask job runs <job-id> [--limit <n>] [--json]
+              pitask job reassign <job-id> --task <task-id> [--json]
 
             Run `pitask job <subcommand> --help` for detailed flags.
             """)
@@ -290,8 +291,9 @@ struct PiTaskCLI {
               pitask task show <task-id> [--json]
               pitask task brief <task-id> [--json]
               pitask task create <title> [--project <slug>] [--parent <task-id>] [--status active|todo] [--goal "..."] [--provider <provider> --model <id>] [--thinking off|minimal|low|medium|high|xhigh] [--json]
-              pitask task update <task-id> [--title "..."] [--parent <task-id|none>] [--status active|todo|done|archived] [--project <slug|none>] [--wake manual|on_attention|always] [--json]
-              pitask task archive <task-id> [--json]
+              pitask task update <task-id> [--title "..."] [--parent <task-id|none>] [--status active|todo|done|archived] [--project <slug|none>] [--wake manual|on_attention|always] [--transfer-jobs-to <task-id>] [--json]
+              pitask task archive <task-id> [--transfer-jobs-to <task-id>] [--json]
+                (archive/done pauses the task's active jobs unless transferred)
               pitask task migrate-flat [--json]
             """)
         case ("inbox", _):
@@ -300,7 +302,7 @@ struct PiTaskCLI {
 
             Subcommands:
               pitask inbox list <task-id> [--state unread|acked] [--json]
-              pitask inbox send --to <task-id> --summary "..." [--from <task-id>] [--reply-to <id>] [--checkpoint <id>] [--no-wake] [--kind milestone|checkpoint|report|alert] [--level ok|warn|error] [--ref <key>] [--json]
+              pitask inbox send --to <task-id> --summary "..." [--from <task-id>] [--reply-to <id>] [--checkpoint <id>] [--no-wake] [--kind milestone|checkpoint|report|alert] [--level ok|warn|error] [--ref <key>] [--cooldown <seconds>] [--json]
               pitask inbox ack <inbox-id...> [--json]
               pitask inbox ack --ids <id1,id2,...> [--json]
               pitask inbox ack --all --task <task-id> [--json]
@@ -468,7 +470,7 @@ struct PiTaskCLI {
           pitask todo list|add|update|done|dismiss [--json]
           pitask list create|show|items|upsert|archive|stats [--json]
           pitask secret request|status|list|set|exec|extend|delete|clean [--json]
-          pitask job list|add|run-now|pause|resume|runs [--json]
+          pitask job list|add|run-now|pause|resume|runs|reassign [--json]
           pitask open task|project|code|secret|scheduler [target]
           pitask mcp
 

@@ -152,11 +152,30 @@ export function formatProgressSection(brief: any): string {
   return `## Milestones\n${milestones}${indexBlock}`;
 }
 
-export function formatInboxSection(brief: any): string | null {
+function repeatTags(m: any): string {
+  let fields: any = {};
+  try {
+    fields = typeof m.payload_json === "string" ? JSON.parse(m.payload_json) : {};
+  } catch {
+    fields = {};
+  }
+  const count = typeof fields?.repeat_count === "number" ? fields.repeat_count : 1;
+  const since = fields?.first_seen_at || m.created_at || "";
+  const repeat = count > 1 ? ` (repeated x${count} since ${since})` : "";
+  const cooldown = fields?.wake_after ? ` [cooldown until ${fields.wake_after}]` : "";
+  return repeat + cooldown;
+}
+
+/// `wakePrompt`: on auto-wake turns the same unread batch is already quoted in full in the
+/// wake message, so only list those IDs here instead of repeating their bodies.
+export function formatInboxSection(brief: any, wakePrompt?: string): string | null {
   const unread = Array.isArray(brief.unread_inbox) ? brief.unread_inbox : [];
   if (unread.length === 0) return null;
+  const inWake = (id: unknown) => typeof wakePrompt === "string" && wakePrompt.includes(`#${id} [`);
   const lines = unread
-    .map((m: any) => `- #${m.id} [${m.level}/${m.kind}] ${m.summary}`)
+    .map((m: any) => inWake(m.id)
+      ? `- #${m.id} [${m.level}/${m.kind}]${repeatTags(m)} (full text in the wake message)`
+      : `- #${m.id} [${m.level}/${m.kind}]${repeatTags(m)} ${m.summary}`)
     .join("\n");
   return `## Unread Inbox\n${lines}`;
 }
