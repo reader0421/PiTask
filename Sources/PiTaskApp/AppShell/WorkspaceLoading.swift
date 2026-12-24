@@ -207,6 +207,20 @@ extension PiTaskAppState {
                 }
             )
         }()
+        let secondaryProjectRefs: [TaskBriefProjectRef] = task.secondaryProjectIds.compactMap { secId in
+            guard !secId.isEmpty, secId != task.projectId,
+                  let proj = projects.first(where: { $0.id == secId || $0.slug == secId })
+            else { return nil }
+            return TaskBriefProjectRef(
+                id: proj.id,
+                slug: proj.slug,
+                name: proj.name,
+                description: proj.description,
+                repositories: proj.repositories.map {
+                    TaskBriefRepoRef(id: $0.id, slug: $0.slug, name: $0.name, path: $0.path)
+                }
+            )
+        }
         let parentRef: TaskBriefRelationRef? = {
             guard let pid = task.parentId, !pid.isEmpty,
                   let parent = allTasks.first(where: { $0.id == pid }) ?? taskDirectory.first(where: { $0.id == pid })
@@ -236,7 +250,7 @@ extension PiTaskAppState {
                 let noTask = (slot.taskId == nil || slot.taskId?.isEmpty == true)
                 let noProject = (slot.projectId == nil || slot.projectId?.isEmpty == true)
                 let matchesGlobal = noTask && noProject
-                let matchesProject = noTask && !task.projectId.isEmpty && slot.projectId == task.projectId
+                let matchesProject = noTask && (slot.projectId.map { task.managesProject($0) } ?? false)
                 return matchesTask || matchesGlobal || matchesProject
             }
             .map { $0.aiSafeSummary(asOf: now) }
@@ -246,6 +260,7 @@ extension PiTaskAppState {
             taskDir: env.paths.resolveRelativeDataPath(task.path).path,
             readmeExcerpt: matchingPrevious?.readmeExcerpt ?? "",
             project: projectRef,
+            secondaryProjects: secondaryProjectRefs,
             parent: parentRef,
             children: childRefs,
             milestones: matchingPrevious?.milestones ?? [],

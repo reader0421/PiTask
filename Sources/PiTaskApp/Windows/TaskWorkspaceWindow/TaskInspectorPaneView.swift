@@ -452,11 +452,28 @@ struct TaskInspectorPaneView: View {
                     .background(PiTaskTheme.cardBackground)
                 }
 
+                if brief.task.kind == .steward {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(L10n.t("主控", "Steward"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(PiTaskTheme.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(PiTaskTheme.accent.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().stroke(PiTaskTheme.accent.opacity(0.28), lineWidth: 1))
+                    .help(L10n.t("项目常驻主控任务", "Resident project steward task"))
+                }
+
                 let hasProject = !brief.task.projectId.isEmpty
+                let extraCount = brief.task.secondaryProjectIds.count
                 let currentProjectName: String = {
                     guard hasProject else { return L10n.t("项目", "Project") }
-                    if let proj = linkedProject { return proj.name }
-                    return brief.task.projectId
+                    let base = linkedProject?.name ?? brief.task.projectId
+                    return extraCount > 0 ? "\(base) +\(extraCount)" : base
                 }()
                 let projColor: Color = hasProject ? PiTaskTheme.infoColor : .secondary
                 Button {
@@ -498,6 +515,31 @@ struct TaskInspectorPaneView: View {
                                 projectPopoverOption(title: project.name, isSelected: isSelected) {
                                     appState.updateTaskProject(taskId: brief.task.id, projectId: project.id)
                                     showProjectPopover = false
+                                }
+                            }
+                            if !brief.task.projectId.isEmpty && (brief.task.kind == .steward || !brief.task.secondaryProjectIds.isEmpty) {
+                                let secondaryCandidates = appState.projects.filter {
+                                    !$0.archived && $0.id != brief.task.projectId && $0.slug != brief.task.projectId
+                                }
+                                if !secondaryCandidates.isEmpty {
+                                    Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1).padding(.vertical, 4)
+                                    Text(L10n.t("兼管项目", "Secondary Projects"))
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.bottom, 2)
+                                    ForEach(secondaryCandidates) { secProj in
+                                        let isChecked = brief.task.secondaryProjectIds.contains(secProj.id)
+                                        projectPopoverOption(title: secProj.name, isSelected: isChecked) {
+                                            var updated = brief.task.secondaryProjectIds
+                                            if isChecked {
+                                                updated.removeAll { $0 == secProj.id }
+                                            } else {
+                                                updated.append(secProj.id)
+                                            }
+                                            appState.updateTaskSecondaryProjects(taskId: brief.task.id, secondaryProjectIds: updated)
+                                        }
+                                    }
                                 }
                             }
                         }

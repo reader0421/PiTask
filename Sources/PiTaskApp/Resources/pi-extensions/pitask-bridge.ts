@@ -71,8 +71,21 @@ interface RiskVerdict {
   summary: string;
 }
 
+// Heuristic second line for unattended auto-wake runs only (docs/06 supplementary checks).
+// It asks for confirmation; it is not a sandbox and cannot catch arbitrary interpreter
+// writes (e.g. `python -c`). Bound-repo writes via write/edit are path-checked above.
 const DANGEROUS_BASH_PATTERNS: Array<{ id: string; regex: RegExp; label: string }> = [
-  { id: "git_write", regex: /\bgit\s+(push|commit|reset|rebase|checkout|clean)\b/i, label: "git write/history mutation" },
+  {
+    id: "git_write",
+    regex: /\bgit\s+(push|commit|reset|rebase|checkout|clean|merge|cherry-pick|revert|restore|switch|stash|am|apply|tag)\b|\bgit\s+branch\s+-[a-zA-Z]*[dDmM]/i,
+    label: "git write/history mutation",
+  },
+  { id: "in_place_edit", regex: /\b(?:sed|perl)\b[^|;&]*\s-[a-zA-Z]*i/, label: "in-place file edit (sed/perl -i)" },
+  {
+    id: "package_publish",
+    regex: /\b(?:npm|pnpm|yarn|cargo|gem|poetry)\s+publish\b|\btwine\s+upload\b|\bgh\s+(?:release\s+create|pr\s+merge)\b/i,
+    label: "package publish / remote merge",
+  },
   { id: "rm_rf", regex: /\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r/i, label: "recursive force delete (rm -rf)" },
   { id: "remote_exec", regex: /\b(ssh|scp|rsync)\b/i, label: "remote host access (ssh/scp/rsync)" },
   {
@@ -857,14 +870,37 @@ export default function piTaskBridge(pi: any) {
   pi.registerTool({
     name: "pitask_task_search",
     label: "PiTask Task Search",
-    description: "Find formal tasks by ID or title for context or inbox routing. Confirm ambiguous names. A mention is not permission to send.",
-    parameters: { type: "object", properties: { query: { type: "string", minLength: 1 } }, required: ["query"] },
+    description: "Find formal tasks by ID, title, project, or kind ('standard' or 'steward') for context or inbox routing. Confirm ambiguous names. A mention is not permission to send.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional keyword for task ID or title" },
+        project: { type: "string", description: "Optional project slug or ID" },
+        kind: { type: "string", enum: ["standard", "steward"], description: "Optional task kind filter" },
+      },
+    },
     async execute(_id: string, params: any) {
-      const query = String(params.query).trim().toLowerCase();
-      if (!query) throw new Error("Enter a task name or ID");
-      const tasks = await runPiTask(["task", "list"]);
-      return textResult(tasks.filter((t: any) => t.status !== "archived" && `${t.id} ${t.title}`.toLowerCase().includes(query))
-        .slice(0, 30).map(({ id, title, status, project_id }: any) => ({ id, title, status, project_id })));
+      const query = String(params?.query || "").trim().toLowerCase();
+      const project = String(params?.project || "").trim();
+      const kind = String(params?.kind || "").trim();
+      if (!query && !project && !kind) throw new Error("Provide at least one of query, project, or kind");
+      const args = ["task", "list"];
+      if (project) args.push("--project", project);
+      if (kind) args.push("--kind", kind);
+      const tasks = await runPiTask(args);
+      return textResult(
+        tasks
+          .filter((t: any) => t.status !== "archived" && (!query || `${t.id} ${t.title}`.toLowerCase().includes(query)))
+          .slice(0, 30)
+          .map(({ id, title, kind, status, project_id, secondary_project_ids }: any) => ({
+            id,
+            title,
+            kind,
+            status,
+            project_id,
+            ...(Array.isArray(secondary_project_ids) && secondary_project_ids.length > 0 ? { secondary_project_ids } : {}),
+          }))
+      );
     },
   });
 

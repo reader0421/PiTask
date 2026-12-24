@@ -106,11 +106,14 @@ public enum UnixSocketIPCClient {
         }
 
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let connectRes = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                connect(fd, sockPtr, addrLen)
+        var connectRes: Int32 = -1
+        repeat {
+            connectRes = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    connect(fd, sockPtr, addrLen)
+                }
             }
-        }
+        } while connectRes < 0 && errno == EINTR
         guard connectRes == 0 else { return false }
 
         guard let line = try? CanonicalJSON.encodeCompact(frame) + "\n" else { return false }
@@ -209,11 +212,14 @@ public final class UnixSocketIPCServer: @unchecked Sendable {
         self.serverFD = fd
         self.isRunning = true
 
-        let queue = DispatchQueue(label: "pitask.ipc.socket.accept", qos: .utility)
         generation &+= 1
-        queue.async { [weak self, generation] in
-            self?.acceptLoop(fd: fd, generation: generation)
+        let activeGeneration = generation
+        let acceptThread = Thread { [weak self] in
+            self?.acceptLoop(fd: fd, generation: activeGeneration)
         }
+        acceptThread.name = "pitask.ipc.socket.accept"
+        acceptThread.qualityOfService = .userInitiated
+        acceptThread.start()
     }
 
     /// A second App instance must not take the first instance offline.
@@ -276,18 +282,21 @@ public final class UnixSocketIPCServer: @unchecked Sendable {
 
     static func receive(_ clientFD: Int32, onFrame: (IPCNotificationFrame) -> Void) {
         // A stalled peer must not occupy the serial accept queue indefinitely.
-        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
         guard setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else { return }
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = read(clientFD, &chunk, chunk.count)
-            guard ContinuousClock.now < deadline else { return }
-            if n < 0 && errno == EINTR { continue }
+            if n < 0 && errno == EINTR {
+                guard ContinuousClock.now < deadline else { return }
+                continue
+            }
             if n == 0 { break }
             guard n > 0, buffer.count + n <= IPCNotificationFrame.maximumBytes else { return }
             buffer.append(contentsOf: chunk[0..<n])
+            guard ContinuousClock.now < deadline else { return }
         }
         for lineData in ByteLineSplitter.splitAll(buffer) {
             if let frame = try? JSONDecoder().decode(IPCNotificationFrame.self, from: lineData) {

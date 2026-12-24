@@ -31,7 +31,7 @@ public final class TaskBriefBuilder: Sendable {
         let taskDirURL = paths.resolveRelativeDataPath(task.path)
         let readmeExcerpt = readReadmeExcerpt(in: taskDirURL)
 
-        // 2. Project & repositories topology
+        // 2. Project & repositories topology (primary + secondary managed projects)
         var projectRef: TaskBriefProjectRef?
         if !task.projectId.isEmpty, let project = try projectStore.find(task.projectId) {
             projectRef = TaskBriefProjectRef(
@@ -43,6 +43,22 @@ public final class TaskBriefBuilder: Sendable {
                     TaskBriefRepoRef(id: $0.id, slug: $0.slug, name: $0.name, path: $0.path)
                 }
             )
+        }
+        var secondaryProjectRefs: [TaskBriefProjectRef] = []
+        for secId in task.secondaryProjectIds where !secId.isEmpty && secId != task.projectId {
+            if let secProj = try projectStore.find(secId) {
+                secondaryProjectRefs.append(
+                    TaskBriefProjectRef(
+                        id: secProj.id,
+                        slug: secProj.slug,
+                        name: secProj.name,
+                        description: secProj.description,
+                        repositories: secProj.repositories.map {
+                            TaskBriefRepoRef(id: $0.id, slug: $0.slug, name: $0.name, path: $0.path)
+                        }
+                    )
+                )
+            }
         }
 
         // 3. Parent & direct children
@@ -78,6 +94,7 @@ public final class TaskBriefBuilder: Sendable {
         let availableSecrets = try secretStore.listVisibleForTask(
             taskId: task.id,
             projectId: task.projectId.isEmpty ? nil : task.projectId,
+            secondaryProjectIds: task.secondaryProjectIds,
             now: now
         ).map { $0.aiSafeSummary(asOf: now) }
 
@@ -120,6 +137,7 @@ public final class TaskBriefBuilder: Sendable {
             taskDir: taskDirURL.path,
             readmeExcerpt: readmeExcerpt,
             project: projectRef,
+            secondaryProjects: secondaryProjectRefs,
             parent: parentRef,
             children: childRefs,
             milestones: milestones,

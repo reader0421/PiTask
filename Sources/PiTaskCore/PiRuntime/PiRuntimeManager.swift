@@ -38,6 +38,8 @@ public struct SubtaskSpawnOutcome: Sendable, Equatable {
 /// Manages the pool of `PiTaskStreamSession` actors (no hardcoded concurrency cap),
 /// broadcasts runtime events to UI/Hooks subscribers, and coordinates subtask spawning.
 public actor PiRuntimeManager {
+    /// Keeps relay handoffs advisory so a stale "next action" cannot lock the new segment's direction.
+    static let handoffHint = "_Starting hint written by the previous segment, not an order: verify it against the current task/repository state and change course if it no longer holds._"
     public nonisolated let env: PiTaskEnvironment
     public nonisolated let segmentStore: StreamSegmentStore
 
@@ -189,9 +191,7 @@ public actor PiRuntimeManager {
         switch owner {
         case let .task(task):
             ownerId = task.id
-            if !task.projectId.isEmpty {
-                projectIds.append(task.projectId)
-            }
+            projectIds.append(contentsOf: task.allProjectIds)
             if let refs = try? env.sessions.projectIds(for: task.id) {
                 projectIds.append(contentsOf: refs)
             }
@@ -247,11 +247,12 @@ public actor PiRuntimeManager {
                 "# PiTask Structured Task Context",
                 "- Task ID: \(task.id)",
                 "- Title: \(task.title)",
+                "- Kind: \(task.kind == .steward ? "steward (Resident Project Coordinator)" : "standard")",
                 "- Status: \(task.status.rawValue)",
                 "- Task Working Directory (cwd): \(taskDir.path)",
                 "- Isolation Rule: Keep temporary scripts, drafts, and intermediate files inside cwd (`artifacts/`). Only write verified code/docs into bound repositories.",
                 "- Tool Rule: Prefer the preloaded task-bound `pitask_scoped` MCP tools (`pitask_task_brief`, `pitask_add_milestone`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_log`, `pitask_handoff`, `pitask_subtask_spawn`, `pitask_manage_subscription`, `pitask_create_job`, etc.) over any global `pitask` server. `task_id` defaults to `\(task.id)` when omitted and cross-task collaboration works identically by passing explicit IDs.",
-                "- Progress Discipline: Milestones = concrete deliverable DAG stages & outcome notes; Checkpoints = execution/diagnostic pulse logs. For multi-step work, batch-create concrete deliverable milestones with `depends_on` via `pitask_add_milestone(milestones: [...])` upfront (never vague labels like 'Research'/'Coding'), keep the active stage `active`, and sync milestone `status`/`note`/`depends_on` at real stage transitions via `pitask_update_milestone` (supports inline `checkpoint_summary` & `checkpoint_pct`).",
+                "- Progress Tracking (scale to the task): quick or single-step work needs no milestones. For genuinely multi-stage work, record concrete deliverable stages with `depends_on` via `pitask_add_milestone(milestones: [...])` (avoid vague labels like 'Research'/'Coding'), keep the current stage `active`, and sync `status`/`note` at real stage transitions via `pitask_update_milestone` (supports inline `checkpoint_summary` & `checkpoint_pct`). Checkpoints are in-stage heartbeats. Bookkeeping serves the work: revise or skip planned stages freely when findings change the approach.",
                 "- Async Wait Rule: Never block a turn with `sleep` loops or repeated polling when waiting >20s (e.g. post-release DB/log/metric verification, cron/FC windows, or CI pipelines). Schedule a 0-Token check via `pitask_create_job(schedule_kind: \"once\", delay_seconds: ...)` (or `pitask_manage_subscription` for external callbacks) and end the turn — PiTask executes it at 0 token cost and automatically wakes this task with the result.",
             ]
             if let brief = try? env.briefBuilder.build(taskId: task.id) {
@@ -270,8 +271,16 @@ public actor PiRuntimeManager {
                     lines.append("- Bound Repositories: None")
                 }
 
-                let extraRefs = (try? env.sessions.projectIds(for: task.id)) ?? []
-                let refLines = referencedRepositoriesSummary(for: extraRefs, excludingProjectId: brief.project?.id)
+                if !brief.secondaryProjects.isEmpty {
+                    let secHeader = brief.secondaryProjects.map { "\($0.name) (`\($0.slug)`)" }.joined(separator: ", ")
+                    lines.append("- Secondary Managed Projects: \(secHeader)")
+                }
+
+                var combinedRefs = brief.secondaryProjects.map(\.id)
+                for rid in ((try? env.sessions.projectIds(for: task.id)) ?? []) where !combinedRefs.contains(rid) {
+                    combinedRefs.append(rid)
+                }
+                let refLines = referencedRepositoriesSummary(for: combinedRefs, excludingProjectId: brief.project?.id)
                 if !refLines.isEmpty {
                     lines.append("- Referenced Repositories:")
                     lines.append(contentsOf: refLines)
@@ -287,9 +296,11 @@ public actor PiRuntimeManager {
 
                 if let handoff = brief.lastHandoff {
                     lines.append("## Previous Segment Handoff")
+                    lines.append(Self.handoffHint)
                     lines.append(handoff.formattedMarkdown)
                 } else if let note = brief.lastHandoffNote, !note.isEmpty {
                     lines.append("## Previous Segment Handoff")
+                    lines.append(Self.handoffHint)
                     lines.append(note)
                 }
 
@@ -304,7 +315,7 @@ public actor PiRuntimeManager {
                     }
                 } else {
                     lines.append("## Milestones (0 defined)")
-                    lines.append("- None yet. For multi-step work, batch-create concrete deliverable milestones with `depends_on` via `pitask_add_milestone(milestones: [...])` and mark the active stage `active`.")
+                    lines.append("- None (optional; add via `pitask_add_milestone` only if the work proves multi-stage).")
                 }
 
                 if !brief.recentCheckpoints.isEmpty {

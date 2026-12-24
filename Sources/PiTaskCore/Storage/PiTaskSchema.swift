@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 14
+    public static let currentVersion: Int32 = 15
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -207,6 +207,19 @@ public enum PiTaskSchema {
                 try? db.execute("PRAGMA foreign_keys = ON;")
                 throw error
             }
+            current = 14
+        }
+        if current < 15 {
+            try db.inTransaction {
+                guard try db.userVersion() < 15 else { return }
+                let taskCols = try db.query("PRAGMA table_info(tasks)").map { try $0.string("name") }
+                if !taskCols.contains("kind") {
+                    try db.execute("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'standard' CHECK (kind IN ('standard', 'steward'));")
+                }
+                try db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_kind_status ON tasks(kind, status);")
+                try db.execute("PRAGMA user_version = 15;")
+            }
+            current = 15
         }
     }
 
@@ -280,6 +293,7 @@ public enum PiTaskSchema {
         parent_id TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
         milestone_id TEXT,
         project_id TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'standard' CHECK (kind IN ('standard', 'steward')),
         title TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('todo', 'active', 'done', 'archived')),
         wake_policy TEXT NOT NULL DEFAULT 'on_attention' CHECK (wake_policy IN ('manual', 'on_attention', 'always')),
@@ -292,6 +306,7 @@ public enum PiTaskSchema {
     CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_parent_milestone ON tasks(parent_id, milestone_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
+    CREATE INDEX IF NOT EXISTS idx_tasks_kind_status ON tasks(kind, status);
 
     CREATE TABLE IF NOT EXISTS milestones (
         id TEXT NOT NULL,

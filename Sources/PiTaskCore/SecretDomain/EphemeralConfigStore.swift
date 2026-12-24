@@ -304,14 +304,22 @@ public final class EphemeralConfigStore: Sendable {
     }
 
     /// Returns slots visible to a task: its own `task`-scoped slots + its project's `project`-scoped slots.
-    public func listVisibleForTask(taskId: String, projectId: String?, now: Date = Date()) throws -> [EphemeralConfigSlot] {
+    public func listVisibleForTask(taskId: String, projectId: String?, secondaryProjectIds: [String] = [], now: Date = Date()) throws -> [EphemeralConfigSlot] {
+        var allowedProjects = Set<String>()
+        if let projectId, !projectId.isEmpty {
+            allowedProjects.insert(projectId)
+        }
+        for pid in secondaryProjectIds where !pid.isEmpty {
+            allowedProjects.insert(pid)
+        }
         let all = try list(now: now)
         return all.filter { slot in
             switch slot.scope {
             case .task:
                 return slot.taskId == taskId
             case .project:
-                return projectId != nil && !projectId!.isEmpty && slot.projectId == projectId
+                guard let sp = slot.projectId, !sp.isEmpty else { return false }
+                return allowedProjects.contains(sp)
             case .global:
                 return false
             }

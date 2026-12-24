@@ -47,10 +47,17 @@ enum ProjectCommands {
             }
 
         case "context":
-            let context = try env.projects.projectContext(parsed.requirePositional(2, label: "ref"))
+            let context = try env.projectContext(parsed.requirePositional(2, label: "ref"))
             if parsed.jsonOutput { return try CLIOutput.printJSON(context) }
             print("# \(context.name) (`\(context.slug)`)\n\n\(context.description)")
             if !context.aliases.isEmpty { print("Aliases: \(context.aliases.joined(separator: ", "))") }
+            if !context.stewardTasks.isEmpty {
+                print("\n## Project Stewards (\(context.stewardTasks.count))")
+                for st in context.stewardTasks {
+                    let roleNote = st.isPrimaryProject ? "" : " (secondary)"
+                    print("- \(st.id) [\(st.status.rawValue)] \(st.title)\(roleNote)")
+                }
+            }
             print("\n## Repositories (\(context.repositories.count))")
             for repo in context.repositories {
                 print("- \(repo.name) (`\(repo.slug)`): `\(repo.path)`\(repo.exists ? "" : " **unavailable**")")

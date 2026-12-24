@@ -96,7 +96,11 @@ public actor ACPStreamSession: AgentStreamDriver {
     private var unmatchedSidebandResults: [(callId: String, toolName: String, isError: Bool, resultJson: String, at: Date)] = []
     private var queuedFollowUps: [QueuedFollowUp] = []
     private var isAutoWakeTurn = false
-    private var toolCallsInCurrentTurn = 0
+    private var isAutoWakeGraceTurn = false
+    private var inExternalToolWave = false
+    private var lastExternalToolCompletedAt: ContinuousClock.Instant?
+    private var explorationTurnsInCurrentWake = 0
+    private var externalToolCallsInCurrentWake = 0
     private var autoWakeLimitCancelled = false
 
     public init(
@@ -728,7 +732,11 @@ public actor ACPStreamSession: AgentStreamDriver {
         pendingToolCallOrder.removeAll()
         sidebandHandledCallIds.removeAll()
         isAutoWakeTurn = message.hasPrefix("[PiTask Inbox Auto-Wake]")
-        toolCallsInCurrentTurn = 0
+        isAutoWakeGraceTurn = false
+        inExternalToolWave = false
+        lastExternalToolCompletedAt = nil
+        explorationTurnsInCurrentWake = 0
+        externalToolCallsInCurrentWake = 0
         autoWakeLimitCancelled = false
 
         return contentBlocks
@@ -766,7 +774,69 @@ public actor ACPStreamSession: AgentStreamDriver {
 
                 await onEvent(.turnEnded(taskId: taskId, projectId: projectId))
 
-                if stopReason == "cancelled" && !autoWakeLimitCancelled {
+                if autoWakeLimitCancelled {
+                    autoWakeLimitCancelled = false
+                    if isAutoWakeTurn && !isAutoWakeGraceTurn {
+                        isAutoWakeTurn = false
+                        isAutoWakeGraceTurn = true
+                        inExternalToolWave = false
+                        let visibleNotice = "[PiTask 自动唤醒已达探索轮次上限（\(autoWakeMaxTurns) 轮）：已停止外部探测，进入结构化记账收尾]"
+                        let gracePrompt = """
+                        \(visibleNotice)
+                        External file, search, and shell tools are now closed for this auto-wake run (limit: \(autoWakeMaxTurns) exploration turns). Do NOT invoke any non-PiTask tools. Using only facts already inspected, immediately persist your triage/conclusions via `pitask_scoped` tools (`pitask_add_milestone` / `pitask_update_milestone` / `pitask_add_checkpoint` / `pitask_ack_inbox`, plus any required `pitask_send_inbox` receipt) and write a concise summary.
+                        """
+                        let graceEntryId = "usr-grace-\(UUID().uuidString.prefix(8))"
+                        let ts = ISO8601Clock.nowString()
+                        try? segmentStore.appendACPEvent(
+                            to: segment,
+                            kind: "user_message",
+                            id: graceEntryId,
+                            payload: ["text": .string(visibleNotice)],
+                            timestamp: ts
+                        )
+                        await onEvent(.messageCompleted(
+                            taskId: taskId,
+                            role: "user",
+                            text: visibleNotice,
+                            thinking: "",
+                            images: [],
+                            usage: nil
+                        ))
+                        turnTextBuffer = ""
+                        turnThinkingBuffer = ""
+                        activeToolNames.removeAll()
+                        activeToolSummaries.removeAll()
+                        pendingToolCallIds.removeAll()
+                        pendingToolCallOrder.removeAll()
+                        sidebandHandledCallIds.removeAll()
+                        nextBlocks = [.object(["type": .string("text"), "text": .string(gracePrompt)])]
+                        continue
+                    } else {
+                        isAutoWakeGraceTurn = false
+                        if lastFinalText.isEmpty {
+                            let capNote = "自动唤醒轮已达探索步数上限（\(autoWakeMaxTurns) 轮），已停止外部探测工具调用，等待人工检视。"
+                            let noteId = "asst-cap-\(UUID().uuidString.prefix(8))"
+                            let ts = ISO8601Clock.nowString()
+                            try? segmentStore.appendACPEvent(
+                                to: segment,
+                                kind: "assistant_message",
+                                id: noteId,
+                                payload: ["text": .string(capNote), "thinking": .string("")],
+                                timestamp: ts
+                            )
+                            await onEvent(.messageCompleted(
+                                taskId: taskId,
+                                role: "assistant",
+                                text: capNote,
+                                thinking: "",
+                                usage: nil
+                            ))
+                            lastAssistantText = capNote
+                            lastFinalText = capNote
+                        }
+                    }
+                } else if stopReason == "cancelled" {
+                    isAutoWakeGraceTurn = false
                     let hadQueued = !queuedFollowUps.isEmpty
                     queuedFollowUps.removeAll()
                     if hadQueued {
@@ -775,6 +845,8 @@ public actor ACPStreamSession: AgentStreamDriver {
                     await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: nil))
                     await setStatus(.idle)
                     return
+                } else {
+                    isAutoWakeGraceTurn = false
                 }
 
                 if !queuedFollowUps.isEmpty {
@@ -870,6 +942,15 @@ public actor ACPStreamSession: AgentStreamDriver {
             "params": .object(["sessionId": .string(sessionId)]),
         ]))
         return PiRPCResponse(id: nil, command: "abort", success: true)
+    }
+
+    private func cancelCurrentTurnOnly() {
+        guard let sessionId = acpSessionId else { return }
+        try? sendJSONLine(.object([
+            "jsonrpc": .string("2.0"),
+            "method": .string("session/cancel"),
+            "params": .object(["sessionId": .string(sessionId)]),
+        ]))
     }
 
     public func getState() async throws -> PiRPCResponse {
@@ -1317,12 +1398,14 @@ public actor ACPStreamSession: AgentStreamDriver {
         switch kind {
         case "agent_message_chunk":
             if let text = extractContentText(updateObj["content"]), !text.isEmpty {
+                inExternalToolWave = false
                 turnTextBuffer.append(text)
                 await deltaCoalescer?.appendText(text)
             }
 
         case "agent_thought_chunk":
             if let text = extractContentText(updateObj["content"]), !text.isEmpty {
+                inExternalToolWave = false
                 turnThinkingBuffer.append(text)
                 await deltaCoalescer?.appendThinking(text)
             }
@@ -1336,12 +1419,35 @@ public actor ACPStreamSession: AgentStreamDriver {
             let rawTitle = stringField(updateObj, "title") ?? stringField(updateObj, "kind") ?? "tool"
             let normalized = Self.normalizeToolName(rawTitle)
 
-            // Enforce step circuit breaker on auto-wake turns
-            toolCallsInCurrentTurn += 1
-            if isAutoWakeTurn, autoWakeMaxTurns > 0, toolCallsInCurrentTurn > autoWakeMaxTurns, !autoWakeLimitCancelled {
-                autoWakeLimitCancelled = true
-                _ = try? await abort()
-                return
+            // Enforce exploration-turn budget on auto-wake runs (parallel batches count as 1 turn;
+            // first-party pitask_* bookkeeping tools are always permitted so conclusions can be persisted).
+            if !normalized.isPiTaskTool {
+                if isAutoWakeGraceTurn {
+                    if !autoWakeLimitCancelled {
+                        autoWakeLimitCancelled = true
+                        cancelCurrentTurnOnly()
+                    }
+                    return
+                }
+                if isAutoWakeTurn, autoWakeMaxTurns > 0 {
+                    externalToolCallsInCurrentWake += 1
+                    let elapsedNewWave: Bool = {
+                        guard pendingToolCallIds.isEmpty, let lastDone = lastExternalToolCompletedAt else { return false }
+                        return (ContinuousClock.now - lastDone) >= .milliseconds(400)
+                    }()
+                    if !inExternalToolWave || elapsedNewWave {
+                        inExternalToolWave = true
+                        explorationTurnsInCurrentWake += 1
+                    }
+                    let hardToolCap = max(autoWakeMaxTurns * 8, 120)
+                    if (explorationTurnsInCurrentWake > autoWakeMaxTurns || externalToolCallsInCurrentWake > hardToolCap),
+                       !autoWakeLimitCancelled
+                    {
+                        autoWakeLimitCancelled = true
+                        cancelCurrentTurnOnly()
+                        return
+                    }
+                }
             }
 
             activeToolNames[callId] = normalized.displayName
@@ -1626,6 +1732,9 @@ public actor ACPStreamSession: AgentStreamDriver {
     ) async {
         pendingToolCallIds.remove(callId)
         pendingToolCallOrder.removeAll { $0 == callId }
+        if !isPiTaskTool && pendingToolCallIds.isEmpty {
+            lastExternalToolCompletedAt = ContinuousClock.now
+        }
 
         // If MCP sideband already delivered the rich JSON capsule and persisted `mcp_tool_result`,
         // do NOT overwrite it with ACP's generic "Done" or append a duplicate JSONL line.

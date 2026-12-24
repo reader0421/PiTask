@@ -4,7 +4,7 @@ import { join } from "node:path";
 export const PITASK_RULES_TEXT = [
   "## PiTask Operating Boundaries",
   "1. Artifact placement: keep task-scoped drafts, notes, logs, probe scripts, and one-off exports in the Task Dir (cwd / artifacts/). Write to a bound repository (e.g. docs/, AGENTS.md, specs/ADRs) only for finalized, long-lived project truths, without keeping duplicate copies in the Task Dir.",
-  "2. Progress discipline — treat milestones and checkpoints as distinct tiers: use `pitask_milestone` for concrete deliverable DAG stages & outcome notes (batch-create upfront via `milestones: [...]` with `depends_on` for multi-step tasks, never vague labels like 'Research'/'Coding'; keep the active stage `active`, and update `status`/`note`/`depends_on` at real stage transitions — optionally with inline `checkpoint_summary` & `ack_inbox_ids`); use `pitask_checkpoint` only for step/diagnostic heartbeats within a stage; persist actionable follow-ups/tables via `pitask_todo` and `pitask_list`.",
+  "2. Progress tracking scales with the task: quick or single-step work needs no milestones. For genuinely multi-stage work, record concrete deliverable stages via `pitask_milestone` (batch `milestones: [...]` with `depends_on`; avoid vague labels like 'Research'/'Coding'), keep the current stage `active`, and update `status`/`note` at real stage transitions (inline `checkpoint_summary`/`ack_inbox_ids` allowed). Use `pitask_checkpoint` for in-stage heartbeats and `pitask_todo`/`pitask_list` for actionable follow-ups or tables. Bookkeeping serves the work: revise or skip planned stages freely when findings change the approach.",
   "3. Spawn a persistent child task via pitask_subtask_spawn only for genuinely independent or parallelizable sub-goals.",
   "4. Use 0-Token scheduled shell jobs via pitask_job for recurring/delayed checks, and managed stdout streams via pitask_log(action='create') for live-tailed background scripts.",
   "5. Read a bound repository's AGENTS.md once per segment before modifying code or running commands in that repository.",
@@ -83,20 +83,29 @@ export function formatBoundTaskProjects(index: ProjectRow[] | null, extraRefs: s
 }
 
 export function formatIdentitySection(brief: any): string {
-  const repos = (brief.project?.repositories || [])
-    .map((r: any) => {
+  const formatRepoList = (list: any[], prefixSlug?: string) =>
+    (list || []).map((r: any) => {
       const agentsPath = r.path ? join(r.path, "AGENTS.md") : "";
       const agentsHint = agentsPath && existsSync(agentsPath) ? ` · conventions: ${agentsPath}` : "";
-      return `- ${r.slug} (${r.name}): ${r.path}${agentsHint}`;
-    })
-    .join("\n") || "- No bound repositories";
+      const slugLabel = prefixSlug ? `${prefixSlug}/${r.slug}` : r.slug;
+      return `- ${slugLabel} (${r.name}): ${r.path}${agentsHint}`;
+    });
+
+  const primaryRepos = formatRepoList(brief.project?.repositories || []);
+  const secondaryProjects = Array.isArray(brief.secondary_projects) ? brief.secondary_projects : [];
+  const secondaryRepos = secondaryProjects.flatMap((sp: any) => formatRepoList(sp.repositories || [], sp.slug));
+  const allRepos = [...primaryRepos, ...secondaryRepos].join("\n") || "- No bound repositories";
+  const kindTag = brief.task?.kind === "steward" ? " | Kind: steward (Resident Project Coordinator)" : "";
+  const secNames = secondaryProjects.length > 0
+    ? ` + Secondary: ${secondaryProjects.map((sp: any) => `${sp.name} (${sp.slug})`).join(", ")}`
+    : "";
 
   return [
     `# PiTask Structured Context (${brief.task.id}: ${brief.task.title})`,
     `- Task Dir (cwd): ${brief.task_dir}`,
-    `- Status: ${brief.task.status} | Parent: ${brief.parent?.id || "none"}`,
-    `- Project: ${brief.project ? `${brief.project.name} (${brief.project.slug})` : "none"}`,
-    `## Bound Repositories\n${repos}`,
+    `- Status: ${brief.task.status}${kindTag} | Parent: ${brief.parent?.id || "none"}`,
+    `- Project: ${brief.project ? `${brief.project.name} (${brief.project.slug})${secNames}` : "none"}`,
+    `## Bound Repositories\n${allRepos}`,
   ].join("\n");
 }
 
@@ -114,7 +123,7 @@ export function formatProgressSection(brief: any): string {
           return `- ${m.id} [${m.status}]${ready}${blocked} ${m.title}${noteSnippet}`;
         })
         .join("\n")
-    : "- (0 defined — for multi-step work, batch-define concrete deliverable milestones with depends_on via pitask_milestone(action='add', milestones=[...]) and mark the current stage active.)";
+    : "- (none — optional; add via pitask_milestone only if the work proves multi-stage)";
 
   const indexLines: string[] = [];
   const checkpoints = Array.isArray(brief.recent_checkpoints) ? brief.recent_checkpoints : [];
@@ -161,6 +170,9 @@ export function formatSecretsSection(brief: any): string | null {
   return `## Available Ephemeral Secret Slots (use pitask_secret_exec; never ask user to paste secrets in chat)\n${lines}`;
 }
 
+export const HANDOFF_HINT =
+  "_Starting hint written by the previous segment, not an order: verify it against the current task/repository state and change course if it no longer holds._";
+
 export function formatHandoffSection(brief: any): string | null {
   const h = brief.last_handoff;
   if (h && typeof h === "object") {
@@ -177,11 +189,11 @@ export function formatHandoffSection(brief: any): string | null {
       lines.push(`- Key refs: ${h.key_refs.join(", ")}`);
     }
     if (lines.length > 0) {
-      return `## Previous Segment Handoff\n${lines.join("\n")}`;
+      return `## Previous Segment Handoff\n${HANDOFF_HINT}\n${lines.join("\n")}`;
     }
   }
   const note = typeof brief.last_handoff_note === "string" ? brief.last_handoff_note.trim() : "";
   if (!note) return null;
   const suffix = brief.last_handoff_source === "fallback" ? " (fallback excerpt)" : "";
-  return `## Previous Segment Handoff${suffix}\n${note}`;
+  return `## Previous Segment Handoff${suffix}\n${HANDOFF_HINT}\n${note}`;
 }

@@ -486,17 +486,22 @@ public final class PiTaskAppState {
         title: String,
         parentId: String? = nil,
         projectId: String = "",
+        secondaryProjectIds: [String] = [],
+        kind: TaskKind = .standard,
         status: TaskStatus = .active,
         goal: String = "",
         launch: TaskLaunchOptions = .init()
     ) -> String? {
         do {
             let projSlug = projectId.isEmpty ? nil : (try? env.projects.find(projectId))?.slug
+            let effectiveKind: TaskKind = (parentId == nil || parentId?.isEmpty == true) ? kind : .standard
             let task = try env.tasks.createTask(
                 title: title,
                 parentId: parentId,
                 projectId: projectId,
+                secondaryProjectIds: secondaryProjectIds,
                 projectSlug: projSlug,
+                kind: effectiveKind,
                 status: status,
                 goal: goal, launch: launch
             )
@@ -547,6 +552,24 @@ public final class PiTaskAppState {
     public func updateTaskProject(taskId: String, projectId: String) {
         do {
             _ = try env.tasks.updateTask(taskId, projectId: projectId)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func updateTaskSecondaryProjects(taskId: String, secondaryProjectIds: [String]) {
+        do {
+            _ = try env.tasks.updateTask(taskId, secondaryProjectIds: secondaryProjectIds)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    public func updateTaskKind(taskId: String, kind: TaskKind) {
+        do {
+            _ = try env.tasks.updateTask(taskId, kind: kind)
             reloadAll()
         } catch {
             errorBanner = error.localizedDescription

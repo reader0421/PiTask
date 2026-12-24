@@ -271,6 +271,13 @@ test('later formal auto-wake guards repository writes, allows read-only inspecti
   assert.equal((await events.tool_call({ toolName: 'bash', input: { command: 'docker run --rm alpine sh' } }, { hasUI: false })).block, true);
   assert.equal((await events.tool_call({ toolName: 'bash', input: { command: 'my-ro-cli log && ssh prod' } }, { hasUI: false })).block, true);
   assert.equal((await events.tool_call({ toolName: 'bash', input: { command: 'my-ro-cli log > /second/leak' } }, { hasUI: false })).block, true);
+  // Extended heuristics: in-place edits, extra git mutations, publishing; read-only lookalikes stay open
+  for (const command of ['sed -i "" s/a/b/ main.js', 'perl -pi -e s/a/b/ x', 'git stash', 'git merge dev', 'git branch -D old', 'npm publish', 'gh pr merge 3']) {
+    assert.equal((await events.tool_call({ toolName: 'bash', input: { command } }, { hasUI: false })).block, true, command);
+  }
+  for (const command of ['sed -n 1,20p main.js', 'git status && git log -3', 'git branch -a', 'grep -in todo main.js']) {
+    assert.equal(await events.tool_call({ toolName: 'bash', input: { command } }, { hasUI: false }), undefined, command);
+  }
 
   // Advance turns and verify transient remaining-turn clock signal + graceful bookkeeping allowlist at limit
   await events.turn_end(); // turn 1 -> 2 remaining

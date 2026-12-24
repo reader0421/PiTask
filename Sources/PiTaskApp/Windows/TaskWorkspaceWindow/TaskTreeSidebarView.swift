@@ -22,17 +22,21 @@ struct TaskTreeSidebarView: View {
     @Bindable var appState: PiTaskAppState
 
     @AppStorage(TaskTreeDisplayMode.storageKey) private var displayModeRaw: String = TaskTreeDisplayMode.compact.rawValue
+    @AppStorage("pitask.sidebar.stewardsExpanded") private var stewardsExpanded: Bool = true
+    @AppStorage("pitask.sidebar.tasksExpanded") private var standardTasksExpanded: Bool = true
     @State private var searchText = ""
     @State private var selectedStatuses: Set<TaskStatus> = [.active, .todo]
     @State private var needsReviewOnly = false
     @State private var expandedTaskIDs: Set<String> = []
     @State private var showNewTaskSheet = false
     @State private var newTaskParentId: String?
+    @State private var newTaskDefaultKind: TaskKind = .standard
     @State private var renamingTask: TaskRecord?
     @State private var renameTaskTitleDraft = ""
     @State private var reparentingTask: TaskRecord?
     @State private var draggingTaskId: String?
     @State private var draggingParentId: String?
+    @State private var draggingTaskKind: TaskKind?
     @State private var dropTarget: TaskDropTarget?
 
     private var displayMode: TaskTreeDisplayMode {
@@ -182,6 +186,7 @@ struct TaskTreeSidebarView: View {
                 .fixedSize()
                 Button {
                     newTaskParentId = nil
+                    newTaskDefaultKind = .standard
                     showNewTaskSheet = true
                 } label: {
                     Label(L10n.catalog("New Task"), systemImage: "plus")
@@ -283,38 +288,33 @@ struct TaskTreeSidebarView: View {
                 )
             } else {
                 ScrollView {
+                    let stewardNodes = tree.filter { $0.task.kind == .steward }
+                    let standardNodes = tree.filter { $0.task.kind != .steward }
+                    let autoRevealSections = !query.isEmpty || needsReviewOnly
                     LazyVStack(alignment: .leading, spacing: displayMode == .compact ? 4 : 3) {
                         if !visibleSessions.isEmpty {
                             TemporarySessionSidebar(appState: appState, sessions: visibleSessions,
-                                                    revealMatches: !query.isEmpty || needsReviewOnly)
+                                                    revealMatches: autoRevealSections)
                         }
-                        let rootSiblingIds = tree.map(\.task.id)
-                        ForEach(tree) { node in
-                            WorkbenchStyleTaskTreeRow(
-                                node: node,
-                                depth: 0,
-                                siblingIds: rootSiblingIds,
-                                displayMode: displayMode,
-                                appState: appState,
-                                expandedTaskIDs: $expandedTaskIDs,
-                                draggingTaskId: $draggingTaskId,
-                                draggingParentId: $draggingParentId,
-                                dropTarget: $dropTarget,
-                                onSelectTask: { taskId in
-                                    appState.selectedTaskId = taskId
-                                },
-                                onCreateSubtask: { parentId in
-                                    newTaskParentId = parentId
-                                    showNewTaskSheet = true
-                                },
-                                onRenameTask: { task in
-                                    renamingTask = task
-                                    renameTaskTitleDraft = task.title
-                                },
-                                onReparentTask: { task in
-                                    reparentingTask = task
+                        if !stewardNodes.isEmpty {
+                            stewardSectionHeader(nodes: stewardNodes, forceExpanded: autoRevealSections)
+                            if stewardsExpanded || autoRevealSections {
+                                let stewardSiblingIds = stewardNodes.map(\.task.id)
+                                ForEach(stewardNodes) { node in
+                                    taskTreeRow(node: node, siblingIds: stewardSiblingIds)
                                 }
-                            )
+                            }
+                        }
+                        if !standardNodes.isEmpty {
+                            if !stewardNodes.isEmpty {
+                                standardTasksSectionHeader(nodes: standardNodes, forceExpanded: autoRevealSections)
+                            }
+                            if stewardNodes.isEmpty || standardTasksExpanded || autoRevealSections {
+                                let standardSiblingIds = standardNodes.map(\.task.id)
+                                ForEach(standardNodes) { node in
+                                    taskTreeRow(node: node, siblingIds: standardSiblingIds)
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 6)
@@ -334,6 +334,7 @@ struct TaskTreeSidebarView: View {
             CreateTaskSheetView(
                 appState: appState,
                 defaultParentId: newTaskParentId,
+                defaultKind: newTaskDefaultKind,
                 isPresented: $showNewTaskSheet
             ) { newTaskId, initialStatus in
                 selectedStatuses.insert(initialStatus)
@@ -472,6 +473,150 @@ struct TaskTreeSidebarView: View {
         case .archived: return .secondary
         }
     }
+
+    private func subtreeNeedsAttention(_ nodes: [TaskTreeNode]) -> Bool {
+        for node in nodes {
+            let st = appState.streamStatusByTask[node.task.id] ?? .stopped
+            if st == .waitingInput || appState.taskAttentionByTask[node.task.id] != nil || node.unreadInboxCount > 0 {
+                return true
+            }
+            if subtreeNeedsAttention(node.children) { return true }
+        }
+        return false
+    }
+
+    @ViewBuilder
+    private func stewardSectionHeader(nodes: [TaskTreeNode], forceExpanded: Bool) -> some View {
+        let isOpen = stewardsExpanded || forceExpanded
+        let hasAttention = subtreeNeedsAttention(nodes)
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    stewardsExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 14, height: 14)
+                    Image(systemName: "shield.lefthalf.filled")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(PiTaskTheme.accent)
+                    Text(L10n.t("常驻主控", "Project Stewards"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("\(nodes.count)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 0.5)
+                        .background(PiTaskTheme.inputBackground, in: Capsule())
+                    Spacer(minLength: 4)
+                    if !isOpen && hasAttention {
+                        Circle()
+                            .fill(PiTaskTheme.warnColor)
+                            .frame(width: 7, height: 7)
+                            .help(L10n.t("有常驻主控或其子任务待你处理", "A project steward or its subtask needs attention"))
+                    }
+                }
+                .padding(.vertical, 5)
+                .padding(.leading, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                newTaskParentId = nil
+                newTaskDefaultKind = .steward
+                showNewTaskSheet = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 4)
+            .help(L10n.t("新建常驻主控", "New Project Steward"))
+        }
+    }
+
+    @ViewBuilder
+    private func standardTasksSectionHeader(nodes: [TaskTreeNode], forceExpanded: Bool) -> some View {
+        let isOpen = standardTasksExpanded || forceExpanded
+        let hasAttention = subtreeNeedsAttention(nodes)
+        Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                standardTasksExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 14, height: 14)
+                Image(systemName: "checklist")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text(L10n.t("任务", "Tasks"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text("\(nodes.count)")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 0.5)
+                    .background(PiTaskTheme.inputBackground, in: Capsule())
+                Spacer(minLength: 4)
+                if !isOpen && hasAttention {
+                    Circle()
+                        .fill(PiTaskTheme.warnColor)
+                        .frame(width: 7, height: 7)
+                        .help(L10n.t("有任务待你处理", "A task needs your review"))
+                }
+            }
+            .padding(.vertical, 5)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 3)
+    }
+
+    private func taskTreeRow(node: TaskTreeNode, siblingIds: [String]) -> some View {
+        WorkbenchStyleTaskTreeRow(
+            node: node,
+            depth: 0,
+            siblingIds: siblingIds,
+            displayMode: displayMode,
+            appState: appState,
+            expandedTaskIDs: $expandedTaskIDs,
+            draggingTaskId: $draggingTaskId,
+            draggingParentId: $draggingParentId,
+            draggingTaskKind: $draggingTaskKind,
+            dropTarget: $dropTarget,
+            onSelectTask: { taskId in
+                appState.selectedTaskId = taskId
+            },
+            onCreateSubtask: { parentId in
+                newTaskParentId = parentId
+                newTaskDefaultKind = .standard
+                showNewTaskSheet = true
+            },
+            onRenameTask: { task in
+                renamingTask = task
+                renameTaskTitleDraft = task.title
+            },
+            onReparentTask: { task in
+                reparentingTask = task
+            }
+        )
+    }
 }
 
 // MARK: - Task Tree Row (Full-Height Expand Hit Zone + Rich Indicators + Context Menu)
@@ -486,6 +631,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
     @Binding var expandedTaskIDs: Set<String>
     @Binding var draggingTaskId: String?
     @Binding var draggingParentId: String?
+    @Binding var draggingTaskKind: TaskKind?
     @Binding var dropTarget: TaskDropTarget?
     let onSelectTask: (String) -> Void
     let onCreateSubtask: (String) -> Void
@@ -572,6 +718,11 @@ private struct WorkbenchStyleTaskTreeRow: View {
                     HStack(spacing: 6) {
                         if isLiveStreamActive {
                             StreamStatusDot(status: streamStatus)
+                        } else if node.task.kind == .steward {
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(leadingDotColor)
+                                .frame(width: 13, height: 13)
                         } else {
                             Circle()
                                 .fill(leadingDotColor)
@@ -785,6 +936,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
             .onDrag {
                 draggingTaskId = node.task.id
                 draggingParentId = normalizedParentId
+                draggingTaskKind = node.task.kind
                 return NSItemProvider(object: node.task.id as NSString)
             }
             .onDrop(
@@ -792,9 +944,11 @@ private struct WorkbenchStyleTaskTreeRow: View {
                 delegate: TaskRowDropDelegate(
                     targetTaskId: node.task.id,
                     targetParentId: normalizedParentId,
+                    targetTaskKind: node.task.kind,
                     rowHeight: rowHeight,
                     draggingTaskId: $draggingTaskId,
                     draggingParentId: $draggingParentId,
+                    draggingTaskKind: $draggingTaskKind,
                     dropTarget: $dropTarget
                 ) { sourceId, targetId, insertAfter in
                     withAnimation(.easeOut(duration: 0.14)) {
@@ -823,13 +977,26 @@ private struct WorkbenchStyleTaskTreeRow: View {
                 Button(L10n.t("新建子任务…", "Add Subtask…")) {
                     onCreateSubtask(node.task.id)
                 }
+                if normalizedParentId == nil {
+                    if node.task.kind == .steward {
+                        Button(L10n.t("转为普通任务", "Convert to Standard Task")) {
+                            appState.updateTaskKind(taskId: node.task.id, kind: .standard)
+                        }
+                    } else {
+                        Button(L10n.t("设为常驻主控", "Set as Project Steward")) {
+                            appState.updateTaskKind(taskId: node.task.id, kind: .steward)
+                        }
+                    }
+                }
                 if let pid = node.task.parentId, !pid.isEmpty {
                     Button(L10n.t("设为独立根任务", "Promote to Root Task")) {
                         _ = appState.updateTaskParent(taskId: node.task.id, parentId: nil)
                     }
                 }
-                Button(L10n.t("移动到父任务…", "Move to Parent Task…")) {
-                    onReparentTask(node.task)
+                if node.task.kind != .steward {
+                    Button(L10n.t("移动到父任务…", "Move to Parent Task…")) {
+                        onReparentTask(node.task)
+                    }
                 }
                 Divider()
                 if let idx = siblingIds.firstIndex(of: node.task.id) {
@@ -873,6 +1040,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
                         expandedTaskIDs: $expandedTaskIDs,
                         draggingTaskId: $draggingTaskId,
                         draggingParentId: $draggingParentId,
+                        draggingTaskKind: $draggingTaskKind,
                         dropTarget: $dropTarget,
                         onSelectTask: onSelectTask,
                         onCreateSubtask: onCreateSubtask,
@@ -933,6 +1101,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
 private struct CreateTaskSheetView: View {
     @Bindable var appState: PiTaskAppState
     let defaultParentId: String?
+    let defaultKind: TaskKind
     @Binding var isPresented: Bool
     var onCreated: ((String, TaskStatus) -> Void)? = nil
 
@@ -940,6 +1109,8 @@ private struct CreateTaskSheetView: View {
     @State private var goal = ""
     @State private var parentId = ""
     @State private var selectedProjectId = ""
+    @State private var secondaryProjectIds: Set<String> = []
+    @State private var kind: TaskKind = .standard
     @State private var status: TaskStatus = .active
     @State private var selectedRuntime: AgentRuntimeKind = .pi
     @State private var modelChoice = ""
@@ -1039,7 +1210,11 @@ private struct CreateTaskSheetView: View {
             HStack {
                 HStack(spacing: 8) {
                     PiTaskModuleIconBadge(.task, size: 26)
-                    Text(parentId.isEmpty ? L10n.t("新建任务", "New Task") : L10n.t("新建子任务 · \(parentId)", "New Subtask · \(parentId)"))
+                    Text(
+                        !parentId.isEmpty
+                            ? L10n.t("新建子任务 · \(parentId)", "New Subtask · \(parentId)")
+                            : (kind == .steward ? L10n.t("新建常驻主控", "New Project Steward") : L10n.t("新建任务", "New Task"))
+                    )
                         .font(.system(size: 15, weight: .semibold))
                 }
                 Spacer()
@@ -1057,6 +1232,19 @@ private struct CreateTaskSheetView: View {
 
             PiTaskFormField(L10n.t("任务标题", "Task Title")) {
                 PiTaskTextField(L10n.t("例如：支付回调链路异常排查与补偿", "e.g. Payment callback retry investigation"), text: $title)
+            }
+
+            if parentId.isEmpty {
+                PiTaskFormField(L10n.t("任务类型", "Task Type")) {
+                    PiTaskSegmentedBar(
+                        selection: $kind,
+                        items: [
+                            PiTaskSegmentedItem(TaskKind.standard, title: L10n.t("普通任务", "Standard Task")),
+                            PiTaskSegmentedItem(TaskKind.steward, title: L10n.t("常驻主控", "Project Steward")),
+                        ],
+                        compact: true
+                    )
+                }
             }
 
             HStack(spacing: 12) {
@@ -1084,16 +1272,62 @@ private struct CreateTaskSheetView: View {
                     )
                 }
             }
+            .onChange(of: selectedProjectId) { _, newPrimary in
+                secondaryProjectIds.remove(newPrimary)
+            }
 
-            PiTaskFormField(L10n.t("归属父任务（可选）", "Parent Task (Optional)")) {
-                TaskPickerButton(
-                    selection: $parentId,
-                    tasks: appState.allTasks,
-                    projects: appState.projects,
-                    noneLabel: L10n.t("无（根任务）", "None (Root Task)"),
-                    icon: "checklist",
-                    defaultProjectFilter: selectedProjectId
-                )
+            if !selectedProjectId.isEmpty && (kind == .steward || !secondaryProjectIds.isEmpty) {
+                let candidateProjects = appState.projects.filter { !$0.archived && $0.id != selectedProjectId }
+                if !candidateProjects.isEmpty {
+                    PiTaskFormField(L10n.t("兼管项目（可选，用于新旧多项目合管）", "Secondary Managed Projects (Optional)")) {
+                        Menu {
+                            ForEach(candidateProjects) { proj in
+                                Button {
+                                    if secondaryProjectIds.contains(proj.id) {
+                                        secondaryProjectIds.remove(proj.id)
+                                    } else {
+                                        secondaryProjectIds.insert(proj.id)
+                                    }
+                                } label: {
+                                    Label(proj.name, systemImage: secondaryProjectIds.contains(proj.id) ? "checkmark.circle.fill" : "circle")
+                                }
+                            }
+                        } label: {
+                            let names = candidateProjects.filter { secondaryProjectIds.contains($0.id) }.map(\.name)
+                            HStack(spacing: 6) {
+                                Image(systemName: "folder.badge.plus")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Text(names.isEmpty ? L10n.t("未选择兼管项目", "None") : names.joined(separator: "、"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(names.isEmpty ? .secondary : .primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(PiTaskTheme.strongBorder, lineWidth: 1))
+                        }
+                        .menuStyle(.borderlessButton)
+                    }
+                }
+            }
+
+            if kind != .steward {
+                PiTaskFormField(L10n.t("归属父任务（可选）", "Parent Task (Optional)")) {
+                    TaskPickerButton(
+                        selection: $parentId,
+                        tasks: appState.allTasks,
+                        projects: appState.projects,
+                        noneLabel: L10n.t("无（根任务）", "None (Root Task)"),
+                        icon: "checklist",
+                        defaultProjectFilter: selectedProjectId
+                    )
+                }
             }
 
             modelControls
@@ -1116,10 +1350,14 @@ private struct CreateTaskSheetView: View {
                     .keyboardShortcut(.cancelAction)
 
                 Button {
+                    let effectiveParent = (kind == .steward || parentId.isEmpty) ? nil : parentId
+                    let orderedSecondary = appState.projects.map(\.id).filter { secondaryProjectIds.contains($0) && $0 != selectedProjectId }
                     if let createdId = appState.createTask(
                         title: title,
-                        parentId: parentId.isEmpty ? nil : parentId,
+                        parentId: effectiveParent,
                         projectId: selectedProjectId,
+                        secondaryProjectIds: orderedSecondary,
+                        kind: effectiveParent == nil ? kind : .standard,
                         status: status,
                         goal: goal, launch: launch
                     ) {
@@ -1127,7 +1365,10 @@ private struct CreateTaskSheetView: View {
                         isPresented = false
                     }
                 } label: {
-                    Label(L10n.t("创建任务", "Create Task"), systemImage: "plus")
+                    Label(
+                        kind == .steward && parentId.isEmpty ? L10n.t("创建主控", "Create Steward") : L10n.t("创建任务", "Create Task"),
+                        systemImage: "plus"
+                    )
                 }
                 .buttonStyle(PiTaskPrimaryButtonStyle(accent: PiTaskModuleAccent.task.color))
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (try? launch.arguments()) == nil)
@@ -1140,6 +1381,12 @@ private struct CreateTaskSheetView: View {
         .onAppear {
             if let defaultParentId, !defaultParentId.isEmpty {
                 parentId = defaultParentId
+                kind = .standard
+            } else {
+                kind = defaultKind
+            }
+            if case let .project(pid) = appState.projectFilter {
+                selectedProjectId = pid
             }
         }
     }
@@ -1247,15 +1494,21 @@ private struct ReparentTaskSheetView: View {
 private struct TaskRowDropDelegate: DropDelegate {
     let targetTaskId: String
     let targetParentId: String?
+    let targetTaskKind: TaskKind
     let rowHeight: CGFloat
     @Binding var draggingTaskId: String?
     @Binding var draggingParentId: String?
+    @Binding var draggingTaskKind: TaskKind?
     @Binding var dropTarget: TaskDropTarget?
     let onReorder: (_ sourceId: String, _ targetId: String, _ insertAfter: Bool) -> Void
 
     private var canAcceptDrop: Bool {
         guard let sourceId = draggingTaskId, sourceId != targetTaskId else { return false }
-        return draggingParentId == targetParentId
+        guard draggingParentId == targetParentId else { return false }
+        if targetParentId == nil {
+            return (draggingTaskKind ?? .standard) == targetTaskKind
+        }
+        return true
     }
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -1293,12 +1546,14 @@ private struct TaskRowDropDelegate: DropDelegate {
         guard let sourceId = draggingTaskId, canAcceptDrop else {
             draggingTaskId = nil
             draggingParentId = nil
+            draggingTaskKind = nil
             dropTarget = nil
             return false
         }
         let insertAfter = info.location.y >= max(12, rowHeight) * 0.5
         draggingTaskId = nil
         draggingParentId = nil
+        draggingTaskKind = nil
         dropTarget = nil
         onReorder(sourceId, targetTaskId, insertAfter)
         return true

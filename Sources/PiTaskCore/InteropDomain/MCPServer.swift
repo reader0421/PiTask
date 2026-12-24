@@ -207,7 +207,7 @@ public final class MCPServer: Sendable {
             case "pitask_project_search":
                 jsonText = try CanonicalJSON.encodeCompact(env.projects.searchProjects(requireStringArg(args, "query")))
             case "pitask_project_context":
-                jsonText = try CanonicalJSON.encodeCompact(env.projects.projectContext(requireStringArg(args, "ref")))
+                jsonText = try CanonicalJSON.encodeCompact(env.projectContext(requireStringArg(args, "ref")))
             case "pitask_project_path":
                 jsonText = try CanonicalJSON.encodeCompact(env.projects.projectPath(requireStringArg(args, "ref")))
 
@@ -231,10 +231,11 @@ public final class MCPServer: Sendable {
             case "pitask_task_search":
                 let query = (stringArg(args, "query") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let projectId = resolveOptionalProjectId(stringArg(args, "project_id"))
+                let kind = try optionalEnumArg(args, "kind", TaskKind.self)
                 let status = try optionalEnumArg(args, "status", TaskStatus.self)
                 let includeArchived = boolArg(args, "include_archived") ?? false
                 let limit = max(1, min(try intArg(args, "limit") ?? 30, 200))
-                let all = try env.tasks.listTasks(projectId: projectId, status: status)
+                let all = try env.tasks.listTasks(projectId: projectId, status: status, kind: kind)
                 let matched = all.filter { task in
                     if !includeArchived && status != .archived && task.status == .archived {
                         return false
@@ -254,6 +255,13 @@ public final class MCPServer: Sendable {
                 let parentId = stringArg(args, "parent_id")
                 let projectId = resolveOptionalProjectId(stringArg(args, "project_id")) ?? scopedTaskProjectId() ?? ""
                 let projectSlug = projectId.isEmpty ? nil : (try? env.projects.find(projectId))?.slug
+                let rawSecRefs = try stringArrayArg(args, "secondary_project_ids") ?? []
+                let secondaryIds = try rawSecRefs.compactMap { ref -> String? in
+                    let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return nil }
+                    return try env.projects.resolveProject(trimmed).id
+                }
+                let kind = try optionalEnumArg(args, "kind", TaskKind.self) ?? .standard
                 let goal = stringArg(args, "goal") ?? ""
                 let status = try optionalEnumArg(args, "status", TaskStatus.self) ?? .active
                 let wakePolicy = try optionalEnumArg(args, "wake_policy", WakePolicy.self)
@@ -262,7 +270,9 @@ public final class MCPServer: Sendable {
                     title: title,
                     parentId: parentId,
                     projectId: projectId,
+                    secondaryProjectIds: secondaryIds,
                     projectSlug: projectSlug,
+                    kind: kind,
                     status: status,
                     wakePolicy: wakePolicy,
                     goal: goal,
@@ -353,8 +363,19 @@ public final class MCPServer: Sendable {
 
             case "pitask_update_task":
                 let taskId = try resolveTaskId(stringArg(args, "task_id"))
+                let kind = try optionalEnumArg(args, "kind", TaskKind.self)
                 let status = try optionalEnumArg(args, "status", TaskStatus.self)
                 let wakePolicy = try optionalEnumArg(args, "wake_policy", WakePolicy.self)
+                let secondaryUpdate: [String]?
+                if let rawArr = try stringArrayArg(args, "secondary_project_ids") {
+                    secondaryUpdate = try rawArr.compactMap { ref -> String? in
+                        let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, trimmed.lowercased() != "none" else { return nil }
+                        return try env.projects.resolveProject(trimmed).id
+                    }
+                } else {
+                    secondaryUpdate = nil
+                }
                 let parentUpdate: String??
                 if args["parent_id"] != nil {
                     let raw = (stringArg(args, "parent_id") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -380,6 +401,8 @@ public final class MCPServer: Sendable {
                     parentId: parentUpdate,
                     milestoneId: milestoneUpdate,
                     projectId: resolveOptionalProjectId(stringArg(args, "project_id")),
+                    secondaryProjectIds: secondaryUpdate,
+                    kind: kind,
                     status: status,
                     wakePolicy: wakePolicy,
                     archiveNote: stringArg(args, "archive_note")

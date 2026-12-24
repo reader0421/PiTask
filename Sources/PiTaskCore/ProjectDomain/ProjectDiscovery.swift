@@ -54,14 +54,55 @@ public struct ProjectContext: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
+    public struct StewardTask: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let status: TaskStatus
+        public let isPrimaryProject: Bool
+
+        public init(id: String, title: String, status: TaskStatus, isPrimaryProject: Bool) {
+            self.id = id
+            self.title = title
+            self.status = status
+            self.isPrimaryProject = isPrimaryProject
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, status
+            case isPrimaryProject = "is_primary_project"
+        }
+    }
+
     public let id, slug, name, description: String
     public let aliases: [String]
     public let externalRefs: [String: String]
     public let repositories: [Repository]
+    public var stewardTasks: [StewardTask]
 
     enum CodingKeys: String, CodingKey {
         case id, slug, name, description, aliases, repositories
         case externalRefs = "external_refs"
+        case stewardTasks = "steward_tasks"
+    }
+
+    public init(
+        id: String,
+        slug: String,
+        name: String,
+        description: String,
+        aliases: [String],
+        externalRefs: [String: String],
+        repositories: [Repository],
+        stewardTasks: [StewardTask] = []
+    ) {
+        self.id = id
+        self.slug = slug
+        self.name = name
+        self.description = description
+        self.aliases = aliases
+        self.externalRefs = externalRefs
+        self.repositories = repositories
+        self.stewardTasks = stewardTasks
     }
 }
 

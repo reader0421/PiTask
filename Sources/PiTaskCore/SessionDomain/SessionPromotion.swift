@@ -25,7 +25,7 @@ extension SessionStore {
                 try transferSegments(session, to: task)
                 try retire(id)
                 try tasks.snapshots.markPending(.tasks, in: db)
-                return task
+                return try tasks.requireTask(task.id)
             }
         } catch {
             files.rollback(created)

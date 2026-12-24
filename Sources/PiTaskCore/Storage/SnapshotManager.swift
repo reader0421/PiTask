@@ -10,6 +10,7 @@ public struct TaskSnapshotItem: Codable, Sendable, Equatable {
     public var sourceSessionId: String?
     public var projectIds: [String]?
     public var projectId: String
+    public var kind: String?
     public var title: String
     public var status: String
     public var wakePolicy: String
@@ -27,6 +28,7 @@ public struct TaskSnapshotItem: Codable, Sendable, Equatable {
         case sourceSessionId = "source_session_id"
         case projectIds = "project_ids"
         case projectId = "project_id"
+        case kind
         case title
         case status
         case wakePolicy = "wake_policy"
@@ -378,7 +380,8 @@ public final class SnapshotManager: Sendable {
     private func writeTasks(from db: SQLiteDatabase) throws {
         let rows = try db.query("SELECT * FROM tasks ORDER BY id ASC;")
         let items = try rows.map { row in
-            TaskSnapshotItem(
+            let rawKind = (try? row.string("kind")) ?? TaskKind.standard.rawValue
+            return TaskSnapshotItem(
                 id: try row.string("id"),
                 parentId: try row.optionalString("parent_id"),
                 milestoneId: try row.optionalString("milestone_id"),
@@ -386,6 +389,7 @@ public final class SnapshotManager: Sendable {
                 sourceSessionId: try row.optionalString("source_session_id"),
                 projectIds: try row.string("project_ids_json") == "[]" ? nil : SessionStore.references(row),
                 projectId: try row.string("project_id"),
+                kind: rawKind == TaskKind.standard.rawValue ? nil : rawKind,
                 title: try row.string("title"),
                 status: try row.string("status"),
                 wakePolicy: try row.string("wake_policy"),

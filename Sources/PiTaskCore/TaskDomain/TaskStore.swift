@@ -24,6 +24,7 @@ public final class TaskStore: Sendable {
     public func listTasks(
         projectId: String? = nil,
         status: TaskStatus? = nil,
+        kind: TaskKind? = nil,
         parentId: String?? = nil
     ) throws -> [TaskRecord] {
         var clauses: [String] = []
@@ -32,6 +33,10 @@ public final class TaskStore: Sendable {
         if let status {
             clauses.append("status = ?")
             bindings.append(.text(status.rawValue))
+        }
+        if let kind {
+            clauses.append("kind = ?")
+            bindings.append(.text(kind.rawValue))
         }
         if let parentId {
             if let pid = parentId {
@@ -48,7 +53,24 @@ public final class TaskStore: Sendable {
         let byId = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
         return try records.compactMap { record in
             let task = try resolvingProject(record, cached: byId).task
-            return projectId == nil || task.projectId == projectId ? task : nil
+            guard let projectId else { return task }
+            if projectId.isEmpty {
+                return (task.projectId.isEmpty && task.secondaryProjectIds.isEmpty) ? task : nil
+            }
+            return task.managesProject(projectId) ? task : nil
+        }
+    }
+
+    public func findStewards(forProjectId projectId: String, includeInactive: Bool = false) throws -> [TaskRecord] {
+        guard !projectId.isEmpty else { return [] }
+        let stewards = try listTasks(projectId: projectId, kind: .steward, parentId: .some(nil))
+        let filtered = includeInactive ? stewards : stewards.filter { $0.status == .active || $0.status == .todo }
+        return filtered.sorted { lhs, rhs in
+            let lhsPrimary = (lhs.projectId == projectId)
+            let rhsPrimary = (rhs.projectId == projectId)
+            if lhsPrimary != rhsPrimary { return lhsPrimary }
+            if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+            return lhs.id < rhs.id
         }
     }
 
@@ -67,6 +89,9 @@ public final class TaskStore: Sendable {
               let owner = try cached[id] ?? storedTask(id) {
             if !owner.projectId.isEmpty {
                 task.projectId = owner.projectId
+                if task.secondaryProjectIds.isEmpty {
+                    task.secondaryProjectIds = owner.secondaryProjectIds
+                }
                 return (task, owner)
             }
             parent = owner.parentId
@@ -152,7 +177,9 @@ public final class TaskStore: Sendable {
         parentId: String? = nil,
         milestoneId: String? = nil,
         projectId: String = "",
+        secondaryProjectIds: [String] = [],
         projectSlug: String? = nil,
+        kind: TaskKind = .standard,
         status: TaskStatus = .active,
         wakePolicy: WakePolicy? = nil,
         goal: String = "",
@@ -161,8 +188,20 @@ public final class TaskStore: Sendable {
         now: Date = Date()
     ) throws -> TaskRecord {
         let task = try snapshots.mutate(.tasks, in: db) {
-            let created = try insertTask(id: customId, title: title, parentId: parentId, milestoneId: milestoneId, projectId: projectId,
-                                         status: status, wakePolicy: wakePolicy, launch: launch, sortOrder: sortOrder, now: now)
+            let created = try insertTask(
+                id: customId,
+                title: title,
+                parentId: parentId,
+                milestoneId: milestoneId,
+                projectId: projectId,
+                secondaryProjectIds: secondaryProjectIds,
+                kind: kind,
+                status: status,
+                wakePolicy: wakePolicy,
+                launch: launch,
+                sortOrder: sortOrder,
+                now: now
+            )
             try TaskScaffolder.scaffoldDirectory(paths: paths, relativePath: created.path, taskId: created.id,
                                                  title: created.title, goal: goal, projectSlug: projectSlug)
             return created
@@ -173,7 +212,8 @@ public final class TaskStore: Sendable {
     /// Caller owns the transaction, directory creation and post-commit snapshot.
     func insertTask(id customId: String? = nil, title: String, parentId: String? = nil,
                     milestoneId: String? = nil,
-                    projectId: String, status: TaskStatus = .active, wakePolicy: WakePolicy? = nil,
+                    projectId: String, secondaryProjectIds: [String] = [],
+                    kind: TaskKind = .standard, status: TaskStatus = .active, wakePolicy: WakePolicy? = nil,
                     launch: TaskLaunchOptions = .init(), sortOrder: Int = 0, now: Date = Date()) throws -> TaskRecord {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
@@ -184,6 +224,9 @@ public final class TaskStore: Sendable {
         var parentTask: TaskRecord?
         if let parentId, !parentId.isEmpty {
             parentTask = try requireTask(parentId)
+        }
+        if kind == .steward, parentTask != nil {
+            throw PiTaskError.invalidInput("A project steward task must be a root task (cannot have a parent task).")
         }
         let normalizedMilestoneId: String? = {
             guard let raw = milestoneId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
@@ -212,17 +255,20 @@ public final class TaskStore: Sendable {
             parentRelativePath: parentTask?.path
         )
         let nowStr = ISO8601Clock.nowString(date: now)
+        let encodedSecondary = try SessionStore.encoded(secondaryProjectIds, excluding: projectId)
 
         try db.execute(
             """
-            INSERT INTO tasks (id, parent_id, milestone_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, launch_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?);
+            INSERT INTO tasks (id, parent_id, milestone_id, project_id, project_ids_json, kind, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, launch_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?);
             """,
             bindings: [
                 .text(taskId),
                 parentTask.map { .text($0.id) } ?? .null,
                 normalizedMilestoneId.map(SQLiteValue.text) ?? .null,
                 .text(projectId),
+                .text(encodedSecondary),
+                .text(kind.rawValue),
                 .text(cleanTitle),
                 .text(status.rawValue),
                 .text(resolvedWake.rawValue),
@@ -243,6 +289,8 @@ public final class TaskStore: Sendable {
         parentId: String?? = nil,
         milestoneId: String?? = nil,
         projectId: String? = nil,
+        secondaryProjectIds: [String]? = nil,
+        kind: TaskKind? = nil,
         status: TaskStatus? = nil,
         wakePolicy: WakePolicy? = nil,
         archiveNote: String? = nil,
@@ -256,6 +304,8 @@ public final class TaskStore: Sendable {
                 parentId: parentId,
                 milestoneId: milestoneId,
                 projectId: projectId,
+                secondaryProjectIds: secondaryProjectIds,
+                kind: kind,
                 status: status,
                 wakePolicy: wakePolicy,
                 archiveNote: archiveNote,
@@ -297,6 +347,8 @@ public final class TaskStore: Sendable {
         parentId: String??,
         milestoneId: String?? = nil,
         projectId: String?,
+        secondaryProjectIds: [String]? = nil,
+        kind: TaskKind? = nil,
         status: TaskStatus?,
         wakePolicy: WakePolicy?,
         archiveNote: String?,
@@ -396,6 +448,20 @@ public final class TaskStore: Sendable {
         if let projectId {
             task.projectId = projectId
         }
+        if let secondaryProjectIds {
+            task.secondaryProjectIds = secondaryProjectIds
+        }
+        var seenSecondary: Set<String> = [task.projectId, ""]
+        task.secondaryProjectIds = task.secondaryProjectIds
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { seenSecondary.insert($0).inserted }
+
+        if let kind {
+            task.kind = kind
+        }
+        if task.kind == .steward, let pid = task.parentId, !pid.isEmpty {
+            throw PiTaskError.invalidInput("A project steward task must be a root task (cannot have a parent task).")
+        }
         if let status {
             task.status = status
         }
@@ -411,11 +477,12 @@ public final class TaskStore: Sendable {
 
         let nowStr = ISO8601Clock.nowString(date: now)
         task.updatedAt = nowStr
+        let encodedSecondary = try SessionStore.encoded(task.secondaryProjectIds, excluding: task.projectId)
 
         try db.execute(
             """
             UPDATE tasks
-            SET title = ?, parent_id = ?, milestone_id = ?, project_id = ?, status = ?, wake_policy = ?, archive_note = ?, sort_order = ?, updated_at = ?
+            SET title = ?, parent_id = ?, milestone_id = ?, project_id = ?, project_ids_json = ?, kind = ?, status = ?, wake_policy = ?, archive_note = ?, sort_order = ?, updated_at = ?
             WHERE id = ?;
             """,
             bindings: [
@@ -423,6 +490,8 @@ public final class TaskStore: Sendable {
                 task.parentId.map(SQLiteValue.text) ?? .null,
                 task.milestoneId.map(SQLiteValue.text) ?? .null,
                 .text(task.projectId),
+                .text(encodedSecondary),
+                .text(task.kind.rawValue),
                 .text(task.status.rawValue),
                 .text(task.wakePolicy.rawValue),
                 .text(task.archiveNote),
@@ -1269,12 +1338,22 @@ public final class TaskStore: Sendable {
     }
 
     private func decodeTask(_ row: SQLiteRow) throws -> TaskRecord {
-        TaskRecord(
+        let primaryProjectId = try row.string("project_id")
+        let secondaryIds: [String] = {
+            guard let raw = try? row.string("project_ids_json"), !raw.isEmpty, raw != "[]" else { return [] }
+            let parsed = (try? CanonicalJSON.decodeData([String].self, from: Data(raw.utf8))) ?? []
+            var seen: Set<String> = [primaryProjectId, ""]
+            return parsed.filter { seen.insert($0).inserted }
+        }()
+        let rawKind = (try? row.string("kind")) ?? TaskKind.standard.rawValue
+        return TaskRecord(
             launch: try TaskLaunchOptions.decode(row),
             id: try row.string("id"),
             parentId: try row.optionalString("parent_id"),
             milestoneId: try? row.optionalString("milestone_id"),
-            projectId: try row.string("project_id"),
+            projectId: primaryProjectId,
+            secondaryProjectIds: secondaryIds,
+            kind: TaskKind(rawValue: rawKind) ?? .standard,
             title: try row.string("title"),
             status: TaskStatus(rawValue: try row.string("status")) ?? .active,
             wakePolicy: WakePolicy(rawValue: try row.string("wake_policy")) ?? .onAttention,

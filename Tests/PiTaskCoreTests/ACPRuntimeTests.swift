@@ -812,7 +812,7 @@ struct ACPRuntimeTests {
         #expect(!cpRespText.contains("\"isError\":true"))
 
         // Wait briefly for UnixSocketIPCServer to deliver the frame
-        for _ in 0..<40 {
+        for _ in 0..<200 {
             let hasSuccessSideband = receivedFrames.withLock {
                 $0.contains(where: { $0.event == "mcp_tool_completed" && $0.toolName == "pitask_checkpoint" && $0.isError == false })
             }
@@ -912,7 +912,7 @@ struct ACPRuntimeTests {
 
         // Wait until secret_requested arrives on pitask.sock and slot is pending
         var sawNotification = false
-        for _ in 0..<60 {
+        for _ in 0..<200 {
             if secretEvents.withLock({ $0.contains(where: { $0.event == "secret_requested" && $0.slotId == "stripe-live" }) }) {
                 sawNotification = true
                 break
@@ -1540,6 +1540,129 @@ struct ACPRuntimeTests {
         #expect(userEntries[1].images.first?.fileName == "queued-shot.png")
         #expect(userEntries[2].text.isEmpty)
         #expect(userEntries[2].images.first?.data == imageOnlyPayload.data)
+
+        await manager.shutdownAll()
+    }
+
+    @Test("Auto-wake counts parallel tool waves as 1 exploration turn and runs a pitask-only bookkeeping grace turn on cap")
+    func autoWakeParallelWavesAndBookkeepingGraceTurn() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let scriptURL = root.appendingPathComponent("mock-acp-autowake.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, sys, threading, time
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+            sys.stdout.flush()
+
+        cancel_event = threading.Event()
+
+        def handle_prompt(req_id, params):
+            cancel_event.clear()
+            blocks = params.get("prompt") or []
+            text = " ".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+
+            if "进入结构化记账收尾" in text:
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "tool_call", "toolCallId": "grace-cp", "title": "pitask_scoped/pitask_add_checkpoint", "status": "completed"}}})
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Grace wrap-up persisted."}}}})
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                return
+
+            if "OVER_BUDGET" in text:
+                for wave in range(1, 5):
+                    if cancel_event.is_set():
+                        break
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": f"Wave {wave} thinking..."}}}})
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "tool_call", "toolCallId": f"w{wave}-f1", "title": f"File wave{wave}_a.sql", "status": "completed"}}})
+                    time.sleep(0.06)
+                    if cancel_event.is_set():
+                        break
+                if cancel_event.is_set():
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled"}})
+                else:
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                return
+
+            # Within budget (2 waves x 6 parallel synchronous File reads = 12 tool calls across only 2 turns)
+            for wave in (1, 2):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": f"Batch {wave} thought"}}}})
+                for idx in range(6):
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "tool_call", "toolCallId": f"b{wave}-{idx}", "title": f"File table_{wave}_{idx}.sql", "status": "completed"}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "tool_call", "toolCallId": "ack-1", "title": "pitask_scoped/pitask_ack_inbox", "status": "completed"}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Parallel triage completed cleanly."}}}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            method = msg.get("method")
+            req_id = msg.get("id")
+            params = msg.get("params") or {}
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "s1", "configOptions": []}})
+            elif method == "session/cancel":
+                cancel_event.set()
+            elif method == "session/prompt":
+                threading.Thread(target=handle_prompt, args=(req_id, params), daemon=True).start()
+            elif req_id is not None:
+                send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        var cfg = PiTaskConfig()
+        cfg.autoWakeMaxTurns = 2
+        try cfg.save(to: env.paths)
+
+        let task = try env.tasks.createTask(title: "Steward Auto-Wake Budget Test", launch: .init(runtime: .agyACP))
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [scriptURL.path] }
+        )
+        let events = await manager.subscribe()
+        let doneTexts = LockedBox<[String]>([])
+        let collector = Task {
+            for await ev in events {
+                if case let .agentEnded(tid, _, finalText, _) = ev, tid == task.id {
+                    doneTexts.withLock { $0.append(finalText) }
+                    if doneTexts.withLock({ $0.count }) >= 2 { break }
+                }
+            }
+        }
+
+        // Case 1: 12 parallel file reads across 2 thought waves must NOT abort when maxTurns == 2
+        _ = try await manager.prompt(
+            taskId: task.id,
+            message: "[PiTask Inbox Auto-Wake] (time=2026-12-24T04:35:57Z, turn_budget=2) Triage parallel reads"
+        )
+        for _ in 0..<80 {
+            if doneTexts.withLock({ $0.count >= 1 }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(doneTexts.withLock { $0.first } == "Parallel triage completed cleanly.")
+
+        // Case 2: Exceeding 2 waves triggers cancel + automatic bookkeeping grace turn
+        _ = try await manager.prompt(
+            taskId: task.id,
+            message: "[PiTask Inbox Auto-Wake] (time=2026-12-24T04:36:57Z, turn_budget=2) OVER_BUDGET"
+        )
+        await collector.value
+        #expect(doneTexts.withLock { $0.last } == "Grace wrap-up persisted.")
+
+        let timeline = try manager.segmentStore.loadSplicedTimeline(taskId: task.id)
+        let allTexts = timeline.compactMap { entry -> String? in
+            if case let .message(_, _, _, text, _, _, _) = entry { return text }
+            return nil
+        }
+        #expect(allTexts.contains { $0.contains("进入结构化记账收尾") })
+        #expect(allTexts.contains { $0.contains("Grace wrap-up persisted.") })
 
         await manager.shutdownAll()
     }

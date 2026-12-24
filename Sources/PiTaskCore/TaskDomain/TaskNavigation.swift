@@ -36,7 +36,27 @@ extension TaskStore {
 
     public func navigation(projectId: String? = nil) throws -> TaskNavigation {
         let directory = try listTasks()
-        let tasks = projectId.map { id in directory.filter { $0.projectId == id } } ?? directory
+        let tasks: [TaskRecord]
+        if let projectId {
+            if projectId.isEmpty {
+                tasks = directory.filter { $0.projectId.isEmpty && $0.secondaryProjectIds.isEmpty }
+            } else {
+                let byId = Dictionary(uniqueKeysWithValues: directory.map { ($0.id, $0) })
+                func matchesOrInheritsFromSteward(_ item: TaskRecord) -> Bool {
+                    if item.managesProject(projectId) { return true }
+                    var cursor = item.parentId
+                    var visited: Set<String> = [item.id]
+                    while let pid = cursor, !pid.isEmpty, visited.insert(pid).inserted, let parent = byId[pid] {
+                        if parent.managesProject(projectId) { return true }
+                        cursor = parent.parentId
+                    }
+                    return false
+                }
+                tasks = directory.filter(matchesOrInheritsFromSteward)
+            }
+        } else {
+            tasks = directory
+        }
         let milestoneRows = try db.query("SELECT task_id, title, status FROM milestones ORDER BY sort_order ASC, id ASC;")
         var mTotal: [String: Int] = [:]
         var mDone: [String: Int] = [:]

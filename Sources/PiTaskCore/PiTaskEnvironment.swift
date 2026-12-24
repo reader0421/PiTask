@@ -62,6 +62,21 @@ public final class PiTaskEnvironment: Sendable {
         }
         return config
     }
+
+    /// Resolves project context enriched with any active/todo resident steward tasks managing this project.
+    public func projectContext(_ ref: String) throws -> ProjectContext {
+        var context = try projects.projectContext(ref)
+        let stewards = (try? tasks.findStewards(forProjectId: context.id)) ?? []
+        context.stewardTasks = stewards.map {
+            ProjectContext.StewardTask(
+                id: $0.id,
+                title: $0.title,
+                status: $0.status,
+                isPrimaryProject: $0.projectId == context.id
+            )
+        }
+        return context
+    }
 }
 
 public struct DoctorReport: Codable, Sendable, Equatable {

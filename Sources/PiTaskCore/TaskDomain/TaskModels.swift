@@ -9,12 +9,19 @@ public enum TaskStatus: String, Codable, Sendable, CaseIterable {
     case archived
 }
 
+public enum TaskKind: String, Codable, Sendable, CaseIterable {
+    case standard
+    case steward
+}
+
 public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
     public var launch: TaskLaunchOptions? = nil
     public var id: String
     public var parentId: String?
     public var milestoneId: String? = nil
     public var projectId: String
+    public var secondaryProjectIds: [String] = []
+    public var kind: TaskKind = .standard
     public var title: String
     public var status: TaskStatus
     public var wakePolicy: WakePolicy
@@ -25,11 +32,30 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
     public var createdAt: String
     public var updatedAt: String
 
+    public var allProjectIds: [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        if !projectId.isEmpty, seen.insert(projectId).inserted {
+            out.append(projectId)
+        }
+        for pid in secondaryProjectIds where !pid.isEmpty && seen.insert(pid).inserted {
+            out.append(pid)
+        }
+        return out
+    }
+
+    public func managesProject(_ targetId: String) -> Bool {
+        guard !targetId.isEmpty else { return false }
+        return projectId == targetId || secondaryProjectIds.contains(targetId)
+    }
+
     enum CodingKeys: String, CodingKey {
         case id
         case parentId = "parent_id"
         case milestoneId = "milestone_id"
         case projectId = "project_id"
+        case secondaryProjectIds = "secondary_project_ids"
+        case kind
         case title
         case status
         case launch
@@ -48,6 +74,8 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         parentId: String?,
         milestoneId: String? = nil,
         projectId: String,
+        secondaryProjectIds: [String] = [],
+        kind: TaskKind = .standard,
         title: String,
         status: TaskStatus,
         wakePolicy: WakePolicy,
@@ -63,6 +91,8 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         self.parentId = parentId
         self.milestoneId = milestoneId
         self.projectId = projectId
+        self.secondaryProjectIds = secondaryProjectIds
+        self.kind = kind
         self.title = title
         self.status = status
         self.wakePolicy = wakePolicy
@@ -81,6 +111,8 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
         milestoneId = try c.decodeIfPresent(String.self, forKey: .milestoneId)
         projectId = try c.decode(String.self, forKey: .projectId)
+        secondaryProjectIds = try c.decodeIfPresent([String].self, forKey: .secondaryProjectIds) ?? []
+        kind = try c.decodeIfPresent(TaskKind.self, forKey: .kind) ?? .standard
         title = try c.decode(String.self, forKey: .title)
         status = try c.decode(TaskStatus.self, forKey: .status)
         wakePolicy = try c.decode(WakePolicy.self, forKey: .wakePolicy)
@@ -802,6 +834,7 @@ public struct TaskBrief: Codable, Sendable, Equatable {
     public var taskDir: String
     public var readmeExcerpt: String
     public var project: TaskBriefProjectRef?
+    public var secondaryProjects: [TaskBriefProjectRef]
     public var parent: TaskBriefRelationRef?
     public var children: [TaskBriefRelationRef]
     public var milestones: [MilestoneRecord]
@@ -821,6 +854,7 @@ public struct TaskBrief: Codable, Sendable, Equatable {
         taskDir: String,
         readmeExcerpt: String,
         project: TaskBriefProjectRef?,
+        secondaryProjects: [TaskBriefProjectRef] = [],
         parent: TaskBriefRelationRef?,
         children: [TaskBriefRelationRef],
         milestones: [MilestoneRecord],
@@ -838,6 +872,7 @@ public struct TaskBrief: Codable, Sendable, Equatable {
         self.taskDir = taskDir
         self.readmeExcerpt = readmeExcerpt
         self.project = project
+        self.secondaryProjects = secondaryProjects
         self.parent = parent
         self.children = children
         self.milestones = milestones
@@ -857,6 +892,7 @@ public struct TaskBrief: Codable, Sendable, Equatable {
         case taskDir = "task_dir"
         case readmeExcerpt = "readme_excerpt"
         case project
+        case secondaryProjects = "secondary_projects"
         case parent
         case children
         case milestones
@@ -869,5 +905,26 @@ public struct TaskBrief: Codable, Sendable, Equatable {
         case lastHandoffNote = "last_handoff_note"
         case lastHandoff = "last_handoff"
         case lastHandoffSource = "last_handoff_source"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        task = try c.decode(TaskRecord.self, forKey: .task)
+        taskDir = try c.decode(String.self, forKey: .taskDir)
+        readmeExcerpt = try c.decode(String.self, forKey: .readmeExcerpt)
+        project = try c.decodeIfPresent(TaskBriefProjectRef.self, forKey: .project)
+        secondaryProjects = try c.decodeIfPresent([TaskBriefProjectRef].self, forKey: .secondaryProjects) ?? []
+        parent = try c.decodeIfPresent(TaskBriefRelationRef.self, forKey: .parent)
+        children = try c.decode([TaskBriefRelationRef].self, forKey: .children)
+        milestones = try c.decode([MilestoneRecord].self, forKey: .milestones)
+        recentCheckpoints = try c.decode([CheckpointRecord].self, forKey: .recentCheckpoints)
+        unreadInbox = try c.decode([InboxMessage].self, forKey: .unreadInbox)
+        activeLists = try c.decode([TaskBriefListSummary].self, forKey: .activeLists)
+        openTodos = try c.decode([TodoRecord].self, forKey: .openTodos)
+        availableSecrets = try c.decode([EphemeralConfigSummary].self, forKey: .availableSecrets)
+        activeSegmentIndex = try c.decode(Int.self, forKey: .activeSegmentIndex)
+        lastHandoffNote = try c.decodeIfPresent(String.self, forKey: .lastHandoffNote)
+        lastHandoff = try c.decodeIfPresent(StructuredHandoff.self, forKey: .lastHandoff)
+        lastHandoffSource = try c.decodeIfPresent(String.self, forKey: .lastHandoffSource)
     }
 }

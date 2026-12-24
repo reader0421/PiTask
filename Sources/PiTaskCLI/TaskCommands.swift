@@ -19,14 +19,21 @@ enum TaskCommands {
                 }
                 return s
             }
-            let tasks = try env.tasks.listTasks(projectId: projectId, status: status)
+            let kind = try parsed.option("kind").map { raw -> TaskKind in
+                guard let k = TaskKind(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid task kind '\(raw)'. Expected standard or steward.")
+                }
+                return k
+            }
+            let tasks = try env.tasks.listTasks(projectId: projectId, status: status, kind: kind)
             if parsed.jsonOutput {
                 try CLIOutput.printJSON(tasks)
             } else if tasks.isEmpty {
                 print("No tasks found.")
             } else {
                 for t in tasks {
-                    print("\(t.id)\t[\(t.status.rawValue)]\t\(t.title)")
+                    let kindTag = t.kind == .steward ? " [steward]" : ""
+                    print("\(t.id)\t[\(t.status.rawValue)]\(kindTag)\t\(t.title)")
                 }
             }
 
@@ -45,9 +52,10 @@ enum TaskCommands {
                 print("No tasks found.")
             } else {
                 func render(_ node: TaskTreeNode, indent: String) {
+                    let kindTag = node.task.kind == .steward ? " [steward]" : ""
                     let ms = node.milestonesTotal > 0 ? " (\(node.milestonesDone)/\(node.milestonesTotal))" : ""
                     let inbox = node.unreadInboxCount > 0 ? " [inbox:\(node.unreadInboxCount)]" : ""
-                    print("\(indent)- \(node.task.id) [\(node.task.status.rawValue)] \(node.task.title)\(ms)\(inbox)")
+                    print("\(indent)- \(node.task.id) [\(node.task.status.rawValue)]\(kindTag) \(node.task.title)\(ms)\(inbox)")
                     for child in node.children {
                         render(child, indent: indent + "  ")
                     }
@@ -64,11 +72,15 @@ enum TaskCommands {
                 try CLIOutput.printJSON(task)
             } else {
                 print("\(task.id) · \(task.title)")
+                print("  Kind:        \(task.kind.rawValue)")
                 print("  Status:      \(task.status.rawValue)")
                 print("  Wake Policy: \(task.wakePolicy.rawValue)")
                 print("  Path:        \(env.paths.resolveRelativeDataPath(task.path).path)")
                 if let parentId = task.parentId { print("  Parent:      \(parentId)") }
                 if !task.projectId.isEmpty { print("  Project ID:  \(task.projectId)") }
+                if !task.secondaryProjectIds.isEmpty {
+                    print("  Secondary:   \(task.secondaryProjectIds.joined(separator: ", "))")
+                }
             }
 
         case "brief":
@@ -78,7 +90,7 @@ enum TaskCommands {
                 try CLIOutput.printJSON(brief)
             } else {
                 print("# Task Brief: \(brief.task.id) · \(brief.task.title)")
-                print("Status: \(brief.task.status.rawValue) | Dir: \(brief.taskDir)")
+                print("Kind: \(brief.task.kind.rawValue) | Status: \(brief.task.status.rawValue) | Dir: \(brief.taskDir)")
                 if let project = brief.project {
                     print("Project: \(project.name) (\(project.slug)) · Repos: \(project.repositories.count)")
                     for r in project.repositories {
@@ -86,6 +98,12 @@ enum TaskCommands {
                     }
                 } else {
                     print("Project: (none) · No bound repositories")
+                }
+                for sec in brief.secondaryProjects {
+                    print("Secondary Project: \(sec.name) (\(sec.slug)) · Repos: \(sec.repositories.count)")
+                    for r in sec.repositories {
+                        print("  - \(r.slug): \(r.path)")
+                    }
                 }
                 print("Milestones: \(brief.milestones.count) | Checkpoints: \(brief.recentCheckpoints.count) | Unread Inbox: \(brief.unreadInbox.count) | Secrets: \(brief.availableSecrets.count)")
             }
@@ -114,6 +132,22 @@ enum TaskCommands {
                 let proj = try env.projects.require(projArg)
                 resolvedProjectId = proj.id
                 resolvedProjectSlug = proj.slug
+            }
+            var resolvedSecondaryIds: [String] = []
+            for secArg in parsed.optionList("secondary-project") {
+                for token in secArg.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !token.isEmpty {
+                    let secProj = try env.projects.require(token)
+                    resolvedSecondaryIds.append(secProj.id)
+                }
+            }
+            let kind: TaskKind
+            if let rawKind = parsed.option("kind") {
+                guard let k = TaskKind(rawValue: rawKind) else {
+                    throw PiTaskError.invalidInput("Invalid kind '\(rawKind)'. Expected standard or steward.")
+                }
+                kind = k
+            } else {
+                kind = .standard
             }
             let status: TaskStatus
             if let rawStatus = parsed.option("status") {
@@ -148,7 +182,9 @@ enum TaskCommands {
                 parentId: parsed.option("parent"),
                 milestoneId: parsed.option("milestone"),
                 projectId: resolvedProjectId,
+                secondaryProjectIds: resolvedSecondaryIds,
                 projectSlug: resolvedProjectSlug,
+                kind: kind,
                 status: status,
                 wakePolicy: wakePolicy,
                 goal: parsed.option("goal") ?? "",
@@ -198,6 +234,30 @@ enum TaskCommands {
             } else {
                 projectUpdate = nil
             }
+            let kind = try parsed.option("kind").map { raw -> TaskKind in
+                guard let k = TaskKind(rawValue: raw) else {
+                    throw PiTaskError.invalidInput("Invalid kind '\(raw)'. Expected standard or steward.")
+                }
+                return k
+            }
+            let secondaryProjectUpdate: [String]?
+            let rawSecondaryList = parsed.optionList("secondary-project")
+            if !rawSecondaryList.isEmpty {
+                var resolved: [String] = []
+                for entry in rawSecondaryList {
+                    let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty || trimmed.lowercased() == "none" {
+                        continue
+                    }
+                    for token in trimmed.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !token.isEmpty {
+                        if token.lowercased() == "none" { continue }
+                        resolved.append(try env.projects.require(token).id)
+                    }
+                }
+                secondaryProjectUpdate = resolved
+            } else {
+                secondaryProjectUpdate = nil
+            }
             let milestoneUpdate: String??
             if let rawMilestone = parsed.option("milestone") {
                 let trimmed = rawMilestone.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,6 +275,8 @@ enum TaskCommands {
                 parentId: parentUpdate,
                 milestoneId: milestoneUpdate,
                 projectId: projectUpdate,
+                secondaryProjectIds: secondaryProjectUpdate,
+                kind: kind,
                 status: status,
                 wakePolicy: wakePolicy,
                 archiveNote: parsed.option("archive-note")

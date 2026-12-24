@@ -118,7 +118,11 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private var unmatchedSidebandResults: [(callId: String, toolName: String, isError: Bool, resultJson: String, at: Date)] = []
     private var queuedFollowUps: [QueuedFollowUp] = []
     private var isAutoWakeTurn = false
-    private var toolCallsInCurrentTurn = 0
+    private var isAutoWakeGraceTurn = false
+    private var inExternalToolWave = false
+    private var lastExternalToolCompletedAt: ContinuousClock.Instant?
+    private var explorationTurnsInCurrentWake = 0
+    private var externalToolCallsInCurrentWake = 0
     private var autoWakeLimitCancelled = false
 
     private struct TurnCompletionOutcome: Sendable {
@@ -736,6 +740,16 @@ public actor CodexAppServerSession: AgentStreamDriver {
         return PiRPCResponse(id: nil, command: "abort", success: true)
     }
 
+    private func cancelCurrentTurnOnly() async {
+        guard let tid = threadId else { return }
+        let targetTurn = activeTurnId ?? ""
+        guard !targetTurn.isEmpty else { return }
+        _ = try? await sendRPCRequest(method: "turn/interrupt", params: .object([
+            "threadId": .string(tid),
+            "turnId": .string(targetTurn),
+        ]))
+    }
+
     public func getState() async throws -> PiRPCResponse {
         PiRPCResponse(id: nil, command: "get_state", success: true)
     }
@@ -979,7 +993,11 @@ public actor CodexAppServerSession: AgentStreamDriver {
         pendingToolCallOrder.removeAll()
         sidebandHandledCallIds.removeAll()
         isAutoWakeTurn = message.hasPrefix("[PiTask Inbox Auto-Wake]")
-        toolCallsInCurrentTurn = 0
+        isAutoWakeGraceTurn = false
+        inExternalToolWave = false
+        lastExternalToolCompletedAt = nil
+        explorationTurnsInCurrentWake = 0
+        externalToolCallsInCurrentWake = 0
         autoWakeLimitCancelled = false
 
         return inputs
@@ -1037,7 +1055,73 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
                 await onEvent(.turnEnded(taskId: taskId, projectId: projectId))
 
-                if outcome.status == "interrupted" && !autoWakeLimitCancelled {
+                if autoWakeLimitCancelled {
+                    autoWakeLimitCancelled = false
+                    if isAutoWakeTurn && !isAutoWakeGraceTurn {
+                        isAutoWakeTurn = false
+                        isAutoWakeGraceTurn = true
+                        inExternalToolWave = false
+                        let visibleNotice = "[PiTask 自动唤醒已达探索轮次上限（\(autoWakeMaxTurns) 轮）：已停止外部探测，进入结构化记账收尾]"
+                        let gracePrompt = """
+                        \(visibleNotice)
+                        External file, search, and shell tools are now closed for this auto-wake run (limit: \(autoWakeMaxTurns) exploration turns). Do NOT invoke any non-PiTask tools. Using only facts already inspected, immediately persist your triage/conclusions via `pitask_scoped` tools (`pitask_add_milestone` / `pitask_update_milestone` / `pitask_add_checkpoint` / `pitask_ack_inbox`, plus any required `pitask_send_inbox` receipt) and write a concise summary.
+                        """
+                        let graceEntryId = "usr-grace-\(UUID().uuidString.prefix(8))"
+                        let ts = ISO8601Clock.nowString()
+                        try? segmentStore.appendACPEvent(
+                            to: segment,
+                            kind: "user_message",
+                            id: graceEntryId,
+                            payload: ["text": .string(visibleNotice)],
+                            timestamp: ts,
+                            eventType: "pitask_codex_event"
+                        )
+                        await onEvent(.messageCompleted(
+                            taskId: taskId,
+                            role: "user",
+                            text: visibleNotice,
+                            thinking: "",
+                            images: [],
+                            usage: nil
+                        ))
+                        turnTextBuffer = ""
+                        turnThinkingBuffer = ""
+                        turnStreamedText = false
+                        lastTurnFailure = nil
+                        activeToolNames.removeAll()
+                        activeToolSummaries.removeAll()
+                        pendingToolCallIds.removeAll()
+                        pendingToolCallOrder.removeAll()
+                        sidebandHandledCallIds.removeAll()
+                        nextInputs = buildUserInputs(message: gracePrompt, images: [], includeFallbackContext: false)
+                        continue
+                    } else {
+                        isAutoWakeGraceTurn = false
+                        if lastFinalText.isEmpty {
+                            let capNote = "自动唤醒轮已达探索步数上限（\(autoWakeMaxTurns) 轮），已停止外部探测工具调用，等待人工检视。"
+                            let noteId = "asst-cap-\(UUID().uuidString.prefix(8))"
+                            let ts = ISO8601Clock.nowString()
+                            try? segmentStore.appendACPEvent(
+                                to: segment,
+                                kind: "assistant_message",
+                                id: noteId,
+                                payload: ["text": .string(capNote), "thinking": .string("")],
+                                timestamp: ts,
+                                eventType: "pitask_codex_event"
+                            )
+                            await onEvent(.messageCompleted(
+                                taskId: taskId,
+                                role: "assistant",
+                                text: capNote,
+                                thinking: "",
+                                usage: nil
+                            ))
+                            lastAssistantText = capNote
+                            lastFinalText = capNote
+                        }
+                    }
+                } else if outcome.status == "interrupted" {
+                    isAutoWakeGraceTurn = false
                     let hadQueued = !queuedFollowUps.isEmpty
                     queuedFollowUps.removeAll()
                     if hadQueued {
@@ -1046,6 +1130,8 @@ public actor CodexAppServerSession: AgentStreamDriver {
                     await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: nil))
                     await setStatus(.idle)
                     return
+                } else {
+                    isAutoWakeGraceTurn = false
                 }
 
                 if isTurnErr {
@@ -1435,6 +1521,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
         case "item/agentMessage/delta":
             if let delta = stringField(params, "delta"), !delta.isEmpty {
+                inExternalToolWave = false
                 turnTextBuffer.append(delta)
                 turnStreamedText = true
                 await deltaCoalescer?.appendText(delta)
@@ -1442,6 +1529,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
         case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
             if let delta = stringField(params, "delta"), !delta.isEmpty {
+                inExternalToolWave = false
                 turnThinkingBuffer.append(delta)
                 await deltaCoalescer?.appendThinking(delta)
             }
@@ -1451,6 +1539,9 @@ public actor CodexAppServerSession: AgentStreamDriver {
                   let itemType = stringField(item, "type")
             else { return }
             if itemType == "agentMessage" || itemType == "reasoning" || itemType == "userMessage" || itemType == "contextCompaction" {
+                if itemType == "agentMessage" || itemType == "reasoning" {
+                    inExternalToolWave = false
+                }
                 return
             }
             await deltaCoalescer?.flushNow()
@@ -1460,11 +1551,33 @@ public actor CodexAppServerSession: AgentStreamDriver {
             let itemId = stringField(item, "id") ?? UUID().uuidString
             let tool = Self.normalizeCodexItem(item)
 
-            toolCallsInCurrentTurn += 1
-            if isAutoWakeTurn, autoWakeMaxTurns > 0, toolCallsInCurrentTurn > autoWakeMaxTurns, !autoWakeLimitCancelled {
-                autoWakeLimitCancelled = true
-                _ = try? await abort()
-                return
+            if !tool.isPiTaskTool {
+                if isAutoWakeGraceTurn {
+                    if !autoWakeLimitCancelled {
+                        autoWakeLimitCancelled = true
+                        await cancelCurrentTurnOnly()
+                    }
+                    return
+                }
+                if isAutoWakeTurn, autoWakeMaxTurns > 0 {
+                    externalToolCallsInCurrentWake += 1
+                    let elapsedNewWave: Bool = {
+                        guard pendingToolCallIds.isEmpty, let lastDone = lastExternalToolCompletedAt else { return false }
+                        return (ContinuousClock.now - lastDone) >= .milliseconds(400)
+                    }()
+                    if !inExternalToolWave || elapsedNewWave {
+                        inExternalToolWave = true
+                        explorationTurnsInCurrentWake += 1
+                    }
+                    let hardToolCap = max(autoWakeMaxTurns * 8, 120)
+                    if (explorationTurnsInCurrentWake > autoWakeMaxTurns || externalToolCallsInCurrentWake > hardToolCap),
+                       !autoWakeLimitCancelled
+                    {
+                        autoWakeLimitCancelled = true
+                        await cancelCurrentTurnOnly()
+                        return
+                    }
+                }
             }
 
             activeToolNames[itemId] = tool.displayName
@@ -1985,6 +2098,9 @@ public actor CodexAppServerSession: AgentStreamDriver {
     ) async {
         pendingToolCallIds.remove(callId)
         pendingToolCallOrder.removeAll { $0 == callId }
+        if !isPiTaskTool && pendingToolCallIds.isEmpty {
+            lastExternalToolCompletedAt = ContinuousClock.now
+        }
 
         if sidebandHandledCallIds.removeValue(forKey: callId) != nil {
             return

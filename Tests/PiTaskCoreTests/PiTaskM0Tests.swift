@@ -933,8 +933,8 @@ struct PiTaskM0Tests {
         #expect(reconcile.layer == 2)
         #expect(maduo.layer == 2)
 
-        #expect(MilestoneDAGLayout.defaultCardWidth == 160)
-        #expect(MilestoneDAGLayout.defaultCardHeight == 124)
+        #expect(MilestoneDAGLayout.defaultCardWidth == 176)
+        #expect(MilestoneDAGLayout.defaultCardHeight == 152)
 
         // All cards on every layer are horizontally non-overlapping with >= defaultHorizontalSpacing.
         let grouped = Dictionary(grouping: cluster.nodes, by: \.layer)
@@ -953,9 +953,9 @@ struct PiTaskM0Tests {
         #expect(m37ChildIndices.count == 3)
         #expect(m37ChildIndices[2] - m37ChildIndices[0] == 2)
 
-        // Compact cluster width: 4 cards (640) + 2 dummy lanes (72) + 5 gaps (90) = 802 packed,
-        // plus ~62pt half-card overhangs on each end when centering Layer 0 roots over outer lanes.
-        #expect(cluster.width <= 960)
+        // Compact cluster width: 4 cards (704) + 2 dummy lanes (72) + 5 gaps (90) = 866 packed,
+        // plus ~70pt half-card overhangs on each end when centering Layer 0 roots over outer lanes.
+        #expect(cluster.width <= 1040)
 
         // M-37 sits centered above its layer-1 children span (between leftmost child minX and rightmost child maxX).
         let children = [expand, recycle, m38]

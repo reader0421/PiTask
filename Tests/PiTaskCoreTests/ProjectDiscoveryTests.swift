@@ -105,4 +105,87 @@ struct ProjectDiscoveryTests {
         #expect(info.projectsDir == paths.projectsDir.path)
         #expect(info.schemaVersion == PiTaskSchema.currentVersion)
     }
+
+    @Test func stewardTasksMultiProjectNavigationSnapshotAndDiscovery() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let env = try PiTaskEnvironment(paths: paths, initializeStorage: true)
+        _ = try env.initializeWorkspace()
+
+        let primary = try env.projects.create(slug: "app-v2", name: "App V2")
+        let legacy = try env.projects.create(slug: "app-legacy", name: "App Legacy")
+        let repoV2 = root.appendingPathComponent("repo-v2")
+        let repoLegacy = root.appendingPathComponent("repo-legacy")
+        try FileManager.default.createDirectory(at: repoV2, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: repoLegacy, withIntermediateDirectories: true)
+        try env.projects.addRepository(to: primary.id, slug: "backend-v2", path: repoV2.path)
+        try env.projects.addRepository(to: legacy.id, slug: "backend-old", path: repoLegacy.path)
+
+        let steward = try env.tasks.createTask(
+            title: "App Steward",
+            projectId: primary.id,
+            secondaryProjectIds: [legacy.id, primary.id, legacy.id],
+            projectSlug: primary.slug,
+            kind: .steward
+        )
+        #expect(steward.kind == .steward)
+        #expect(steward.secondaryProjectIds == [legacy.id])
+        #expect(steward.managesProject(primary.id))
+        #expect(steward.managesProject(legacy.id))
+
+        // Stewards must remain root tasks; subtasks under a steward are standard tasks
+        #expect(throws: PiTaskError.self) {
+            _ = try env.tasks.createTask(title: "Invalid Child Steward", parentId: steward.id, kind: .steward)
+        }
+        let child = try env.tasks.createTask(title: "Feature Subtask", parentId: steward.id)
+        #expect(child.kind == .standard)
+        #expect(throws: PiTaskError.self) {
+            _ = try env.tasks.updateTask(child.id, kind: .steward)
+        }
+        let otherRoot = try env.tasks.createTask(title: "Global Initiative")
+        #expect(throws: PiTaskError.self) {
+            _ = try env.tasks.updateTask(steward.id, parentId: .some(otherRoot.id))
+        }
+
+        // Filtering by secondary project finds both the steward and its child tree
+        let legacyTree = try env.tasks.buildTree(projectId: legacy.id)
+        #expect(legacyTree.map(\.task.id) == [steward.id])
+        #expect(legacyTree.first?.children.map(\.task.id) == [child.id])
+
+        // Project context deterministically discovers the resident steward for both primary & secondary projects
+        let primaryCtx = try env.projectContext("app-v2")
+        #expect(primaryCtx.stewardTasks.count == 1)
+        #expect(primaryCtx.stewardTasks.first?.id == steward.id)
+        #expect(primaryCtx.stewardTasks.first?.isPrimaryProject == true)
+
+        let legacyCtx = try env.projectContext("app-legacy")
+        #expect(legacyCtx.stewardTasks.count == 1)
+        #expect(legacyCtx.stewardTasks.first?.id == steward.id)
+        #expect(legacyCtx.stewardTasks.first?.isPrimaryProject == false)
+
+        // TaskBrief includes secondary project repositories and secrets across both projects
+        _ = try env.secrets.requestSlot(
+            id: "legacy-db",
+            title: "Legacy DB",
+            kind: .env,
+            scope: .project,
+            projectId: legacy.id,
+            fields: [.init(key: "DB_HOST", label: "Host")]
+        )
+        let brief = try env.briefBuilder.build(taskId: steward.id)
+        #expect(brief.secondaryProjects.map(\.slug) == ["app-legacy"])
+        #expect(brief.secondaryProjects.first?.repositories.map(\.slug) == ["backend-old"])
+        #expect(brief.availableSecrets.map(\.id) == ["legacy-db"])
+
+        // Snapshot export keeps standard task `kind` nil while round-tripping steward & secondary projects
+        let snapURL = env.paths.snapshotsDir.appendingPathComponent("tasks.json")
+        let snap = try CanonicalJSON.decode(SnapshotEnvelope<TaskSnapshotItem>.self, from: snapURL)
+        #expect(snap.items.first(where: { $0.id == otherRoot.id })?.kind == nil)
+        #expect(snap.items.first(where: { $0.id == steward.id })?.kind == "steward")
+        #expect(snap.items.first(where: { $0.id == steward.id })?.projectIds == [legacy.id])
+
+        _ = try env.snapshots.rebuild(into: env.db)
+        let rebuiltSteward = try env.tasks.requireTask(steward.id)
+        #expect(rebuiltSteward.kind == .steward)
+        #expect(rebuiltSteward.secondaryProjectIds == [legacy.id])
+    }
 }
