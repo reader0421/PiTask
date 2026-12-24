@@ -70,7 +70,7 @@ extension MCPServer {
             description: "Add one milestone (via title) or batch-create an entire deliverable DAG in one call (via milestones array, allowing intra-batch depends_on references). Prefer concrete deliverable stages over vague labels.",
             required: ["task_id"],
             properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string", "depends_on": "array", "milestones": "array"],
-            enums: ["status": ["pending", "active", "blocked", "done"]],
+            enums: ["status": ["pending", "active", "blocked", "done", "skipped"]],
             arrayItems: [
                 "milestones": .object([
                     "type": .string("object"),
@@ -78,7 +78,7 @@ extension MCPServer {
                         "id": .object(["type": .string("string")]),
                         "milestone_id": .object(["type": .string("string")]),
                         "title": .object(["type": .string("string")]),
-                        "status": .object(["type": .string("string"), "enum": .array(["pending", "active", "blocked", "done"].map(JSONValue.string))]),
+                        "status": .object(["type": .string("string"), "enum": .array(["pending", "active", "blocked", "done", "skipped"].map(JSONValue.string))]),
                         "note": .object(["type": .string("string")]),
                         "depends_on": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
                     ]),
@@ -88,10 +88,16 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_update_milestone",
-            description: "Update milestone title, status, outcome note, or DAG depends_on (pass [] to clear). Optionally include checkpoint_summary / checkpoint_pct to record a progress checkpoint in the same call.",
+            description: "Update milestone title, status (pending/active/blocked/done/skipped), outcome note, or DAG depends_on (pass [] to clear). Optionally include checkpoint_summary / checkpoint_pct to record a progress checkpoint in the same call.",
             required: ["task_id", "milestone_id"],
             properties: ["task_id": "string", "milestone_id": "string", "title": "string", "status": "string", "note": "string", "depends_on": "array", "checkpoint_summary": "string", "checkpoint_level": "string", "checkpoint_pct": "integer"],
-            enums: ["status": ["pending", "active", "blocked", "done"], "checkpoint_level": ["ok", "warn", "error"]]
+            enums: ["status": ["pending", "active", "blocked", "done", "skipped"], "checkpoint_level": ["ok", "warn", "error"]]
+        ),
+        toolSpec(
+            name: "pitask_delete_milestone",
+            description: "Delete a redundant or cancelled milestone node from a task's DAG (cascades its dependency edges and clears any linked subtask milestone_id).",
+            required: ["task_id", "milestone_id"],
+            properties: ["task_id": "string", "milestone_id": "string"]
         ),
 
         // Checkpoints
@@ -106,7 +112,7 @@ extension MCPServer {
             description: "Record an execution/diagnostic checkpoint heartbeat on a task. Optionally pass milestone_id / milestone_status / milestone_note to sync the active milestone in the same call.",
             required: ["task_id", "summary"],
             properties: ["task_id": "string", "summary": "string", "level": "string", "pct": "integer", "milestone_id": "string", "milestone_status": "string", "milestone_note": "string"],
-            enums: ["level": ["ok", "warn", "error"], "milestone_status": ["pending", "active", "blocked", "done"]]
+            enums: ["level": ["ok", "warn", "error"], "milestone_status": ["pending", "active", "blocked", "done", "skipped"]]
         ),
 
         // Inbox
@@ -339,9 +345,9 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_subtask_spawn",
-            description: "Create and dispatch a persistent child task under the current task. Defaults to auto_start=true (starts immediately in background under 'auto' dispatch mode, or shows a native start-confirmation card under 'confirm' mode). Provide initial_prompt with clear kickoff instructions; pass auto_start=false only to park the subtask as todo without running it.",
+            description: "Create and dispatch a persistent child task under the current task. Optionally pass milestone_id to bind this subtask to a parent milestone in the DAG. Defaults to auto_start=true (starts immediately in background under 'auto' dispatch mode, or shows a native start-confirmation card under 'confirm' mode). Provide initial_prompt with clear kickoff instructions; pass auto_start=false only to park the subtask as todo without running it.",
             required: ["title"],
-            properties: ["parent_id": "string", "title": "string", "goal": "string", "milestones": "array", "auto_start": "boolean", "initial_prompt": "string", "runtime": "string", "provider": "string", "model": "string", "thinking_level": "string"],
+            properties: ["parent_id": "string", "milestone_id": "string", "title": "string", "goal": "string", "milestones": "array", "auto_start": "boolean", "initial_prompt": "string", "runtime": "string", "provider": "string", "model": "string", "thinking_level": "string"],
             enums: ["runtime": ["pi", "agy_acp", "codex_app_server"]]
         ),
     ]

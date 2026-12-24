@@ -653,14 +653,14 @@ export default function piTaskBridge(pi: any) {
     name: "pitask_milestone",
     label: "PiTask Milestone",
     description:
-      "Add single or batch deliverable milestones (via `milestones` array allowing intra-batch `depends_on`), or update an existing milestone's title/status/note/`depends_on`. Supports optional inline `checkpoint_summary` and `ack_inbox_ids` so completing a milestone, recording a checkpoint, and acknowledging related inbox items happen in one call.",
+      "Add single or batch deliverable milestones (via `milestones` array allowing intra-batch `depends_on`), update an existing milestone's title/status/note/`depends_on`, or delete a redundant milestone (`action='delete'`). Supports `skipped` status (satisfies downstream dependencies without marking work done) and optional inline `checkpoint_summary` + `ack_inbox_ids`.",
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["add", "update"] },
+        action: { type: "string", enum: ["add", "update", "delete"] },
         id: { type: "string" },
         title: { type: "string" },
-        status: { type: "string", enum: ["pending", "active", "blocked", "done"] },
+        status: { type: "string", enum: ["pending", "active", "blocked", "done", "skipped"] },
         note: { type: "string" },
         depends_on: { type: "array", items: { type: "string" } },
         milestones: {
@@ -671,7 +671,7 @@ export default function piTaskBridge(pi: any) {
             properties: {
               id: { type: "string" },
               title: { type: "string" },
-              status: { type: "string", enum: ["pending", "active", "blocked", "done"] },
+              status: { type: "string", enum: ["pending", "active", "blocked", "done", "skipped"] },
               note: { type: "string" },
               depends_on: { type: "array", items: { type: "string" } },
             },
@@ -709,6 +709,8 @@ export default function piTaskBridge(pi: any) {
           for (const dep of params.depends_on || []) args.push("--depends-on", dep);
           milestone = await runPiTask(args);
         }
+      } else if (params.action === "delete") {
+        milestone = await runPiTask(["milestone", "delete", params.id, "--task", PITASK_TASK_ID]);
       } else {
         const args = ["milestone", "update", params.id, "--task", PITASK_TASK_ID];
         if (params.title) args.push("--title", params.title);
@@ -926,6 +928,7 @@ export default function piTaskBridge(pi: any) {
       properties: {
         title: { type: "string" },
         goal: { type: "string" },
+        milestone_id: { type: "string", description: "Optional parent milestone ID (e.g. M-3) to link this subtask to in the parent's Milestones DAG." },
         milestones: { type: "array", items: { type: "string" } },
         ...launchFields,
         inherit_model: { type: "boolean", description: "Use the parent's live model instead of Pi default" },
@@ -948,6 +951,7 @@ export default function piTaskBridge(pi: any) {
         shouldStart = confirmed === true;
       }
       const args = ["task", "create", params.title, "--parent", PITASK_TASK_ID, "--status", shouldStart ? "active" : "todo", ...launch];
+      if (params.milestone_id) args.push("--milestone", params.milestone_id);
       if (params.goal) args.push("--goal", params.goal);
       const task = await runPiTask(args);
       for (const m of params.milestones || []) {

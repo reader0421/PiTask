@@ -5,6 +5,7 @@ import Foundation
 public struct TaskSnapshotItem: Codable, Sendable, Equatable {
     public var id: String
     public var parentId: String?
+    public var milestoneId: String?
     public var launch: TaskLaunchOptions?
     public var sourceSessionId: String?
     public var projectIds: [String]?
@@ -21,6 +22,7 @@ public struct TaskSnapshotItem: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id
         case parentId = "parent_id"
+        case milestoneId = "milestone_id"
         case launch
         case sourceSessionId = "source_session_id"
         case projectIds = "project_ids"
@@ -379,6 +381,7 @@ public final class SnapshotManager: Sendable {
             TaskSnapshotItem(
                 id: try row.string("id"),
                 parentId: try row.optionalString("parent_id"),
+                milestoneId: try row.optionalString("milestone_id"),
                 launch: try TaskLaunchOptions.decode(row),
                 sourceSessionId: try row.optionalString("source_session_id"),
                 projectIds: try row.string("project_ids_json") == "[]" ? nil : SessionStore.references(row),

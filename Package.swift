@@ -66,6 +66,7 @@ let package = Package(
             name: "PiTaskCoreTests",
             dependencies: [
                 "PiTaskCore",
+                "PiTaskDesignSystem",
             ],
             path: "Tests/PiTaskCoreTests"
         ),

@@ -337,7 +337,7 @@ struct PiTaskM4InteropTests {
             Issue.record("Expected tools array in tools/list response")
             return
         }
-        #expect(toolsArr.count == 36)
+        #expect(toolsArr.count == 37)
         let toolNames = Set(toolsArr.compactMap { item -> String? in
             guard case let .object(obj) = item, case let .string(name) = obj["name"] else { return nil }
             return name

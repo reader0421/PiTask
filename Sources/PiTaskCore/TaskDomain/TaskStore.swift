@@ -150,6 +150,7 @@ public final class TaskStore: Sendable {
         id customId: String? = nil,
         title: String,
         parentId: String? = nil,
+        milestoneId: String? = nil,
         projectId: String = "",
         projectSlug: String? = nil,
         status: TaskStatus = .active,
@@ -160,7 +161,7 @@ public final class TaskStore: Sendable {
         now: Date = Date()
     ) throws -> TaskRecord {
         let task = try snapshots.mutate(.tasks, in: db) {
-            let created = try insertTask(id: customId, title: title, parentId: parentId, projectId: projectId,
+            let created = try insertTask(id: customId, title: title, parentId: parentId, milestoneId: milestoneId, projectId: projectId,
                                          status: status, wakePolicy: wakePolicy, launch: launch, sortOrder: sortOrder, now: now)
             try TaskScaffolder.scaffoldDirectory(paths: paths, relativePath: created.path, taskId: created.id,
                                                  title: created.title, goal: goal, projectSlug: projectSlug)
@@ -171,6 +172,7 @@ public final class TaskStore: Sendable {
 
     /// Caller owns the transaction, directory creation and post-commit snapshot.
     func insertTask(id customId: String? = nil, title: String, parentId: String? = nil,
+                    milestoneId: String? = nil,
                     projectId: String, status: TaskStatus = .active, wakePolicy: WakePolicy? = nil,
                     launch: TaskLaunchOptions = .init(), sortOrder: Int = 0, now: Date = Date()) throws -> TaskRecord {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -182,6 +184,22 @@ public final class TaskStore: Sendable {
         var parentTask: TaskRecord?
         if let parentId, !parentId.isEmpty {
             parentTask = try requireTask(parentId)
+        }
+        let normalizedMilestoneId: String? = {
+            guard let raw = milestoneId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return raw
+        }()
+        if let mid = normalizedMilestoneId {
+            guard let pid = parentTask?.id else {
+                throw PiTaskError.invalidInput("Cannot bind milestone '\(mid)' without a parent task.")
+            }
+            let exists = try db.query(
+                "SELECT 1 FROM milestones WHERE task_id = ? AND id = ? LIMIT 1;",
+                bindings: [.text(pid), .text(mid)]
+            )
+            guard !exists.isEmpty else {
+                throw PiTaskError.notFound("Milestone '\(mid)' not found on parent task '\(pid)'.")
+            }
         }
 
         let config = (try? PiTaskConfig.load(from: paths)) ?? PiTaskConfig()
@@ -197,12 +215,13 @@ public final class TaskStore: Sendable {
 
         try db.execute(
             """
-            INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, launch_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?);
+            INSERT INTO tasks (id, parent_id, milestone_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, launch_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?);
             """,
             bindings: [
                 .text(taskId),
                 parentTask.map { .text($0.id) } ?? .null,
+                normalizedMilestoneId.map(SQLiteValue.text) ?? .null,
                 .text(projectId),
                 .text(cleanTitle),
                 .text(status.rawValue),
@@ -222,6 +241,7 @@ public final class TaskStore: Sendable {
         _ id: String,
         title: String? = nil,
         parentId: String?? = nil,
+        milestoneId: String?? = nil,
         projectId: String? = nil,
         status: TaskStatus? = nil,
         wakePolicy: WakePolicy? = nil,
@@ -234,6 +254,7 @@ public final class TaskStore: Sendable {
                 id,
                 title: title,
                 parentId: parentId,
+                milestoneId: milestoneId,
                 projectId: projectId,
                 status: status,
                 wakePolicy: wakePolicy,
@@ -274,6 +295,7 @@ public final class TaskStore: Sendable {
         _ id: String,
         title: String?,
         parentId: String??,
+        milestoneId: String?? = nil,
         projectId: String?,
         status: TaskStatus?,
         wakePolicy: WakePolicy?,
@@ -332,6 +354,10 @@ public final class TaskStore: Sendable {
                 }
 
                 task.parentId = normalizedNewParent
+                // Moving to a different parent invalidates any previous parent's milestone binding unless explicitly set.
+                if milestoneId == nil {
+                    task.milestoneId = nil
+                }
 
                 if sortOrder == nil {
                     let maxOrderRows: [SQLiteRow]
@@ -349,6 +375,23 @@ public final class TaskStore: Sendable {
                     task.sortOrder = (maxOrder ?? -1) + 1
                 }
             }
+        }
+        if let milestoneId {
+            let rawMid = milestoneId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedMid: String? = (rawMid?.isEmpty == true) ? nil : rawMid
+            if let mid = normalizedMid {
+                guard let pid = task.parentId, !pid.isEmpty else {
+                    throw PiTaskError.invalidInput("Cannot bind milestone '\(mid)' on a root task without a parent.")
+                }
+                let exists = try db.query(
+                    "SELECT 1 FROM milestones WHERE task_id = ? AND id = ? LIMIT 1;",
+                    bindings: [.text(pid), .text(mid)]
+                )
+                guard !exists.isEmpty else {
+                    throw PiTaskError.notFound("Milestone '\(mid)' not found on parent task '\(pid)'.")
+                }
+            }
+            task.milestoneId = normalizedMid
         }
         if let projectId {
             task.projectId = projectId
@@ -372,12 +415,13 @@ public final class TaskStore: Sendable {
         try db.execute(
             """
             UPDATE tasks
-            SET title = ?, parent_id = ?, project_id = ?, status = ?, wake_policy = ?, archive_note = ?, sort_order = ?, updated_at = ?
+            SET title = ?, parent_id = ?, milestone_id = ?, project_id = ?, status = ?, wake_policy = ?, archive_note = ?, sort_order = ?, updated_at = ?
             WHERE id = ?;
             """,
             bindings: [
                 .text(task.title),
                 task.parentId.map(SQLiteValue.text) ?? .null,
+                task.milestoneId.map(SQLiteValue.text) ?? .null,
                 .text(task.projectId),
                 .text(task.status.rawValue),
                 .text(task.wakePolicy.rawValue),
@@ -402,10 +446,21 @@ public final class TaskStore: Sendable {
             "SELECT milestone_id, depends_on_id FROM milestone_deps WHERE task_id = ? ORDER BY milestone_id ASC, depends_on_id ASC;",
             bindings: [.text(taskId)]
         )
+        let linkedRows = try db.query(
+            "SELECT id, milestone_id FROM tasks WHERE parent_id = ? AND milestone_id IS NOT NULL AND milestone_id != '' ORDER BY sort_order ASC, id ASC;",
+            bindings: [.text(taskId)]
+        )
 
         var depsByMilestone: [String: [String]] = [:]
         for row in depRows {
             depsByMilestone[try row.string("milestone_id"), default: []].append(try row.string("depends_on_id"))
+        }
+
+        var linkedByMilestone: [String: [String]] = [:]
+        for row in linkedRows {
+            if let mid = try row.optionalString("milestone_id"), !mid.isEmpty {
+                linkedByMilestone[mid, default: []].append(try row.string("id"))
+            }
         }
 
         var statusById: [String: MilestoneStatus] = [:]
@@ -419,7 +474,7 @@ public final class TaskStore: Sendable {
             let id = try row.string("id")
             let status = MilestoneStatus(rawValue: try row.string("status")) ?? .pending
             let deps = depsByMilestone[id] ?? []
-            let blockedBy = deps.filter { statusById[$0] != .done }
+            let blockedBy = deps.filter { !(statusById[$0]?.isSatisfied ?? false) }
             let ready = status == .pending && blockedBy.isEmpty
             return MilestoneRecord(
                 id: id,
@@ -431,6 +486,7 @@ public final class TaskStore: Sendable {
                 dependsOn: deps,
                 blockedBy: blockedBy,
                 ready: ready,
+                linkedTaskIds: linkedByMilestone[id] ?? [],
                 createdAt: try row.string("created_at"),
                 updatedAt: try row.string("updated_at")
             )
@@ -745,6 +801,43 @@ public final class TaskStore: Sendable {
         return updated
     }
 
+    /// Deletes a milestone node (cascading its DAG dependency edges and clearing any subtask milestone links).
+    public func deleteMilestone(taskId: String, id: String) throws {
+        _ = try requireTask(taskId)
+        let existing = try db.query(
+            "SELECT 1 FROM milestones WHERE task_id = ? AND id = ? LIMIT 1;",
+            bindings: [.text(taskId), .text(id)]
+        )
+        guard !existing.isEmpty else {
+            throw PiTaskError.notFound("Milestone '\(id)' not found on task '\(taskId)'.")
+        }
+
+        var clearedSubtaskLink = false
+        try db.inTransaction {
+            try db.execute(
+                "DELETE FROM milestone_deps WHERE task_id = ? AND (milestone_id = ? OR depends_on_id = ?);",
+                bindings: [.text(taskId), .text(id), .text(id)]
+            )
+            try db.execute(
+                "DELETE FROM milestones WHERE task_id = ? AND id = ?;",
+                bindings: [.text(taskId), .text(id)]
+            )
+            try db.execute(
+                "UPDATE tasks SET milestone_id = NULL WHERE parent_id = ? AND milestone_id = ?;",
+                bindings: [.text(taskId), .text(id)]
+            )
+            clearedSubtaskLink = (try db.changes()) > 0
+            try snapshots.markPending(.milestones, in: db)
+            if clearedSubtaskLink {
+                try snapshots.markPending(.tasks, in: db)
+            }
+        }
+        try snapshots.exportMilestones(from: db)
+        if clearedSubtaskLink {
+            try snapshots.exportTasks(from: db)
+        }
+    }
+
     /// Lightweight reminder returned alongside checkpoint writes when milestones appear out of sync.
     public func milestoneSyncHint(taskId: String) -> String? {
         guard let milestones = try? listMilestones(taskId: taskId) else { return nil }
@@ -757,7 +850,7 @@ public final class TaskStore: Sendable {
         if milestones.isEmpty && cpCount >= 2 {
             return "Task has \(cpCount) checkpoints but 0 milestones. For multi-step work, batch-define concrete deliverable stages with depends_on via pitask_add_milestone / pitask_milestone and mark the current stage active."
         }
-        let unfinished = milestones.filter { $0.status != .done }
+        let unfinished = milestones.filter { !$0.status.isSatisfied }
         if !unfinished.isEmpty && !unfinished.contains(where: { $0.status == .active || $0.status == .blocked }) {
             let nextReady = unfinished.first(where: { $0.ready }) ?? unfinished[0]
             return "All \(unfinished.count) unfinished milestone(s) are pending. Mark '\(nextReady.id)' active (or done) with an outcome note via pitask_update_milestone / pitask_milestone."
@@ -1180,6 +1273,7 @@ public final class TaskStore: Sendable {
             launch: try TaskLaunchOptions.decode(row),
             id: try row.string("id"),
             parentId: try row.optionalString("parent_id"),
+            milestoneId: try? row.optionalString("milestone_id"),
             projectId: try row.string("project_id"),
             title: try row.string("title"),
             status: TaskStatus(rawValue: try row.string("status")) ?? .active,

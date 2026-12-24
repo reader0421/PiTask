@@ -653,6 +653,15 @@ public final class PiTaskAppState {
         }
     }
 
+    public func deleteMilestone(taskId: String, milestoneId: String) {
+        do {
+            try env.tasks.deleteMilestone(taskId: taskId, id: milestoneId)
+            reloadAll()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
     public func ackInboxMessage(id: Int64) {
         do {
             _ = try env.tasks.ackInbox(id: id)

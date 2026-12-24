@@ -290,6 +290,7 @@ public final class MCPServer: Sendable {
                 let subtask = try env.tasks.createTask(
                     title: title,
                     parentId: parent.id,
+                    milestoneId: stringArg(args, "milestone_id"),
                     projectId: parent.projectId,
                     projectSlug: projectSlug,
                     status: autoStartApproved ? .active : .todo,
@@ -366,10 +367,18 @@ public final class MCPServer: Sendable {
                 } else {
                     parentUpdate = nil
                 }
+                let milestoneUpdate: String??
+                if args["milestone_id"] != nil {
+                    let raw = (stringArg(args, "milestone_id") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    milestoneUpdate = (raw.isEmpty || raw.lowercased() == "none") ? .some(nil) : .some(raw)
+                } else {
+                    milestoneUpdate = nil
+                }
                 let updated = try env.tasks.updateTask(
                     taskId,
                     title: stringArg(args, "title"),
                     parentId: parentUpdate,
+                    milestoneId: milestoneUpdate,
                     projectId: resolveOptionalProjectId(stringArg(args, "project_id")),
                     status: status,
                     wakePolicy: wakePolicy,
@@ -451,6 +460,13 @@ public final class MCPServer: Sendable {
                 } else {
                     jsonText = try CanonicalJSON.encodeCompact(updated)
                 }
+
+            case "pitask_delete_milestone":
+                let taskId = try resolveTaskId(stringArg(args, "task_id"))
+                let msId = try requireStringArg(args, "milestone_id")
+                try env.tasks.deleteMilestone(taskId: taskId, id: msId)
+                UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+                jsonText = try CanonicalJSON.encodeCompact(["deleted": true, "task_id": taskId, "milestone_id": msId].mapValues { JSONValue.string("\($0)") })
 
             // MARK: Checkpoints
             case "pitask_list_checkpoints":

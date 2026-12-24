@@ -13,6 +13,7 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
     public var launch: TaskLaunchOptions? = nil
     public var id: String
     public var parentId: String?
+    public var milestoneId: String? = nil
     public var projectId: String
     public var title: String
     public var status: TaskStatus
@@ -27,6 +28,7 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id
         case parentId = "parent_id"
+        case milestoneId = "milestone_id"
         case projectId = "project_id"
         case title
         case status
@@ -44,6 +46,7 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         launch: TaskLaunchOptions? = nil,
         id: String,
         parentId: String?,
+        milestoneId: String? = nil,
         projectId: String,
         title: String,
         status: TaskStatus,
@@ -58,6 +61,7 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         self.launch = launch
         self.id = id
         self.parentId = parentId
+        self.milestoneId = milestoneId
         self.projectId = projectId
         self.title = title
         self.status = status
@@ -75,6 +79,7 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
         launch = try c.decodeIfPresent(TaskLaunchOptions.self, forKey: .launch)
         id = try c.decode(String.self, forKey: .id)
         parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
+        milestoneId = try c.decodeIfPresent(String.self, forKey: .milestoneId)
         projectId = try c.decode(String.self, forKey: .projectId)
         title = try c.decode(String.self, forKey: .title)
         status = try c.decode(TaskStatus.self, forKey: .status)
@@ -142,6 +147,12 @@ public enum MilestoneStatus: String, Codable, Sendable, CaseIterable {
     case active
     case blocked
     case done
+    case skipped
+
+    /// Whether this milestone satisfies downstream DAG dependencies.
+    public var isSatisfied: Bool {
+        self == .done || self == .skipped
+    }
 }
 
 public struct MilestoneRecord: Codable, Sendable, Equatable, Identifiable {
@@ -154,8 +165,37 @@ public struct MilestoneRecord: Codable, Sendable, Equatable, Identifiable {
     public var dependsOn: [String]
     public var blockedBy: [String]
     public var ready: Bool
+    public var linkedTaskIds: [String]
     public var createdAt: String
     public var updatedAt: String
+
+    public init(
+        id: String,
+        taskId: String,
+        title: String,
+        status: MilestoneStatus,
+        note: String,
+        sortOrder: Int,
+        dependsOn: [String],
+        blockedBy: [String],
+        ready: Bool,
+        linkedTaskIds: [String] = [],
+        createdAt: String,
+        updatedAt: String
+    ) {
+        self.id = id
+        self.taskId = taskId
+        self.title = title
+        self.status = status
+        self.note = note
+        self.sortOrder = sortOrder
+        self.dependsOn = dependsOn
+        self.blockedBy = blockedBy
+        self.ready = ready
+        self.linkedTaskIds = linkedTaskIds
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -167,8 +207,25 @@ public struct MilestoneRecord: Codable, Sendable, Equatable, Identifiable {
         case dependsOn = "depends_on"
         case blockedBy = "blocked_by"
         case ready
+        case linkedTaskIds = "linked_task_ids"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        taskId = try c.decode(String.self, forKey: .taskId)
+        title = try c.decode(String.self, forKey: .title)
+        status = try c.decode(MilestoneStatus.self, forKey: .status)
+        note = try c.decode(String.self, forKey: .note)
+        sortOrder = try c.decode(Int.self, forKey: .sortOrder)
+        dependsOn = try c.decode([String].self, forKey: .dependsOn)
+        blockedBy = try c.decode([String].self, forKey: .blockedBy)
+        ready = try c.decode(Bool.self, forKey: .ready)
+        linkedTaskIds = try c.decodeIfPresent([String].self, forKey: .linkedTaskIds) ?? []
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 }
 

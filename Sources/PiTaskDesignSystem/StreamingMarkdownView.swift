@@ -648,7 +648,11 @@ private struct MarkdownBlockRowView: View, Equatable {
             )
 
         case let .code(language, code, isStreamingIncomplete):
-            CodeFenceBlockView(language: language, code: code, skipHighlight: isStreamingIncomplete && code.count > 400)
+            if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
+                MermaidDiagramBlockView(code: code, isStreamingIncomplete: isStreamingIncomplete)
+            } else {
+                CodeFenceBlockView(language: language, code: code, skipHighlight: isStreamingIncomplete && code.count > 400)
+            }
 
         case let .table(headers, alignments, rows):
             MarkdownTableView(

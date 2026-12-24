@@ -255,6 +255,28 @@ public extension GitService {
         )
     }
 
+    /// Reads raw binary bytes for media preview (workspace file or historical Git blob).
+    func readRepositoryBlob(
+        repoPath: String,
+        path: String,
+        revision: String? = nil,
+        maxBytes: Int64 = 25 * 1024 * 1024
+    ) async throws -> (data: Data, size: Int64, revisionLabel: String?) {
+        let normalizedRepo = PiTaskPaths.normalizePath(repoPath).path
+        if let revision, !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let preview = try await readBlobData(repoPath: normalizedRepo, spec: "\(revision):\(path)", maxBytes: maxBytes)
+            return (preview.data, preview.size, String(revision.prefix(8)))
+        }
+        let fileURL = try Self.workspaceURL(root: URL(fileURLWithPath: normalizedRepo), path: path)
+        let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        if size > maxBytes {
+            return (Data(), size, nil)
+        }
+        let data = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
+        return (data, size, nil)
+    }
+
     // MARK: - Lazy Directory Tree
 
     func listDirectory(
@@ -427,7 +449,7 @@ public extension GitService {
         return Preview(size: Int64(data.count), data: data)
     }
 
-    private func readBlobData(repoPath: String, spec: String) async throws -> Preview {
+    private func readBlobData(repoPath: String, spec: String, maxBytes: Int64 = Int64(GitService.maxPreviewBytes)) async throws -> Preview {
         guard !spec.hasPrefix("-"), !spec.contains("\0") else { throw PiTaskError.invalidInput("Invalid Git object.") }
         // Resolve once to an immutable object so a branch/index update between
         // the size check and the read cannot silently substitute another blob.
@@ -436,7 +458,7 @@ public extension GitService {
         guard let size = Int64(rawSize), size >= 0 else {
             throw PiTaskError.ioError("Invalid Git object size.")
         }
-        if size > Self.maxPreviewBytes { return Preview(size: size, data: Data()) }
+        if size > maxBytes { return Preview(size: size, data: Data()) }
         return Preview(size: size, data: try await runGitRaw(repoPath, ["cat-file", "blob", oid]))
     }
 

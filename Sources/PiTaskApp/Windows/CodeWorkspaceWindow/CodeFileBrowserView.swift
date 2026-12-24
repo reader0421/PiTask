@@ -67,6 +67,7 @@ struct CodeFileBrowserView: View {
     @State private var selectedRevision: String?
     @State private var highlightLine: Int?
     @State private var fileResult: GitFileReadResult?
+    @State private var mediaPayload: CodeMediaPreviewPayload?
     @State private var readingFile = false
     @State private var fileError: String?
     @State private var markdownMode: MarkdownViewMode = .preview
@@ -143,6 +144,7 @@ struct CodeFileBrowserView: View {
             expandedDirs = []
             selectedPath = nil
             fileResult = nil
+            mediaPayload = nil
             allRepoFiles = []
             await reloadTree()
             if let target {
@@ -451,7 +453,7 @@ struct CodeFileBrowserView: View {
 
                     PiTaskStatusBadge(
                         selectedRevision != nil
-                            ? L10n.t("只读 · \(fileResult?.revisionLabel ?? "历史版本")", "Read-only · \(fileResult?.revisionLabel ?? "Revision")")
+                            ? L10n.t("只读 · \(fileResult?.revisionLabel ?? mediaPayload?.revisionLabel ?? "历史版本")", "Read-only · \(fileResult?.revisionLabel ?? mediaPayload?.revisionLabel ?? "Revision")")
                             : L10n.t("只读 · 工作区", "Read-only · Working Tree"),
                         tone: selectedRevision != nil ? .warn : .neutral
                     )
@@ -513,6 +515,8 @@ struct CodeFileBrowserView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let fileError {
                 PiTaskEmptyState(icon: "exclamationmark.triangle", title: fileError, accent: PiTaskTheme.errorColor)
+            } else if let mediaPayload, let selectedPath {
+                CodeMediaPreviewView(payload: mediaPayload, path: selectedPath)
             } else if let fileResult {
                 if let notice = fileResult.notice {
                     PiTaskEmptyState(icon: "doc.zipper", title: notice, accent: PiTaskModuleAccent.code.color)
@@ -663,6 +667,8 @@ struct CodeFileBrowserView: View {
         highlightLine = line
         markdownMode = (line != nil) ? .source : .preview
         fileError = nil
+        fileResult = nil
+        mediaPayload = nil
         readingFile = true
 
         // Auto-expand ancestor directories in tree
@@ -678,6 +684,12 @@ struct CodeFileBrowserView: View {
             }
         }
 
+        if let mediaKind = CodeMediaKind.detect(path: path) {
+            await loadMediaFile(path: path, revision: revision, kind: mediaKind)
+            readingFile = false
+            return
+        }
+
         do {
             fileResult = try await appState.gitService().readRepositoryFile(
                 repoPath: repository.path,
@@ -689,6 +701,68 @@ struct CodeFileBrowserView: View {
             fileError = error.localizedDescription
         }
         readingFile = false
+    }
+
+    private func loadMediaFile(path: String, revision: String?, kind: CodeMediaKind) async {
+        let isWorkspace = (revision == nil || revision?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+        let workspaceURL = URL(fileURLWithPath: repository.path)
+            .appendingPathComponent(path)
+            .standardizedFileURL
+
+        switch kind {
+        case .image:
+            do {
+                let blob = try await appState.gitService().readRepositoryBlob(
+                    repoPath: repository.path,
+                    path: path,
+                    revision: revision
+                )
+                if blob.data.isEmpty && blob.size > 0 {
+                    mediaPayload = CodeMediaPreviewPayload(
+                        kind: kind,
+                        fileURL: isWorkspace ? workspaceURL : nil,
+                        image: nil,
+                        fileSize: blob.size,
+                        revisionLabel: blob.revisionLabel,
+                        notice: L10n.t("图片文件过大（>25MB），请使用外部应用打开。", "Image exceeds 25 MB inline preview limit. Open externally.")
+                    )
+                } else {
+                    mediaPayload = CodeMediaPreviewPayload(
+                        kind: kind,
+                        fileURL: isWorkspace ? workspaceURL : nil,
+                        image: NSImage(data: blob.data),
+                        fileSize: blob.size,
+                        revisionLabel: blob.revisionLabel,
+                        notice: nil
+                    )
+                }
+            } catch {
+                fileError = error.localizedDescription
+            }
+
+        case .video:
+            if isWorkspace {
+                let attrs = try? FileManager.default.attributesOfItem(atPath: workspaceURL.path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                mediaPayload = CodeMediaPreviewPayload(
+                    kind: kind,
+                    fileURL: workspaceURL,
+                    image: nil,
+                    fileSize: size,
+                    revisionLabel: nil,
+                    notice: nil
+                )
+            } else {
+                mediaPayload = CodeMediaPreviewPayload(
+                    kind: kind,
+                    fileURL: nil,
+                    image: nil,
+                    fileSize: 0,
+                    revisionLabel: revision.map { String($0.prefix(8)) },
+                    notice: nil
+                )
+            }
+        }
     }
 
     private func runGrep() async {
@@ -732,6 +806,10 @@ struct CodeFileBrowserView: View {
             return "curlybraces"
         case "md", "markdown":
             return "doc.richtext"
+        case "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff", "tif", "ico", "icns", "svg":
+            return "photo"
+        case "mp4", "mov", "m4v", "webm", "mkv", "avi":
+            return "film"
         case "sh", "zsh", "bash":
             return "terminal"
         default:

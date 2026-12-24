@@ -89,10 +89,11 @@ extension SnapshotManager {
         for t in orderedTasks {
             try db.execute(
                 """
-                INSERT INTO tasks (id, parent_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, source_session_id, project_ids_json, launch_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks (id, parent_id, milestone_id, project_id, title, status, wake_policy, path, archive_note, sort_order, created_at, updated_at, source_session_id, project_ids_json, launch_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
-                    parent_id = excluded.parent_id, project_id = excluded.project_id,
+                    parent_id = excluded.parent_id, milestone_id = excluded.milestone_id,
+                    project_id = excluded.project_id,
                     title = excluded.title, status = excluded.status,
                     wake_policy = excluded.wake_policy, path = excluded.path,
                     archive_note = excluded.archive_note, sort_order = excluded.sort_order,
@@ -103,6 +104,7 @@ extension SnapshotManager {
                 bindings: [
                     .text(t.id),
                     t.parentId.map { .text($0) } ?? .null,
+                    t.milestoneId.map { .text($0) } ?? .null,
                     .text(t.projectId),
                     .text(t.title),
                     .text(t.status),

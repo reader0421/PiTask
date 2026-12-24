@@ -2,7 +2,7 @@ import Foundation
 
 /// Full SQLite schema definition and migration runner for `pitask.sqlite`.
 public enum PiTaskSchema {
-    public static let currentVersion: Int32 = 13
+    public static let currentVersion: Int32 = 14
 
     public static func initialize(_ db: SQLiteDatabase) throws {
         var current = try db.userVersion()
@@ -169,6 +169,44 @@ public enum PiTaskSchema {
                     PRAGMA user_version = 13;
                     """)
             }
+            current = 13
+        }
+        if current < 14 {
+            try db.execute("PRAGMA foreign_keys = OFF;")
+            do {
+                try db.inTransaction {
+                    guard try db.userVersion() < 14 else { return }
+                    let taskCols = try db.query("PRAGMA table_info(tasks)").map { try $0.string("name") }
+                    if !taskCols.contains("milestone_id") {
+                        try db.execute("ALTER TABLE tasks ADD COLUMN milestone_id TEXT;")
+                    }
+                    try db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent_milestone ON tasks(parent_id, milestone_id);")
+
+                    // Rebuild milestones table to allow 'skipped' status while preserving all rows & deps.
+                    try db.executeScript("""
+                        CREATE TABLE milestones_v14 (
+                            id TEXT NOT NULL,
+                            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                            title TEXT NOT NULL,
+                            status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'blocked', 'done', 'skipped')),
+                            note TEXT NOT NULL DEFAULT '',
+                            sort_order INTEGER NOT NULL DEFAULT 0,
+                            created_at TEXT NOT NULL,
+                            updated_at TEXT NOT NULL,
+                            PRIMARY KEY (task_id, id)
+                        );
+                        INSERT INTO milestones_v14 (id, task_id, title, status, note, sort_order, created_at, updated_at)
+                        SELECT id, task_id, title, status, note, sort_order, created_at, updated_at FROM milestones;
+                        DROP TABLE milestones;
+                        ALTER TABLE milestones_v14 RENAME TO milestones;
+                        PRAGMA user_version = 14;
+                        """)
+                }
+                try db.execute("PRAGMA foreign_keys = ON;")
+            } catch {
+                try? db.execute("PRAGMA foreign_keys = ON;")
+                throw error
+            }
         }
     }
 
@@ -240,6 +278,7 @@ public enum PiTaskSchema {
     CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
         parent_id TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
+        milestone_id TEXT,
         project_id TEXT NOT NULL DEFAULT '',
         title TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('todo', 'active', 'done', 'archived')),
@@ -251,13 +290,14 @@ public enum PiTaskSchema {
         updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_parent_milestone ON tasks(parent_id, milestone_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 
     CREATE TABLE IF NOT EXISTS milestones (
         id TEXT NOT NULL,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
         title TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'blocked', 'done')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'blocked', 'done', 'skipped')),
         note TEXT NOT NULL DEFAULT '',
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,

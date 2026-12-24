@@ -37,7 +37,7 @@ private enum MilestoneTimelineFilter: String, CaseIterable, Identifiable {
         case .active: return ms.status == .active
         case .ready: return ms.status == .pending && ms.ready
         case .waitingOrBlocked: return ms.status == .blocked || (ms.status == .pending && !ms.ready)
-        case .done: return ms.status == .done
+        case .done: return ms.status.isSatisfied
         }
     }
 }
@@ -599,12 +599,18 @@ struct TaskMilestonesTimelineView: View {
         let isInChain = focusedChain?.contains(ms.id) == true && focusedChain != nil
 
         let deps = ms.dependsOn
-        let doneDepsCount = deps.filter { byId[$0]?.status == .done }.count
-        let downstreamCount = (ms.status != .done)
-            ? (dependentsById[ms.id] ?? []).filter { $0.status != .done }.count
+        let doneDepsCount = deps.filter { byId[$0]?.status.isSatisfied == true }.count
+        let downstreamCount = (!ms.status.isSatisfied)
+            ? (dependentsById[ms.id] ?? []).filter { !$0.status.isSatisfied }.count
             : 0
         let accentColor = nodeDotColor(ms)
-        let isDone = ms.status == .done
+        let isDone = ms.status.isSatisfied
+        let isSkipped = ms.status == .skipped
+        let trimmedNote = ms.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showInlineNote = (ms.status == .active || ms.status == .blocked) && !trimmedNote.isEmpty
+        let linkedSubtasks: [TaskRecord] = ms.linkedTaskIds.compactMap { tid in
+            appState.allTasks.first(where: { $0.id == tid })
+        }
         let borderColor: Color = {
             if isSelected || isHighlighted { return PiTaskTheme.accent }
             if isInChain { return PiTaskTheme.accent.opacity(0.65) }
@@ -624,7 +630,7 @@ struct TaskMilestonesTimelineView: View {
                 HStack(spacing: 4) {
                     compactStatusPill(ms)
                     Spacer(minLength: 2)
-                    if !ms.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !trimmedNote.isEmpty {
                         Image(systemName: "doc.text")
                             .font(.system(size: 9.5))
                             .foregroundStyle(.tertiary)
@@ -638,17 +644,34 @@ struct TaskMilestonesTimelineView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                // Row 3: up to 3 crisp title lines (~30 CJK chars)
+                // Row 3: title
                 Text(ms.title)
                     .font(.system(size: 11.5, weight: isDone ? .medium : .semibold))
                     .foregroundStyle(isDone ? Color.secondary.opacity(0.82) : Color.primary)
-                    .lineLimit(3)
+                    .strikethrough(isSkipped, color: .secondary.opacity(0.7))
+                    .lineLimit(showInlineNote ? 2 : 3)
                     .lineSpacing(1.5)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
 
+                // Row 3b: inline 1-2 line summary for active/blocked milestones
+                if showInlineNote {
+                    Text(trimmedNote)
+                        .font(.system(size: 10))
+                        .foregroundStyle(ms.status == .blocked ? PiTaskTheme.errorColor.opacity(0.85) : Color.secondary)
+                        .lineLimit(2)
+                        .lineSpacing(1.2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+
                 Spacer(minLength: 0)
+
+                // Row 3c: clickable linked subtask capsule(s)
+                if !ms.linkedTaskIds.isEmpty {
+                    linkedSubtaskBar(taskIds: ms.linkedTaskIds, resolved: linkedSubtasks)
+                }
 
                 // Row 3: relationship micro-bar
                 HStack(spacing: 6) {
@@ -726,6 +749,7 @@ struct TaskMilestonesTimelineView: View {
         let text: String = {
             switch ms.status {
             case .done: return L10n.t("已完成", "Done")
+            case .skipped: return L10n.t("已跳过", "Skipped")
             case .active: return L10n.t("进行中", "Active")
             case .blocked: return L10n.t("受阻", "Blocked")
             case .pending: return ms.ready ? L10n.t("待开始", "Ready") : L10n.t("等待", "Wait")
@@ -736,6 +760,10 @@ struct TaskMilestonesTimelineView: View {
             case .done:
                 Image(systemName: "checkmark")
                     .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(color)
+            case .skipped:
+                Image(systemName: "forward.end.fill")
+                    .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(color)
             case .active:
                 Circle()
@@ -762,14 +790,85 @@ struct TaskMilestonesTimelineView: View {
         }
         .padding(.horizontal, 5.5)
         .padding(.vertical, 1.5)
-        .background(color.opacity(ms.status == .done ? 0.11 : 0.14), in: Capsule())
+        .background(color.opacity(ms.status.isSatisfied ? 0.11 : 0.14), in: Capsule())
+    }
+
+    @ViewBuilder
+    private func linkedSubtaskBar(taskIds: [String], resolved: [TaskRecord]) -> some View {
+        if taskIds.count == 1, let tid = taskIds.first {
+            let sub = resolved.first
+            let statusColor = subtaskStatusColor(sub?.status)
+            Button {
+                appState.selectedTaskId = tid
+                appState.reloadSelectedTaskContext()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "link")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(tid)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    if let st = sub?.status {
+                        Text("· \(subtaskStatusLabel(st))")
+                            .font(.system(size: 9))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(statusColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(statusColor.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(sub.map { L10n.t("点击跳转到子任务：\($0.id) · \($0.title)", "Open subtask: \($0.id) · \($0.title)") } ?? tid)
+        } else {
+            let doneCount = resolved.filter { $0.status == .done || $0.status == .archived }.count
+            let color: Color = (doneCount == taskIds.count) ? PiTaskTheme.okColor : PiTaskTheme.infoColor
+            Button {
+                let targetId = resolved.first(where: { $0.status == .active })?.id ?? taskIds[0]
+                appState.selectedTaskId = targetId
+                appState.reloadSelectedTaskContext()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "link")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(L10n.t("子任务 \(doneCount)/\(taskIds.count)", "Subtasks \(doneCount)/\(taskIds.count)"))
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                }
+                .foregroundStyle(color)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(color.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(L10n.t("点击跳转到关联子任务，或点击卡片查看全部关联子任务", "Jump to linked subtask or open card to see all"))
+        }
+    }
+
+    private func subtaskStatusColor(_ status: TaskStatus?) -> Color {
+        switch status {
+        case .done, .archived: return PiTaskTheme.okColor
+        case .active: return PiTaskTheme.infoColor
+        case .todo, .none: return .secondary
+        }
+    }
+
+    private func subtaskStatusLabel(_ status: TaskStatus) -> String {
+        switch status {
+        case .todo: return L10n.t("待办", "Todo")
+        case .active: return L10n.t("进行中", "Active")
+        case .done: return L10n.t("已完成", "Done")
+        case .archived: return L10n.t("已归档", "Archived")
+        }
     }
 
     @ViewBuilder
     private func detailPopoverView(_ ms: MilestoneRecord) -> some View {
         let deps = ms.dependsOn
-        let doneDepsCount = deps.filter { byId[$0]?.status == .done }.count
+        let doneDepsCount = deps.filter { byId[$0]?.status.isSatisfied == true }.count
         let downstream = dependentsById[ms.id] ?? []
+        let linkedSubtasks: [(String, TaskRecord?)] = ms.linkedTaskIds.map { tid in
+            (tid, appState.allTasks.first(where: { $0.id == tid }))
+        }
 
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 6) {
@@ -790,6 +889,16 @@ struct TaskMilestonesTimelineView: View {
                     Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
                 }
                 .buttonStyle(PiTaskGhostButtonStyle())
+
+                Button(role: .destructive) {
+                    selectedPopoverId = nil
+                    appState.deleteMilestone(taskId: brief.task.id, milestoneId: ms.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundStyle(PiTaskTheme.errorColor)
+                }
+                .buttonStyle(PiTaskGhostButtonStyle())
+                .help(L10n.t("删除此里程碑节点", "Delete this milestone"))
             }
 
             Text(ms.title)
@@ -807,9 +916,47 @@ struct TaskMilestonesTimelineView: View {
                     PiTaskSegmentedItem(MilestoneStatus.active, title: L10n.t("进行中", "Active")),
                     PiTaskSegmentedItem(MilestoneStatus.blocked, title: L10n.t("受阻", "Blocked")),
                     PiTaskSegmentedItem(MilestoneStatus.done, title: L10n.t("已完成", "Done")),
+                    PiTaskSegmentedItem(MilestoneStatus.skipped, title: L10n.t("跳过", "Skip")),
                 ],
                 compact: true
             )
+
+            if !linkedSubtasks.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t("关联子任务（\(linkedSubtasks.count)）", "Linked Subtasks (\(linkedSubtasks.count))"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(PiTaskTheme.infoColor)
+                    PiTaskFlowLayout(horizontalSpacing: 5, verticalSpacing: 4) {
+                        ForEach(linkedSubtasks, id: \.0) { tid, sub in
+                            let color = subtaskStatusColor(sub?.status)
+                            Button {
+                                selectedPopoverId = nil
+                                appState.selectedTaskId = tid
+                                appState.reloadSelectedTaskContext()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.turn.down.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(color)
+                                    Text(tid)
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    if let sub {
+                                        Text("· \(sub.title)")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(color.opacity(0.12), in: Capsule())
+                                .overlay(Capsule().stroke(color.opacity(0.32), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
 
             // Outcome / notes box
             VStack(alignment: .leading, spacing: 4) {
@@ -885,7 +1032,7 @@ struct TaskMilestonesTimelineView: View {
         action: @escaping () -> Void
     ) -> some View {
         let color = record.map(nodeDotColor) ?? .secondary
-        let isDone = record?.status == .done
+        let isDone = record?.status.isSatisfied == true
         let shortTitle = record.map { t in
             let s = t.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return s.count > 16 ? String(s.prefix(16)) + "…" : s
@@ -895,6 +1042,7 @@ struct TaskMilestonesTimelineView: View {
             guard let rec = record else { return "questionmark.circle" }
             switch rec.status {
             case .done: return "checkmark.circle.fill"
+            case .skipped: return "forward.end.fill"
             case .active: return "circle.dotted"
             case .blocked: return "exclamationmark.octagon.fill"
             case .pending: return "clock"
@@ -981,6 +1129,7 @@ struct TaskMilestonesTimelineView: View {
     private func nodeDotColor(_ ms: MilestoneRecord) -> Color {
         switch ms.status {
         case .done: return PiTaskTheme.okColor
+        case .skipped: return Color.secondary
         case .active: return PiTaskTheme.infoColor
         case .blocked: return PiTaskTheme.errorColor
         case .pending: return ms.ready ? PiTaskModuleAccent.task.color : PiTaskTheme.warnColor
@@ -993,6 +1142,7 @@ struct TaskMilestonesTimelineView: View {
         case .active: return L10n.t("进行中", "Active")
         case .blocked: return L10n.t("受阻", "Blocked")
         case .done: return L10n.t("已完成", "Done")
+        case .skipped: return L10n.t("已跳过", "Skipped")
         }
     }
 
@@ -1000,6 +1150,8 @@ struct TaskMilestonesTimelineView: View {
         switch ms.status {
         case .done:
             return PiTaskStatusBadge(L10n.t("已完成", "Done"), tone: .ok, showDot: true)
+        case .skipped:
+            return PiTaskStatusBadge(L10n.t("已跳过", "Skipped"), tone: .neutral)
         case .active:
             return PiTaskStatusBadge(L10n.t("进行中", "Active"), tone: .info, showDot: true)
         case .blocked:
@@ -1108,6 +1260,7 @@ struct MilestoneEditorSheetView: View {
                         PiTaskSegmentedItem(MilestoneStatus.active, title: L10n.t("进行中", "Active")),
                         PiTaskSegmentedItem(MilestoneStatus.blocked, title: L10n.t("受阻", "Blocked")),
                         PiTaskSegmentedItem(MilestoneStatus.done, title: L10n.t("已完成", "Done")),
+                        PiTaskSegmentedItem(MilestoneStatus.skipped, title: L10n.t("跳过", "Skip")),
                     ],
                     compact: true
                 )

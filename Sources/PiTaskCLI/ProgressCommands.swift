@@ -130,6 +130,27 @@ enum ProgressCommands {
                 print("Removed dependency \(id) -> \(dependsOn)")
             }
 
+        case "delete":
+            let taskId = try parsed.requireOption("task")
+            let id = try parsed.option("id") ?? parsed.requirePositional(2, label: "milestone-id")
+            try env.tasks.deleteMilestone(taskId: taskId, id: id)
+            UnixSocketIPCClient.notify(socketURL: env.paths.socketFile, event: "db_changed", taskId: taskId)
+            if parsed.jsonOutput {
+                struct DeletedMilestonePayload: Codable {
+                    let deleted: Bool
+                    let taskId: String
+                    let milestoneId: String
+                    enum CodingKeys: String, CodingKey {
+                        case deleted
+                        case taskId = "task_id"
+                        case milestoneId = "milestone_id"
+                    }
+                }
+                try CLIOutput.printJSON(DeletedMilestonePayload(deleted: true, taskId: taskId, milestoneId: id))
+            } else {
+                print("Deleted milestone \(id) from task \(taskId)")
+            }
+
         default:
             throw PiTaskError.invalidInput("Unknown `milestone` subcommand '\(sub)'.")
         }

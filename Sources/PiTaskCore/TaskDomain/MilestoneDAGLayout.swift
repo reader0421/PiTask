@@ -98,8 +98,8 @@ public struct MilestoneBoardLayout: Sendable, Equatable {
 /// Prerequisites are placed in upper rows; blocked/waiting milestones sit directly
 /// beneath them side-by-side with transitive reduction and dummy pass-through lanes.
 public enum MilestoneDAGLayout {
-    public static let defaultCardWidth: Double = 160
-    public static let defaultCardHeight: Double = 124
+    public static let defaultCardWidth: Double = 176
+    public static let defaultCardHeight: Double = 152
     public static let defaultHorizontalSpacing: Double = 18
     public static let defaultVerticalLayerGap: Double = 64
     public static let defaultDummyLaneWidth: Double = 36
@@ -113,14 +113,14 @@ public enum MilestoneDAGLayout {
         dummyLaneWidth: Double = defaultDummyLaneWidth
     ) -> MilestoneBoardLayout {
         let completed = milestones
-            .filter { $0.status == .done }
+            .filter { $0.status.isSatisfied }
             .sorted {
                 if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
                 if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
                 return $0.id < $1.id
             }
 
-        let unfinished = milestones.filter { $0.status != .done }
+        let unfinished = milestones.filter { !$0.status.isSatisfied }
         let byId = Dictionary(uniqueKeysWithValues: unfinished.map { ($0.id, $0) })
         let unfinishedIds = Set(byId.keys)
 

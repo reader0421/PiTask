@@ -146,6 +146,7 @@ enum TaskCommands {
                 id: parsed.option("id"),
                 title: title,
                 parentId: parsed.option("parent"),
+                milestoneId: parsed.option("milestone"),
                 projectId: resolvedProjectId,
                 projectSlug: resolvedProjectSlug,
                 status: status,
@@ -197,10 +198,22 @@ enum TaskCommands {
             } else {
                 projectUpdate = nil
             }
+            let milestoneUpdate: String??
+            if let rawMilestone = parsed.option("milestone") {
+                let trimmed = rawMilestone.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed.lowercased() == "none" {
+                    milestoneUpdate = .some(nil)
+                } else {
+                    milestoneUpdate = .some(trimmed)
+                }
+            } else {
+                milestoneUpdate = nil
+            }
             let task = try env.tasks.updateTask(
                 id,
                 title: parsed.option("title"),
                 parentId: parentUpdate,
+                milestoneId: milestoneUpdate,
                 projectId: projectUpdate,
                 status: status,
                 wakePolicy: wakePolicy,
