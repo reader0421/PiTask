@@ -132,21 +132,19 @@ struct TaskStreamCenterView: View {
             let isTimelineLoaded = appState.timelineByTask.isLoaded(taskId)
             let isSwitchingTransition = (renderedTaskId != taskId)
             let showLoadingState = isSwitchingTransition || ((isLoadingTimeline || !isTimelineLoaded) && timeline.isEmpty)
-            let anchors = showLoadingState ? [] : StreamAnchorItem.extract(from: timeline)
+            let derivedAnchors: (anchors: [StreamAnchorItem], lastContextBoundaryIndex: Int?) = showLoadingState
+                ? ([], nil)
+                : appState.streamAnchorsAndBoundary(for: taskId)
+            let anchors = derivedAnchors.anchors
             let hasAnchorRail = anchors.count >= 2
-            let lastContextBoundaryIndex: Int? = showLoadingState ? nil : timeline.lastIndex { entry in
-                switch entry {
-                case .relayDivider, .compactionDivider: return true
-                default: return false
-                }
-            }
+            let lastContextBoundaryIndex = derivedAnchors.lastContextBoundaryIndex
 
             VStack(spacing: 0) {
                 streamControlBar(taskId: taskId, brief: brief, status: status)
                 ProjectReferenceBar(appState: appState, taskId: taskId, primary: brief.task.projectId)
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
-                let rows = showLoadingState ? [] : StreamTimelineRow.make(from: timeline)
+                let rows = showLoadingState ? [] : appState.timelineByTask.rows(for: taskId)
                 let visibleLimit = visibleRowLimitByTask[taskId] ?? StreamTimelineWindow.defaultInitialCount
                 let visibleRange = StreamTimelineWindow.anchoredVisibleRange(
                     totalCount: rows.count,
@@ -1492,7 +1490,7 @@ struct TaskStreamCenterView: View {
 
     private func captureBlankSnapshot(taskId: String) {
         let timeline = appState.timelineByTask[taskId] ?? []
-        let rows = StreamTimelineRow.make(from: timeline)
+        let rows = appState.timelineByTask.rows(for: taskId)
         let visibleLimit = visibleRowLimitByTask[taskId] ?? StreamTimelineWindow.defaultInitialCount
         let visibleRange = StreamTimelineWindow.anchoredVisibleRange(
             totalCount: rows.count,

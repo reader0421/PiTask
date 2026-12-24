@@ -78,5 +78,41 @@ struct StreamTimelineCacheTests {
         cache.evict(task.id)
         #expect(cache.isLoading(task.id) == false)
         #expect(cache.isLoaded(task.id) == false)
+        #expect(cache.rows(for: task.id).isEmpty)
+    }
+
+    @Test func cachedRowsAndRevisionsStayScopedPerTask() {
+        var cache = StreamTimelineCache()
+        let tRead = StreamTimelineEntry.toolActivity(
+            id: "t1", segmentIndex: 1, toolName: "read", summary: "Running…",
+            isPiTaskTool: false, isError: false, images: [], timestamp: ""
+        )
+        let tBash = StreamTimelineEntry.toolActivity(
+            id: "t2", segmentIndex: 1, toolName: "git status && ls", summary: "Running…",
+            isPiTaskTool: false, isError: false, images: [], timestamp: ""
+        )
+        cache.loadIfNeeded("A") { [tRead] }
+        cache.loadIfNeeded("B") { [message("b1")] }
+        let revA1 = cache.revision(for: "A")
+        let revB1 = cache.revision(for: "B")
+
+        // Mutating B must not bump A's revision
+        cache.append(to: "B", message("b2"))
+        #expect(cache.revision(for: "A") == revA1)
+        #expect(cache.revision(for: "B") > revB1)
+
+        // Incremental append + tool completion on A stay identical to StreamTimelineRow.make(from:)
+        cache.append(to: "A", tBash)
+        #expect(cache.revision(for: "A") > revA1)
+        #expect(cache.rows(for: "A") == StreamTimelineRow.make(from: cache["A"] ?? []))
+        #expect(cache.rows(for: "A").count == 1)
+
+        let tBashDone = StreamTimelineEntry.toolActivity(
+            id: "t2", segmentIndex: 1, toolName: "git status && ls", summary: "ok",
+            isPiTaskTool: false, isError: false, images: [], timestamp: ""
+        )
+        cache.updateTool(tBashDone, in: "A")
+        #expect(cache.rows(for: "A") == StreamTimelineRow.make(from: cache["A"] ?? []))
+        #expect(cache.rows(for: "A").first?.completedTools["bash"] == 1)
     }
 }

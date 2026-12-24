@@ -120,6 +120,24 @@ public final class PiTaskAppState {
     @ObservationIgnored var selectedTaskContextLoadTask: Task<Void, Never>?
     @ObservationIgnored public let streamDiagnostics: StreamDiagnosticsLogger
     public internal(set) var timelineByTask = StreamTimelineCache()
+    @ObservationIgnored private var streamAnchorCache: [String: (revision: UInt64, anchors: [StreamAnchorItem], lastBoundaryIndex: Int?)] = [:]
+
+    func streamAnchorsAndBoundary(for taskId: String) -> (anchors: [StreamAnchorItem], lastContextBoundaryIndex: Int?) {
+        let rev = timelineByTask.revision(for: taskId)
+        if let cached = streamAnchorCache[taskId], cached.revision == rev {
+            return (cached.anchors, cached.lastBoundaryIndex)
+        }
+        let timeline = timelineByTask[taskId] ?? []
+        let anchors = StreamAnchorItem.extract(from: timeline)
+        let lastBoundaryIndex: Int? = timeline.lastIndex { entry in
+            switch entry {
+            case .relayDivider, .compactionDivider: return true
+            default: return false
+            }
+        }
+        streamAnchorCache[taskId] = (rev, anchors, lastBoundaryIndex)
+        return (anchors, lastBoundaryIndex)
+    }
     var retryProgressByTask: [String: String] = [:]
     public var streamStatusByTask: [String: TaskStreamStatus] = [:]
     public var taskAttentionByTask: [String: TaskAttentionState] = [:]

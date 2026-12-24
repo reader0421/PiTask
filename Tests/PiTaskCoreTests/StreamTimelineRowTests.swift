@@ -186,4 +186,34 @@ struct StreamTimelineRowTests {
         )
         #expect(String(attributed.characters) == "步骤一\n步骤二")
     }
+
+    @Test func classifiesLargeCommandsAndMaintainsIncrementalAppendEquivalence() {
+        let hugeScript = "python3 - <<'EOF'\n" + String(repeating: "print('hello world')\n", count: 2500) + "EOF"
+        let hugeOneLine = "echo " + String(repeating: "a", count: 50_000)
+        let hugeUnknown = "custom_tool_" + String(repeating: "x", count: 50_000)
+        #expect(StreamTimelineRow.classifyActivityBucket(hugeScript) == "bash")
+        #expect(StreamTimelineRow.classifyActivityBucket(hugeOneLine) == "bash")
+        #expect(StreamTimelineRow.classifyActivityBucket(hugeUnknown) == nil)
+        #expect(StreamTimelineRow.classifyActivityBucket("  READ_FILE  ") == "read")
+        #expect(StreamTimelineRow.classifyActivityBucket("foo | bar") == "bash")
+        #expect(StreamTimelineRow.classifyActivityBucket("foo ; bar") == "bash")
+        #expect(StreamTimelineRow.classifyActivityBucket("pitask_milestone") == nil)
+
+        // Incremental append must match full make(from:) across segments and boundaries
+        let entries: [StreamTimelineEntry] = [
+            tool("read", "1", segment: 1),
+            tool(hugeScript, "2", segment: 1),
+            .message(id: "u1", segmentIndex: 1, role: "user", text: "hi", thinking: "", images: [], timestamp: ""),
+            tool("edit", "3", segment: 1),
+            tool("bash", "4", segment: 2),
+            tool("write", "5", segment: 2),
+        ]
+        var incremental: [StreamTimelineRow] = []
+        var prefix: [StreamTimelineEntry] = []
+        for (idx, entry) in entries.enumerated() {
+            prefix.append(entry)
+            StreamTimelineRow.append(entry, at: idx, entries: prefix, to: &incremental)
+            #expect(incremental == StreamTimelineRow.make(from: prefix))
+        }
+    }
 }
