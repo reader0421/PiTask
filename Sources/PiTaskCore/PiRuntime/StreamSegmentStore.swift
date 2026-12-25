@@ -364,12 +364,7 @@ public final class StreamSegmentStore: Sendable {
         return entries
     }
 
-    public func hasConversationActivity(taskId: String) -> Bool {
-        let segments = (try? listSegments(taskId: taskId)) ?? []
-        if segments.count > 1 {
-            return true
-        }
-        guard let seg = segments.first else { return false }
+    public func segmentHasConversationActivity(_ seg: StreamSegmentRecord) -> Bool {
         let fileURL = absoluteURL(for: seg)
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return false }
 
@@ -390,6 +385,35 @@ public final class StreamSegmentStore: Sendable {
             }
         }
         return found
+    }
+
+    public func segmentHasInjectedContext(_ seg: StreamSegmentRecord) -> Bool {
+        let fileURL = absoluteURL(for: seg)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return false }
+
+        let decoder = JSONDecoder()
+        var lineNo = 0
+        var found = false
+        try? ByteLineSplitter.forEachFrameUntilStop(in: fileURL) { frame in
+            defer { lineNo += 1 }
+            if lineNo >= 16 { return true }
+            guard let obj = try? decoder.decode([String: JSONValue].self, from: frame) else { return false }
+            if !extractInitialInjectedContext(from: obj).isEmpty {
+                found = true
+                return true
+            }
+            return false
+        }
+        return found
+    }
+
+    public func hasConversationActivity(taskId: String) -> Bool {
+        let segments = (try? listSegments(taskId: taskId)) ?? []
+        if segments.count > 1 {
+            return true
+        }
+        guard let seg = segments.first else { return false }
+        return segmentHasConversationActivity(seg)
     }
 
     @discardableResult

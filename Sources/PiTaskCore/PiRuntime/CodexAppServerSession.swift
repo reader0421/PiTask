@@ -80,6 +80,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private var activeTurnId: String?
     private var needsInitialPromptContextFallback = false
     private var currentModelId: String = ""
+    private var defaultCodexModelId: String = ""
     private var currentThinkingLevel: ThinkingLevel = .medium
     private var currentPermissionMode: ACPPermissionMode
     private var desiredPermissionMode: ACPPermissionMode
@@ -449,6 +450,26 @@ public actor CodexAppServerSession: AgentStreamDriver {
         )
     }
 
+    private func isCompatibleCodexModel(_ modelId: String) -> Bool {
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("gemini") || lower.hasPrefix("claude") {
+            return false
+        }
+        if !availableModels.isEmpty {
+            return availableModels.contains { $0.modelId == trimmed }
+        }
+        return true
+    }
+
+    private func fallbackCodexModelId() -> String {
+        if !defaultCodexModelId.isEmpty {
+            return defaultCodexModelId
+        }
+        return availableModels.first?.modelId ?? ""
+    }
+
     private func startNewThread(segment: StreamSegmentRecord) async throws {
         resetSegmentTokenTracking()
         var params: [String: JSONValue] = [
@@ -468,7 +489,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
         if let appendPrompt = combinedInstructions {
             params["developerInstructions"] = .string(appendPrompt)
             needsInitialPromptContextFallback = false
-            if segment.segmentIndex > 1 {
+            if segment.segmentIndex > 1, !segmentStore.segmentHasInjectedContext(segment) {
                 try? segmentStore.appendACPEvent(
                     to: segment,
                     kind: "injected_context",
@@ -478,10 +499,13 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 )
             }
         }
-        if let launchModel = initialLaunchOptions?.model, !launchModel.isEmpty {
+        let hadPoisonedSegmentModel = !segment.modelId.isEmpty && !isCompatibleCodexModel(segment.modelId)
+        if let launchModel = initialLaunchOptions?.model, isCompatibleCodexModel(launchModel) {
             params["model"] = .string(launchModel)
-        } else if !segment.modelId.isEmpty {
+        } else if !segment.modelId.isEmpty, isCompatibleCodexModel(segment.modelId) {
             params["model"] = .string(segment.modelId)
+        } else if !isCompatibleCodexModel(currentModelId) {
+            currentModelId = fallbackCodexModelId()
         }
 
         let result = try await sendRPCRequest(method: "thread/start", params: .object(params))
@@ -489,12 +513,15 @@ public actor CodexAppServerSession: AgentStreamDriver {
         guard let tid = threadId, !tid.isEmpty else {
             throw PiTaskError.processError("Codex thread/start did not return thread.id.")
         }
+        if !isCompatibleCodexModel(currentModelId) {
+            currentModelId = fallbackCodexModelId()
+        }
 
         if let thinkingRaw = initialLaunchOptions?.thinking, let level = ThinkingLevel(rawValue: thinkingRaw) {
             currentThinkingLevel = level
         }
         try? segmentStore.updateExternalSessionId(segmentId: segment.id, taskId: taskId, externalSessionId: tid)
-        if !currentModelId.isEmpty {
+        if !currentModelId.isEmpty || hadPoisonedSegmentModel {
             try? segmentStore.updateSegmentModel(segmentId: segment.id, taskId: taskId, provider: "openai", modelId: currentModelId)
         }
         self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
@@ -547,11 +574,25 @@ public actor CodexAppServerSession: AgentStreamDriver {
             let result = try await sendRPCRequest(method: "thread/resume", params: .object(params))
             self.threadId = externalThreadId
             parseThreadResponse(result)
+            if !segment.modelId.isEmpty {
+                if isCompatibleCodexModel(segment.modelId) {
+                    currentModelId = segment.modelId
+                } else {
+                    if !isCompatibleCodexModel(currentModelId) {
+                        currentModelId = fallbackCodexModelId()
+                    }
+                    try? segmentStore.updateSegmentModel(segmentId: segment.id, taskId: taskId, provider: "openai", modelId: currentModelId)
+                    self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
+                }
+            } else if !isCompatibleCodexModel(currentModelId) {
+                currentModelId = fallbackCodexModelId()
+            }
         } catch {
-            // Temporary sessions cannot run structured relay, and older sessions created with
-            // `ephemeral: true` lose their in-memory Codex thread on App restart. Recover in-place
-            // by starting a new persistent thread seeded with the local JSONL transcript.
-            if isTemporary {
+            // Temporary sessions cannot run structured relay, older sessions created with
+            // `ephemeral: true` lose their in-memory Codex thread on App restart, and 0-turn
+            // prewarmed formal segments never materialized a Codex rollout file on disk before
+            // the first prompt. Recover all of these seamlessly in-place.
+            if isTemporary || !segmentStore.segmentHasConversationActivity(segment) {
                 try await startNewThread(segment: segment)
                 return
             }
@@ -605,8 +646,9 @@ public actor CodexAppServerSession: AgentStreamDriver {
         if !parsed.isEmpty {
             availableModels = parsed
             modelSupportedEfforts = effortsMap
-            if currentModelId.isEmpty {
-                currentModelId = defaultModel ?? parsed.first?.modelId ?? ""
+            defaultCodexModelId = defaultModel ?? parsed.first?.modelId ?? ""
+            if currentModelId.isEmpty || !isCompatibleCodexModel(currentModelId) {
+                currentModelId = defaultCodexModelId
             }
         }
     }
@@ -806,6 +848,14 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
     public func setModel(provider: String, modelId: String) async throws -> PiRPCResponse {
         try await startIfNeeded()
+        guard isCompatibleCodexModel(modelId) else {
+            return PiRPCResponse(
+                id: nil,
+                command: "set_model",
+                success: false,
+                error: "Model '\(modelId)' is not available on Codex."
+            )
+        }
         currentModelId = modelId
         if let segment = currentSegment {
             try? segmentStore.updateSegmentModel(segmentId: segment.id, taskId: taskId, provider: "openai", modelId: modelId)
@@ -1282,7 +1332,10 @@ public actor CodexAppServerSession: AgentStreamDriver {
             "approvalPolicy": .string(codexApprovalPolicyValue(for: desiredPermissionMode)),
             "sandboxPolicy": codexSandboxPolicyValue(for: desiredPermissionMode),
         ]
-        if !currentModelId.isEmpty {
+        if !isCompatibleCodexModel(currentModelId) {
+            currentModelId = fallbackCodexModelId()
+        }
+        if isCompatibleCodexModel(currentModelId) {
             params["model"] = .string(currentModelId)
         }
         let effort = codexReasoningEffort(for: currentThinkingLevel, modelId: currentModelId)

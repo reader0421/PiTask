@@ -322,6 +322,7 @@ public actor ACPStreamSession: AgentStreamDriver {
             if !segment.externalSessionId.isEmpty {
                 try await resumeOrFail(
                     externalSessionId: segment.externalSessionId,
+                    segment: segment,
                     mcpServers: mcpServers
                 )
             } else {
@@ -380,6 +381,24 @@ public actor ACPStreamSession: AgentStreamDriver {
         ]
     }
 
+    private func isCompatibleACPModel(_ modelId: String) -> Bool {
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("gpt-")
+            || lower.hasPrefix("o1")
+            || lower.hasPrefix("o3")
+            || lower.hasPrefix("o4")
+            || lower.hasPrefix("codex")
+        {
+            return false
+        }
+        if !availableModels.isEmpty {
+            return availableModels.contains { $0.modelId == trimmed }
+        }
+        return true
+    }
+
     private func createNewSession(segment: StreamSegmentRecord, mcpServers: [JSONValue]) async throws {
         var params: [String: JSONValue] = [
             "cwd": .string(taskWorkingDirectory.path),
@@ -400,7 +419,7 @@ public actor ACPStreamSession: AgentStreamDriver {
                 needsInitialPromptContextFallback = true
             }
             // Persist injected context snapshot so RelayDividerView can inspect it on segments > 1
-            if segment.segmentIndex > 1 {
+            if segment.segmentIndex > 1, !segmentStore.segmentHasInjectedContext(segment) {
                 try? segmentStore.appendACPEvent(
                     to: segment,
                     kind: "injected_context",
@@ -416,7 +435,7 @@ public actor ACPStreamSession: AgentStreamDriver {
             throw PiTaskError.processError("ACP session/new did not return a sessionId.")
         }
         try? segmentStore.updateExternalSessionId(segmentId: segment.id, taskId: taskId, externalSessionId: sessionId)
-        if !currentModelId.isEmpty {
+        if !currentModelId.isEmpty || (!segment.modelId.isEmpty && !isCompatibleACPModel(segment.modelId)) {
             try? segmentStore.updateSegmentModel(segmentId: segment.id, taskId: taskId, provider: "antigravity", modelId: currentModelId)
         }
         self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
@@ -426,16 +445,18 @@ public actor ACPStreamSession: AgentStreamDriver {
             try? await setPermissionMode(desiredPermissionMode)
         }
         if let launch = initialLaunchOptions {
-            if let model = launch.model, !model.isEmpty, model != currentModelId {
+            if let model = launch.model, !model.isEmpty, model != currentModelId, isCompatibleACPModel(model) {
                 _ = try? await setModel(provider: launch.provider ?? "antigravity", modelId: model)
             }
             if let thinkingRaw = launch.thinking, let level = ThinkingLevel(rawValue: thinkingRaw) {
                 _ = try? await setThinkingLevel(level)
             }
+        } else if !segment.modelId.isEmpty, segment.modelId != currentModelId, isCompatibleACPModel(segment.modelId) {
+            _ = try? await setModel(provider: "antigravity", modelId: segment.modelId)
         }
     }
 
-    private func resumeOrFail(externalSessionId: String, mcpServers: [JSONValue]) async throws {
+    private func resumeOrFail(externalSessionId: String, segment: StreamSegmentRecord, mcpServers: [JSONValue]) async throws {
         let method: String
         if supportsResume {
             method = "session/resume"
@@ -462,11 +483,21 @@ public actor ACPStreamSession: AgentStreamDriver {
             let result = try await sendRPCRequest(method: method, params: .object(resumeParams))
             self.acpSessionId = externalSessionId
             parseSessionStateResult(result)
+            if !segment.modelId.isEmpty, !isCompatibleACPModel(segment.modelId), !currentModelId.isEmpty {
+                try? segmentStore.updateSegmentModel(segmentId: segment.id, taskId: taskId, provider: "antigravity", modelId: currentModelId)
+                self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
+            }
             if serverReportedPermissionMode != desiredPermissionMode {
                 try? await setPermissionMode(desiredPermissionMode)
             }
         } catch {
-            // Never silently open a brand new session and pretend resume succeeded.
+            // Temporary sessions and 0-turn prewarmed formal segments (with no conversation messages yet)
+            // can safely open a fresh ACP session in-place without losing any history.
+            if isTemporary || !segmentStore.segmentHasConversationActivity(segment) {
+                try await createNewSession(segment: segment, mcpServers: mcpServers)
+                return
+            }
+            // Never silently open a brand new session and pretend resume succeeded when history exists.
             let msg = "无法恢复原 ACP 会话（\(externalSessionId)）：\(error.localizedDescription)。已保留本地历史记录，请点击「结构化接力 -> 直接兜底接力」基于最新任务简报开启新分段。"
             await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: msg))
             throw PiTaskError.processError(msg)
@@ -960,6 +991,14 @@ public actor ACPStreamSession: AgentStreamDriver {
 
     public func setModel(provider: String, modelId: String) async throws -> PiRPCResponse {
         try await startIfNeeded()
+        guard isCompatibleACPModel(modelId) else {
+            return PiRPCResponse(
+                id: nil,
+                command: "set_model",
+                success: false,
+                error: "Model '\(modelId)' is not available on Antigravity (ACP)."
+            )
+        }
         guard let sessionId = acpSessionId else {
             throw PiTaskError.processError("ACP session is not initialized.")
         }

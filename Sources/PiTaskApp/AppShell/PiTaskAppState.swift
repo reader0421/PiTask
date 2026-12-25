@@ -826,36 +826,54 @@ public final class PiTaskAppState {
     public func refreshLiveModelLabel(for taskId: String) async {
         let kind = runtime.segmentStore.runtimeKind(for: taskId)
         runtimeKindByTask[taskId] = kind
-        if let sess = await runtime.existingSession(for: taskId) {
-            if let snap = try? await sess.getStateSnapshot() {
+        if let sess = await runtime.existingSession(for: taskId), sess.runtimeKind == kind {
+            if let snap = try? await sess.getStateSnapshot(), runtimeKind(for: taskId) == sess.runtimeKind {
                 applySessionSnapshot(snap, for: taskId)
             }
-            if kind.supportsPermissionModes, let liveMode = await sess.getPermissionMode() {
+            if kind.supportsPermissionModes, let liveMode = await sess.getPermissionMode(), runtimeKind(for: taskId) == sess.runtimeKind {
                 acpPermissionModeByTask[taskId] = liveMode
             }
             return
         }
         guard selectedTaskId == taskId else { return }
         let saved = try? runtime.segmentStore.activeSegment(taskId: taskId)
+        let savedModel = Self.sanitizedDisplayModelId(saved?.modelId ?? "", for: kind)
         switch kind {
         case .agyACP:
             currentProvider = "antigravity"
-            currentModelId = saved?.modelId ?? ""
-            currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "Antigravity (ACP)") : "Antigravity (ACP)"
+            currentModelId = savedModel
+            currentModelLabel = savedModel.isEmpty ? "Antigravity (ACP)" : savedModel
             currentContextWindow = 0
         case .codexAppServer:
             currentProvider = "openai"
-            currentModelId = saved?.modelId ?? ""
-            currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "Codex") : "Codex"
+            currentModelId = savedModel
+            currentModelLabel = savedModel.isEmpty ? "Codex" : savedModel
             currentContextWindow = 0
         case .pi:
             if currentProvider == "antigravity" || currentProvider == "openai" || saved?.provider != nil {
                 currentProvider = saved?.provider ?? ""
-                currentModelId = saved?.modelId ?? ""
-                currentModelLabel = (saved?.modelId.isEmpty == false) ? (saved?.modelId ?? "pi default") : "pi default"
+                currentModelId = savedModel
+                currentModelLabel = savedModel.isEmpty ? "pi default" : savedModel
                 currentContextWindow = 0
             }
         }
+    }
+
+    private static func sanitizedDisplayModelId(_ raw: String, for runtime: AgentRuntimeKind) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lower = trimmed.lowercased()
+        switch runtime {
+        case .codexAppServer:
+            if lower.hasPrefix("gemini") || lower.hasPrefix("claude") { return "" }
+        case .agyACP:
+            if lower.hasPrefix("gpt-") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") || lower.hasPrefix("codex") {
+                return ""
+            }
+        case .pi:
+            break
+        }
+        return trimmed
     }
 
     private func applySessionSnapshot(_ snap: PiSessionStateSnapshot, for taskId: String) {
@@ -938,6 +956,7 @@ public final class PiTaskAppState {
             }
             do {
                 let sess = try await runtime.session(for: taskId)
+                let actualKind = sess.runtimeKind
                 async let stateSnap = sess.getStateSnapshot()
                 async let models = sess.getAvailableModels()
                 async let commands = sess.getCommands()
@@ -945,14 +964,15 @@ public final class PiTaskAppState {
                 let snap = try await stateSnap
                 let fetchedModels = try await models
                 let fetchedCommands = try await commands
-                let fetchedMode = kind.supportsPermissionModes ? await sess.getPermissionMode() : nil
+                let fetchedMode = actualKind.supportsPermissionModes ? await sess.getPermissionMode() : nil
 
                 if !fetchedModels.isEmpty {
-                    self.availableModelsByRuntime[kind] = fetchedModels
-                    if kind == .pi {
+                    self.availableModelsByRuntime[actualKind] = fetchedModels
+                    if actualKind == .pi {
                         self.availableModels = fetchedModels
                     }
                 }
+                guard self.runtimeKind(for: taskId) == actualKind else { return }
                 if let fetchedMode {
                     self.acpPermissionModeByTask[taskId] = fetchedMode
                 }
@@ -970,6 +990,12 @@ public final class PiTaskAppState {
     private(set) var switchingModelTasks: Set<String> = []
 
     public func selectModel(_ model: PiModelInfo, for taskId: String) {
+        let activeKind = runtimeKind(for: taskId)
+        if (activeKind == .codexAppServer && model.provider != "openai")
+            || (activeKind == .agyACP && model.provider != "antigravity")
+        {
+            return
+        }
         guard streamStatusByTask[taskId] != .relaying, switchingModelTasks.insert(taskId).inserted else { return }
         Task {
             defer { switchingModelTasks.remove(taskId) }
@@ -1292,9 +1318,12 @@ public final class PiTaskAppState {
         targetRuntime: AgentRuntimeKind? = nil,
         skipFlushPrompt: Bool = false
     ) {
-        guard !switchingModelTasks.contains(taskId) else { return }
+        guard !(streamStatusByTask[taskId]?.isBusy ?? false),
+              switchingModelTasks.insert(taskId).inserted
+        else { return }
         let previousRuntime = runtimeKind(for: taskId)
         Task {
+            defer { switchingModelTasks.remove(taskId) }
             do {
                 let newSeg = try await runtime.performFlushThenRelay(
                     taskId: taskId,
@@ -1322,9 +1351,13 @@ public final class PiTaskAppState {
     }
 
     public func triggerExternalAgentRelay(taskId: String) {
-        guard !switchingModelTasks.contains(taskId), !isTemporarySession(taskId) else { return }
+        guard !(streamStatusByTask[taskId]?.isBusy ?? false),
+              !isTemporarySession(taskId),
+              switchingModelTasks.insert(taskId).inserted
+        else { return }
         let currentStatus = streamStatusByTask[taskId] ?? .stopped
         Task {
+            defer { switchingModelTasks.remove(taskId) }
             do {
                 var didFlushSummary = false
                 if currentStatus == .idle {

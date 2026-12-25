@@ -495,6 +495,11 @@ struct CodexRuntimeTests {
                 with open(os.path.join(os.getcwd(), "acp_new_params.json"), "w", encoding="utf-8") as f:
                     json.dump(params, f)
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "acp-session-1", "models": {"currentModelId": "gemini-4-neon", "availableModels": [{"modelId": "gemini-4-neon", "name": "Gemini 4 Neon"}]}}})
+            elif method == "session/resume":
+                if params.get("sessionId") == "acp-session-1":
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "acp-session-1", "models": {"currentModelId": "gemini-4-neon", "availableModels": [{"modelId": "gemini-4-neon", "name": "Gemini 4 Neon"}]}}})
+                else:
+                    send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "Session not found"}})
             elif method == "session/prompt":
                 send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "acp-session-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ACP-RELAY-OK"}}}})
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
@@ -884,7 +889,7 @@ struct CodexRuntimeTests {
         let refreshedTempSeg = try #require(try segStore.activeSegment(taskId: tempSession.id))
         #expect(!refreshedTempSeg.externalSessionId.isEmpty)
         #expect(refreshedTempSeg.externalSessionId != "missing-temp-thread-xyz")
-        let promotedCodexTask = try await #require(try await manager.closeTemporarySession(
+        let promotedCodexTask = try #require(try await manager.closeTemporarySession(
             tempSession.id,
             action: .promote(title: "Promoted Codex Session", projectId: "", projectIds: [])
         ))
@@ -1321,6 +1326,125 @@ struct CodexRuntimeTests {
         #expect(diskUsage2.outputTokens == 15_000)
 
         await manager2.shutdownAll()
+    }
+
+    @Test("Zero-turn prewarmed formal segments auto-heal ghost thread/session IDs and sanitize cross-engine model pollution")
+    func zeroTurnPrewarmGhostRecoveryAndCrossEngineModelIsolation() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let mockACP = try writeMockACPScript(in: root)
+        let mockCodex = try writeMockCodexScript(in: root)
+        let segStore = StreamSegmentStore(db: env.db, paths: env.paths)
+
+        // 1. Reproduce T-109 scenario: task created on Antigravity ACP, relayed to Codex Segment #2/#3,
+        //    prewarmed with a ghost externalSessionId ("01a2aae5-ghost") + injected_context on disk (0 conversation turns),
+        //    and poisoned in SQLite with cross-engine modelId = "gemini-4-neon".
+        let task = try env.tasks.createTask(
+            title: "Relayed Steward Zero-Turn Recovery",
+            launch: TaskLaunchOptions(runtime: .agyACP, provider: "antigravity", model: "gemini-4-neon")
+        )
+        _ = try segStore.ensureActiveSegment(taskId: task.id, runtime: .agyACP)
+        let seg2 = try segStore.sealAndRotate(
+            taskId: task.id,
+            relayReason: "switch_runtime:agy_acp->codex_app_server",
+            handoffNote: "Switched to Codex",
+            targetRuntime: .codexAppServer
+        )
+        try segStore.updateExternalSessionId(segmentId: seg2.id, taskId: task.id, externalSessionId: "01a2aae5-ghost-prewarm")
+        try segStore.updateSegmentModel(segmentId: seg2.id, taskId: task.id, provider: "openai", modelId: "gemini-4-neon")
+        try segStore.appendACPEvent(
+            to: seg2,
+            kind: "injected_context",
+            id: "ctx-2",
+            payload: ["text": .string("## PiTask Hard Anchor\nTask ID: \(task.id)")],
+            eventType: "pitask_codex_event"
+        )
+        #expect(!segStore.segmentHasConversationActivity(seg2))
+        #expect(segStore.segmentHasInjectedContext(seg2))
+
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockACP.path] },
+            codexLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockCodex.path] }
+        )
+
+        let done = CodexLockedBox("")
+        let stream = await manager.subscribe()
+        let waiter = Task {
+            for await ev in stream {
+                if case let .agentEnded(tid, _, finalText, failure) = ev, tid == task.id {
+                    done.withLock { $0 = failure ?? finalText }
+                    return
+                }
+            }
+        }
+
+        _ = try await manager.prompt(taskId: task.id, message: "wb 更新了发布功能，可以加入本次发布内容了")
+        for _ in 0..<80 {
+            if !done.withLock({ $0 }).isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await waiter.value
+        #expect(done.withLock { $0 }.contains("CODEX-REPLY:"))
+
+        // SQLite segment metadata self-healed to valid Codex thread + default Codex model ("gpt-5.4")
+        let healedSeg = try #require(try segStore.activeSegment(taskId: task.id))
+        #expect(healedSeg.externalSessionId == "codex-thread-1")
+        #expect(healedSeg.provider == "openai")
+        #expect(healedSeg.modelId == "gpt-5.4")
+
+        // Verify `gemini-4-neon` was NEVER sent to Codex `thread/start` or `turn/start`, and `ctx-2` was not duplicated
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let startJson = try String(contentsOf: taskDir.appendingPathComponent("codex_start_params.json"), encoding: .utf8)
+        let turnsJsonl = try String(contentsOf: taskDir.appendingPathComponent("codex_turns.jsonl"), encoding: .utf8)
+        #expect(!startJson.contains("gemini-4-neon"))
+        #expect(!turnsJsonl.contains("gemini-4-neon"))
+        #expect(turnsJsonl.contains("\"gpt-5.4\""))
+
+        let seg2Raw = try String(contentsOf: segStore.absoluteURL(for: healedSeg), encoding: .utf8)
+        let injectedLines = seg2Raw.split(separator: "\n").filter { $0.contains("\"injected_context\"") }
+        #expect(injectedLines.count == 1)
+
+        // Codex session explicitly rejects cross-engine setModel attempts
+        let codexSess = try await manager.session(for: task.id)
+        let badSet = try await codexSess.setModel(provider: "antigravity", modelId: "gemini-4-neon")
+        #expect(!badSet.success)
+        let snapAfterBadSet = try await codexSess.getStateSnapshot()
+        #expect(snapAfterBadSet.modelId == "gpt-5.4")
+
+        // 2. Reverse direction: 0-turn ACP segment with ghost externalSessionId + poisoned "gpt-5.4" modelId auto-heals
+        let acpTask = try env.tasks.createTask(
+            title: "ACP Zero-Turn Ghost Recovery",
+            launch: TaskLaunchOptions(runtime: .codexAppServer, provider: "openai", model: "gpt-5.4")
+        )
+        _ = try segStore.ensureActiveSegment(taskId: acpTask.id, runtime: .codexAppServer)
+        let acpSeg2 = try segStore.sealAndRotate(
+            taskId: acpTask.id,
+            relayReason: "switch_runtime:codex_app_server->agy_acp",
+            handoffNote: "Switched to ACP",
+            targetRuntime: .agyACP
+        )
+        try segStore.updateExternalSessionId(segmentId: acpSeg2.id, taskId: acpTask.id, externalSessionId: "ghost-acp-prewarm")
+        try segStore.updateSegmentModel(segmentId: acpSeg2.id, taskId: acpTask.id, provider: "openai", modelId: "gpt-5.4")
+        try segStore.appendACPEvent(
+            to: acpSeg2,
+            kind: "injected_context",
+            id: "ctx-2",
+            payload: ["text": .string("## PiTask Hard Anchor\nTask ID: \(acpTask.id)")]
+        )
+
+        let acpSess = try await manager.session(for: acpTask.id)
+        try await acpSess.startIfNeeded()
+        let healedACPSeg = try #require(try segStore.activeSegment(taskId: acpTask.id))
+        #expect(healedACPSeg.externalSessionId == "acp-session-1")
+        #expect(healedACPSeg.provider == "antigravity")
+        #expect(healedACPSeg.modelId == "gemini-4-neon")
+
+        let badACPSet = try await acpSess.setModel(provider: "openai", modelId: "gpt-5.4")
+        #expect(!badACPSet.success)
+
+        await manager.shutdownAll()
     }
 }
 

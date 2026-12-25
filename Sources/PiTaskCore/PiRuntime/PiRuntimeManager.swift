@@ -110,6 +110,8 @@ public actor PiRuntimeManager {
         let owner = try env.streamOwner(taskId)
         let config = (try? PiTaskConfig.load(from: env.paths)) ?? PiTaskConfig()
         let taskDir = env.paths.resolveRelativeDataPath(owner.path)
+        let activeSeg = try? segmentStore.activeSegment(taskId: taskId)
+        let activeSegmentIndex = activeSeg?.segmentIndex ?? 1
 
         let created: any AgentStreamDriver
         switch targetRuntime {
@@ -131,10 +133,11 @@ public actor PiRuntimeManager {
         case .agyACP:
             let additionalDirs = resolveAdditionalDirectories(for: owner)
             let systemAppend = buildACPSystemPromptAppend(for: owner, taskDir: taskDir)
-            let launchOptions: TaskLaunchOptions? = {
-                if case let .task(task) = owner { return task.launch }
-                return nil
-            }()
+            let launchOptions = Self.compatibleLaunchOptions(
+                for: owner,
+                targetRuntime: .agyACP,
+                segmentIndex: activeSegmentIndex
+            )
             created = ACPStreamSession(
                 taskId: taskId,
                 projectId: owner.primaryProject,
@@ -157,10 +160,11 @@ public actor PiRuntimeManager {
         case .codexAppServer:
             let additionalDirs = resolveAdditionalDirectories(for: owner)
             let systemAppend = buildACPSystemPromptAppend(for: owner, taskDir: taskDir)
-            let launchOptions: TaskLaunchOptions? = {
-                if case let .task(task) = owner { return task.launch }
-                return nil
-            }()
+            let launchOptions = Self.compatibleLaunchOptions(
+                for: owner,
+                targetRuntime: .codexAppServer,
+                segmentIndex: activeSegmentIndex
+            )
             created = CodexAppServerSession(
                 taskId: taskId,
                 projectId: owner.primaryProject,
@@ -183,6 +187,47 @@ public actor PiRuntimeManager {
         }
         sessions[taskId] = created
         return created
+    }
+
+    private static func compatibleLaunchOptions(
+        for owner: StreamOwner,
+        targetRuntime: AgentRuntimeKind,
+        segmentIndex: Int
+    ) -> TaskLaunchOptions? {
+        guard case let .task(task) = owner, let launch = task.launch else {
+            return nil
+        }
+        // `TaskLaunchOptions` is a creation-time preference for segment #1; once a task
+        // rotates to segment #2+ (or switches runtime), segment metadata owns model state.
+        guard segmentIndex <= 1, launch.effectiveRuntime == targetRuntime else {
+            return nil
+        }
+        let providerLower = (launch.provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let modelTrimmed = (launch.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelLower = modelTrimmed.lowercased()
+
+        switch targetRuntime {
+        case .codexAppServer:
+            if (!providerLower.isEmpty && providerLower != "openai")
+                || modelLower.hasPrefix("gemini")
+                || modelLower.hasPrefix("claude")
+            {
+                return TaskLaunchOptions(runtime: .codexAppServer, thinking: launch.thinking)
+            }
+        case .agyACP:
+            if (!providerLower.isEmpty && providerLower != "antigravity")
+                || modelLower.hasPrefix("gpt-")
+                || modelLower.hasPrefix("o1")
+                || modelLower.hasPrefix("o3")
+                || modelLower.hasPrefix("o4")
+                || modelLower.hasPrefix("codex")
+            {
+                return TaskLaunchOptions(runtime: .agyACP, thinking: launch.thinking)
+            }
+        case .pi:
+            break
+        }
+        return launch
     }
 
     private func resolveAdditionalDirectories(for owner: StreamOwner) -> [String] {
