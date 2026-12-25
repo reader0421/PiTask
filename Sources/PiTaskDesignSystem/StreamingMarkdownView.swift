@@ -61,6 +61,11 @@ public struct StreamingMarkdownView: View {
         }
     }
 
+    struct ImageSpec: Equatable, Sendable {
+        let alt: String
+        let source: String
+    }
+
     enum MarkdownBlock: Equatable {
         case heading(level: Int, text: String)
         case blockquote(String)
@@ -69,6 +74,7 @@ public struct StreamingMarkdownView: View {
         case numbered(indent: Int, prefix: String, text: String)
         case divider
         case image(alt: String, source: String)
+        case imageGallery([ImageSpec])
         case prose(String)
         case code(language: String, code: String, isStreamingIncomplete: Bool)
         case table(headers: [String], alignments: [TableColumnAlignment], rows: [[String]])
@@ -158,9 +164,14 @@ public struct StreamingMarkdownView: View {
                 }
             }
 
-            if let parsedImage = parseStandaloneImageLine(trimmed) {
+            let isLastStreamingLine = isStreaming && idx == lines.count - 1
+            if let parsedImages = parseImageOnlyLine(trimmed, allowIncompleteTrailing: isLastStreamingLine) {
                 flushProse()
-                blocks.append(.image(alt: parsedImage.alt, source: parsedImage.source))
+                if parsedImages.count == 1, let only = parsedImages.first {
+                    blocks.append(.image(alt: only.alt, source: only.source))
+                } else if !parsedImages.isEmpty {
+                    blocks.append(.imageGallery(parsedImages))
+                }
             } else if isHorizontalRule(trimmed) {
                 flushProse()
                 blocks.append(.divider)
@@ -343,23 +354,64 @@ public struct StreamingMarkdownView: View {
         return alignments
     }
 
-    private static func parseStandaloneImageLine(_ trimmed: String) -> (alt: String, source: String)? {
-        guard trimmed.hasPrefix("!["),
-              let midRange = trimmed.range(of: "]("),
-              trimmed.hasSuffix(")")
-        else { return nil }
-        let alt = String(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 2)..<midRange.lowerBound])
-        var src = String(trimmed[midRange.upperBound..<trimmed.index(before: trimmed.endIndex)])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strip optional markdown title `"..."` after URL
+    static func cleanImageDestination(_ raw: String) -> String? {
+        var src = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip optional markdown title `"..."` or `'...'` after URL
         if let quoteSpace = src.range(of: " \""), src.hasSuffix("\"") {
             src = String(src[..<quoteSpace.lowerBound]).trimmingCharacters(in: .whitespaces)
+        } else if let singleQuoteSpace = src.range(of: " '"), src.hasSuffix("'") {
+            src = String(src[..<singleQuoteSpace.lowerBound]).trimmingCharacters(in: .whitespaces)
         }
-        if src.hasPrefix("<") && src.hasSuffix(">") && src.count > 2 {
-            src = String(src.dropFirst().dropLast())
+        if src.hasPrefix("<"), src.hasSuffix(">"), src.count > 2 {
+            src = String(src.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard !src.isEmpty else { return nil }
-        return (alt, src)
+        return src.isEmpty ? nil : src
+    }
+
+    /// Parses a line containing one or more standalone Markdown images (`![alt](src)`), separated only
+    /// by whitespace or `<br>` tags, using balanced bracket/parenthesis matching instead of greedy end-of-line matching.
+    static func parseImageOnlyLine(_ trimmed: String, allowIncompleteTrailing: Bool = false) -> [ImageSpec]? {
+        guard trimmed.hasPrefix("![") else { return nil }
+        var images: [ImageSpec] = []
+        var idx = trimmed.startIndex
+
+        while idx < trimmed.endIndex {
+            // Skip spaces/tabs and inline <br> separators between consecutive images
+            while idx < trimmed.endIndex {
+                let ch = trimmed[idx]
+                if ch == " " || ch == "\t" {
+                    idx = trimmed.index(after: idx)
+                    continue
+                }
+                let rest = trimmed[idx...]
+                if rest.lowercased().hasPrefix("<br"),
+                   let closeAngle = rest.firstIndex(of: ">"),
+                   trimmed.distance(from: idx, to: closeAngle) <= 6
+                {
+                    idx = trimmed.index(after: closeAngle)
+                    continue
+                }
+                break
+            }
+            if idx >= trimmed.endIndex { break }
+
+            guard trimmed[idx] == "!" else { return nil }
+            let bracketIdx = trimmed.index(after: idx)
+            guard bracketIdx < trimmed.endIndex, trimmed[bracketIdx] == "[" else {
+                if allowIncompleteTrailing && !images.isEmpty { break }
+                return nil
+            }
+            guard let parsed = InlineMarkdownText.parseMarkdownLink(in: trimmed, from: bracketIdx),
+                  let src = cleanImageDestination(parsed.destination)
+            else {
+                if allowIncompleteTrailing && !images.isEmpty { break }
+                return nil
+            }
+            images.append(ImageSpec(alt: parsed.label, source: src))
+            idx = parsed.endIndex
+        }
+
+        return images.isEmpty ? nil : images
     }
 
     public static func resolveLocalPath(_ raw: String, baseDirectory: String?) -> (path: String, line: Int?)? {
@@ -734,6 +786,7 @@ private struct MarkdownBlockRowView: View, Equatable {
                 text: text,
                 font: headingFont(for: level),
                 baseDirectory: baseDirectory,
+                onPreviewImage: onPreviewImage,
                 onOpenLocalPath: onOpenLocalPath
             )
             .foregroundStyle(level >= 6 ? .secondary : .primary)
@@ -748,6 +801,7 @@ private struct MarkdownBlockRowView: View, Equatable {
                     text: text,
                     font: .system(size: 13.5),
                     baseDirectory: baseDirectory,
+                    onPreviewImage: onPreviewImage,
                     onOpenLocalPath: onOpenLocalPath
                 )
                 .foregroundStyle(.secondary)
@@ -763,6 +817,7 @@ private struct MarkdownBlockRowView: View, Equatable {
                     text: text,
                     font: .system(size: 14),
                     baseDirectory: baseDirectory,
+                    onPreviewImage: onPreviewImage,
                     onOpenLocalPath: onOpenLocalPath
                 )
             }
@@ -777,6 +832,7 @@ private struct MarkdownBlockRowView: View, Equatable {
                     text: text,
                     font: .system(size: 14),
                     baseDirectory: baseDirectory,
+                    onPreviewImage: onPreviewImage,
                     onOpenLocalPath: onOpenLocalPath
                 )
                 .foregroundStyle(checked ? .secondary : .primary)
@@ -792,6 +848,7 @@ private struct MarkdownBlockRowView: View, Equatable {
                     text: text,
                     font: .system(size: 14),
                     baseDirectory: baseDirectory,
+                    onPreviewImage: onPreviewImage,
                     onOpenLocalPath: onOpenLocalPath
                 )
             }
@@ -812,11 +869,20 @@ private struct MarkdownBlockRowView: View, Equatable {
                 onOpenLocalPath: onOpenLocalPath
             )
 
+        case let .imageGallery(images):
+            MarkdownImageGalleryView(
+                images: images,
+                baseDirectory: baseDirectory,
+                onPreviewImage: onPreviewImage,
+                onOpenLocalPath: onOpenLocalPath
+            )
+
         case let .prose(text):
             InlineMarkdownText(
                 text: text,
                 font: .system(size: 14),
                 baseDirectory: baseDirectory,
+                onPreviewImage: onPreviewImage,
                 onOpenLocalPath: onOpenLocalPath
             )
 
@@ -833,6 +899,7 @@ private struct MarkdownBlockRowView: View, Equatable {
                 alignments: alignments,
                 rows: rows,
                 baseDirectory: baseDirectory,
+                onPreviewImage: onPreviewImage,
                 onOpenLocalPath: onOpenLocalPath
             )
 
@@ -896,12 +963,54 @@ private struct MarkdownBlockRowView: View, Equatable {
     }
 }
 
-// MARK: - Inline Markdown Image Block
+// MARK: - Inline Markdown Image & Multi-Image Gallery Blocks
+
+private struct MarkdownImageGalleryView: View {
+    let images: [StreamingMarkdownView.ImageSpec]
+    let baseDirectory: String?
+    var maxItemWidth: CGFloat = 228
+    var maxItemHeight: CGFloat = 240
+    let onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)?
+    let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
+
+    private var rows: [[StreamingMarkdownView.ImageSpec]] {
+        var result: [[StreamingMarkdownView.ImageSpec]] = []
+        var idx = 0
+        while idx < images.count {
+            let end = min(idx + 2, images.count)
+            result.append(Array(images[idx..<end]))
+            idx = end
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { _, item in
+                        MarkdownInlineImageView(
+                            alt: item.alt,
+                            source: item.source,
+                            baseDirectory: baseDirectory,
+                            maxWidth: maxItemWidth,
+                            maxHeight: maxItemHeight,
+                            onPreviewImage: onPreviewImage,
+                            onOpenLocalPath: onOpenLocalPath
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 private struct MarkdownInlineImageView: View {
     let alt: String
     let source: String
     let baseDirectory: String?
+    var maxWidth: CGFloat = 460
+    var maxHeight: CGFloat = 320
     let onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)?
     let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
 
@@ -909,7 +1018,29 @@ private struct MarkdownInlineImageView: View {
     @State private var copied = false
 
     private var resolvedPath: String? {
-        StreamingMarkdownView.resolveLocalPath(source, baseDirectory: baseDirectory)?.path
+        guard let primary = StreamingMarkdownView.resolveLocalPath(source, baseDirectory: baseDirectory)?.path else {
+            return nil
+        }
+        if MarkdownRenderCache.shared.fileExists(atPath: primary) {
+            return primary
+        }
+        // Fallback: if AI wrote a bare relative filename like `./434-thumb.jpg` for an image saved in `artifacts/`
+        if let baseDirectory, !baseDirectory.isEmpty,
+           !source.hasPrefix("/"), !source.lowercased().hasPrefix("file://")
+        {
+            var rel = source.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rel.hasPrefix("./") { rel = String(rel.dropFirst(2)) }
+            if !rel.hasPrefix("artifacts/") {
+                let candidate = URL(fileURLWithPath: baseDirectory, isDirectory: true)
+                    .appendingPathComponent("artifacts")
+                    .appendingPathComponent(rel)
+                    .standardizedFileURL.path
+                if MarkdownRenderCache.shared.fileExists(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return primary
     }
 
     var body: some View {
@@ -927,7 +1058,7 @@ private struct MarkdownInlineImageView: View {
                         Image(nsImage: nsImage)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: 460, maxHeight: 320, alignment: .leading)
+                            .frame(maxWidth: maxWidth, maxHeight: maxHeight, alignment: .leading)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -969,6 +1100,12 @@ private struct MarkdownInlineImageView: View {
                         Label(L10n.t("复制图片", "Copy Image"), systemImage: "doc.on.doc")
                     }
                     Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(path, forType: .string)
+                    } label: {
+                        Label(L10n.t("复制完整路径", "Copy Full Path"), systemImage: "link")
+                    }
+                    Button {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                     } label: {
                         Label(L10n.t("在访达中显示", "Reveal in Finder"), systemImage: "folder")
@@ -980,10 +1117,13 @@ private struct MarkdownInlineImageView: View {
                     Text(alt)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: maxWidth, alignment: .leading)
                 }
             }
             .padding(.vertical, 2)
         } else {
+            let copyTarget = resolvedPath ?? source
             HStack(spacing: 6) {
                 Image(systemName: "photo")
                     .font(.system(size: 11.5))
@@ -996,6 +1136,14 @@ private struct MarkdownInlineImageView: View {
             .padding(.vertical, 6)
             .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(PiTaskTheme.subtleBorder, lineWidth: 1))
+            .contextMenu {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(copyTarget, forType: .string)
+                } label: {
+                    Label(L10n.t("复制图片路径", "Copy Image Path"), systemImage: "doc.on.doc")
+                }
+            }
         }
     }
 
@@ -1021,43 +1169,146 @@ private struct InlineMarkdownText: View {
     let text: String
     let font: Font
     let baseDirectory: String?
+    var compactImages: Bool = false
+    var onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)? = nil
     let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
+
+    enum InlineSegment: Equatable {
+        case text(String)
+        case images([StreamingMarkdownView.ImageSpec])
+    }
 
     static let plainLocalPathRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"(?<![(\[`"'/\w<])(/(?:Users|tmp|var|opt|Applications)/[^\s`'"\)\]\><,;，。！？；：]+)"#
     )
 
     var body: some View {
-        textContent
-            .font(font)
-            .lineSpacing(5)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .environment(\.openURL, OpenURLAction { url in
-                guard let onOpenLocalPath else { return .systemAction }
-                let scheme = url.scheme?.lowercased()
-                if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "pitask" {
-                    return .systemAction
+        Group {
+            if let segments = Self.splitMixedInlineImages(in: text) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                        switch seg {
+                        case let .text(chunk):
+                            singleTextView(chunk)
+                        case let .images(imgs):
+                            if imgs.count == 1, let only = imgs.first {
+                                MarkdownInlineImageView(
+                                    alt: only.alt,
+                                    source: only.source,
+                                    baseDirectory: baseDirectory,
+                                    maxWidth: compactImages ? 220 : 460,
+                                    maxHeight: compactImages ? 180 : 320,
+                                    onPreviewImage: onPreviewImage,
+                                    onOpenLocalPath: onOpenLocalPath
+                                )
+                            } else {
+                                MarkdownImageGalleryView(
+                                    images: imgs,
+                                    baseDirectory: baseDirectory,
+                                    maxItemWidth: compactImages ? 180 : 228,
+                                    maxItemHeight: compactImages ? 160 : 240,
+                                    onPreviewImage: onPreviewImage,
+                                    onOpenLocalPath: onOpenLocalPath
+                                )
+                            }
+                        }
+                    }
                 }
-                if let resolved = StreamingMarkdownView.resolveLocalPath(url.absoluteString, baseDirectory: baseDirectory) {
-                    onOpenLocalPath(resolved.path, resolved.line)
-                    return .handled
-                }
+            } else {
+                singleTextView(text)
+            }
+        }
+        .font(font)
+        .lineSpacing(5)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let onOpenLocalPath else { return .systemAction }
+            let scheme = url.scheme?.lowercased()
+            if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "pitask" {
                 return .systemAction
-            })
+            }
+            if let resolved = StreamingMarkdownView.resolveLocalPath(url.absoluteString, baseDirectory: baseDirectory) {
+                onOpenLocalPath(resolved.path, resolved.line)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 
     @ViewBuilder
-    private var textContent: some View {
+    private func singleTextView(_ chunk: String) -> some View {
         if let attributed = MarkdownRenderCache.shared.inlineAttributedString(
-            for: text,
+            for: chunk,
             linkifyLocalPaths: onOpenLocalPath != nil,
             baseDirectory: baseDirectory
         ) {
             Text(attributed)
         } else {
-            Text(MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans(text))
+            Text(MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans(chunk))
         }
+    }
+
+    /// Splits inline text containing `![alt](src)` (outside inline code spans) into text and image runs.
+    /// Returns `nil` on the 99% fast path where no valid `![alt](src)` image exists.
+    static func splitMixedInlineImages(in source: String) -> [InlineSegment]? {
+        guard source.contains("![") else { return nil }
+        var segments: [InlineSegment] = []
+        var foundImage = false
+        var idx = source.startIndex
+        var textStart = idx
+
+        func flushText(upTo end: String.Index) {
+            let trimmed = String(source[textStart..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                segments.append(.text(trimmed))
+            }
+        }
+
+        func appendImage(_ spec: StreamingMarkdownView.ImageSpec) {
+            foundImage = true
+            if case let .images(existing) = segments.last {
+                segments[segments.count - 1] = .images(existing + [spec])
+            } else {
+                segments.append(.images([spec]))
+            }
+        }
+
+        while idx < source.endIndex {
+            let ch = source[idx]
+            if ch == "`" {
+                var ticks = 0
+                var cur = idx
+                while cur < source.endIndex, source[cur] == "`" {
+                    ticks += 1
+                    cur = source.index(after: cur)
+                }
+                let closer = String(repeating: "`", count: ticks)
+                if let closeRange = source.range(of: closer, range: cur..<source.endIndex) {
+                    idx = closeRange.upperBound
+                } else {
+                    idx = cur
+                }
+                continue
+            }
+            if ch == "!",
+               case let bracketIdx = source.index(after: idx),
+               bracketIdx < source.endIndex,
+               source[bracketIdx] == "[",
+               let parsed = parseMarkdownLink(in: source, from: bracketIdx),
+               let cleanedSrc = StreamingMarkdownView.cleanImageDestination(parsed.destination)
+            {
+                flushText(upTo: idx)
+                appendImage(StreamingMarkdownView.ImageSpec(alt: parsed.label, source: cleanedSrc))
+                idx = parsed.endIndex
+                textStart = idx
+                continue
+            }
+            idx = source.index(after: idx)
+        }
+        if !foundImage { return nil }
+        flushText(upTo: source.endIndex)
+        return segments
     }
 
     /// Parses `[label](destination)` starting at `start` (which must be `[`).
@@ -1208,6 +1459,7 @@ private struct MarkdownTableView: View {
     let alignments: [StreamingMarkdownView.TableColumnAlignment]
     let rows: [[String]]
     let baseDirectory: String?
+    let onPreviewImage: ((_ title: String, _ image: NSImage, _ filePath: String?) -> Void)?
     let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
 
     private var columnCount: Int {
@@ -1234,6 +1486,8 @@ private struct MarkdownTableView: View {
                             text: text,
                             font: .system(size: 12.5, weight: .semibold),
                             baseDirectory: baseDirectory,
+                            compactImages: true,
+                            onPreviewImage: onPreviewImage,
                             onOpenLocalPath: onOpenLocalPath
                         )
                         .foregroundStyle(.primary)
@@ -1258,6 +1512,8 @@ private struct MarkdownTableView: View {
                                 text: text,
                                 font: .system(size: 12.5),
                                 baseDirectory: baseDirectory,
+                                compactImages: true,
+                                onPreviewImage: onPreviewImage,
                                 onOpenLocalPath: onOpenLocalPath
                             )
                             .foregroundStyle(.primary.opacity(0.92))

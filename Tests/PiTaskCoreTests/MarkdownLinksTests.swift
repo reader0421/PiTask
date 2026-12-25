@@ -72,4 +72,32 @@ struct MarkdownLinksTests {
             Issue.record("Expected webURL third, got \(links[2].kind)")
         }
     }
+
+    @Test("Parses multi-image lines, streaming incomplete trailing images, and mixed inline images")
+    func parsesMultiImageLinesAndStreamingGracefully() {
+        let twoOnOneLine = "![样片 1](./434-thumb.jpg) ![样片 2](./435-thumb.jpg)"
+        let blocks = StreamingMarkdownView.parseBlocks(twoOnOneLine, isStreaming: false)
+        #expect(blocks == [
+            .imageGallery([
+                .init(alt: "样片 1", source: "./434-thumb.jpg"),
+                .init(alt: "样片 2", source: "./435-thumb.jpg"),
+            ]),
+        ])
+
+        // While the second image on the same line is still streaming, keep the first image rendered without flicker
+        let midStream = "![样片 1](./434-thumb.jpg) ![样片 2](./435-th"
+        let streamingBlocks = StreamingMarkdownView.parseBlocks(midStream, isStreaming: true)
+        #expect(streamingBlocks == [
+            .image(alt: "样片 1", source: "./434-thumb.jpg"),
+        ])
+
+        // <br>-separated images on one line also form a gallery
+        let brLine = "![A](<./a (1).png>)<br/>![B](./b.png \"Title\")"
+        #expect(StreamingMarkdownView.parseBlocks(brLine) == [
+            .imageGallery([
+                .init(alt: "A", source: "./a (1).png"),
+                .init(alt: "B", source: "./b.png"),
+            ]),
+        ])
+    }
 }
