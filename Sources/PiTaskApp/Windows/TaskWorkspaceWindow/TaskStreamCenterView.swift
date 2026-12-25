@@ -250,6 +250,7 @@ struct TaskStreamCenterView: View {
                                         )
                                         openWindow(id: "markdown-reader", value: docId)
                                     },
+                                    appState: appState,
                                     failureHint: failureHint
                                 )
                                 .equatable()
@@ -1391,9 +1392,44 @@ struct TaskStreamCenterView: View {
 
     private func openLocalPathInApp(path: String, line: Int?, taskDir: String) {
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard FileManager.default.fileExists(atPath: standardized) else { return }
+        let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-        // 1. Image -> open immediately in in-window Lightbox (zero external Preview jump)
+        // Shift+Click: copy real path (with :line if present), even if the file was deleted/moved
+        if modifiers.contains(.shift) {
+            let formatted = line.map { "\(standardized):\($0)" } ?? standardized
+            appState.copyLinkTarget(formatted)
+            return
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir) else {
+            let name = URL(fileURLWithPath: standardized).lastPathComponent
+            appState.showInfoNotice(
+                L10n.t("文件或目录不存在：\(name)（按住 Shift 点击可复制路径）", "Path not found: \(name) (Shift+Click to copy path)"),
+                durationSeconds: 4.5
+            )
+            return
+        }
+
+        // Option+Click: reveal in Finder
+        if modifiers.contains(.option) {
+            appState.revealLocalPathInFinder(standardized, openDirectoryDirectly: false)
+            return
+        }
+
+        // Command+Click: open with global default Opener
+        if modifiers.contains(.command) {
+            appState.openLocalPathWithOpener(standardized)
+            return
+        }
+
+        // 0. Directory -> open directly in Finder
+        if isDir.boolValue {
+            appState.revealLocalPathInFinder(standardized, openDirectoryDirectly: true)
+            return
+        }
+
+        // 1. Image -> open immediately in in-window Lightbox
         if PiTaskAppState.isImageFile(path: standardized), let img = NSImage(contentsOfFile: standardized) {
             previewImageItem = MediaPreviewItem(
                 title: URL(fileURLWithPath: standardized).lastPathComponent,
@@ -1403,22 +1439,15 @@ struct TaskStreamCenterView: View {
             return
         }
 
-        // 2. File inside a bound repository -> open directly in Code window Monaco browser at file & line
-        for project in appState.projects {
-            for repo in project.repositories {
-                let repoRoot = URL(fileURLWithPath: repo.path).standardizedFileURL.path
-                let prefix = repoRoot.hasSuffix("/") ? repoRoot : repoRoot + "/"
-                if standardized.hasPrefix(prefix) {
-                    let relPath = String(standardized.dropFirst(prefix.count))
-                    appState.requestedCodeRepositoryID = repo.id
-                    appState.requestedCodeFileJump = (repoID: repo.id, relativePath: relPath, line: line)
-                    openWindow(id: "code-workspace")
-                    return
-                }
-            }
+        // 2. File inside a bound repository -> open directly in standalone Code Window (Monaco) at file & line
+        if let repoLoc = appState.boundRepositoryLocation(for: standardized) {
+            appState.requestedCodeRepositoryID = repoLoc.repo.id
+            appState.requestedCodeFileJump = (repoID: repoLoc.repo.id, relativePath: repoLoc.relativePath, line: line)
+            openWindow(id: "code-workspace")
+            return
         }
 
-        // 3. File inside current task directory -> open right inside this window's Task Detail -> Files tab
+        // 3. File inside current task directory -> open in Task Inspector -> Files tab (auto-expands panel)
         let taskRoot = URL(fileURLWithPath: taskDir).standardizedFileURL.path
         let taskPrefix = taskRoot.hasSuffix("/") ? taskRoot : taskRoot + "/"
         if standardized.hasPrefix(taskPrefix) {
@@ -1426,7 +1455,30 @@ struct TaskStreamCenterView: View {
             return
         }
 
-        // 4. Any other local file -> open in-window syntax-highlighted preview sheet
+        // 4. PDF -> open in Preview.app
+        let ext = URL(fileURLWithPath: standardized).pathExtension.lowercased()
+        if ext == "pdf" {
+            appState.openLocalPathInPreviewApp(standardized)
+            return
+        }
+
+        // 5. External Markdown -> open in standalone Markdown Reader window
+        if ["md", "markdown", "mdx"].contains(ext),
+           let content = try? String(contentsOfFile: standardized, encoding: .utf8)
+        {
+            let docId = appState.registerMarkdownReaderDocument(
+                id: "file::\(standardized)",
+                taskId: appState.selectedTaskId ?? "",
+                markdown: content,
+                baseDirectory: URL(fileURLWithPath: standardized).deletingLastPathComponent().path,
+                timestamp: "",
+                isLiveStreaming: false
+            )
+            openWindow(id: "markdown-reader", value: docId)
+            return
+        }
+
+        // 6. Any other local file -> open in-window syntax-highlighted preview sheet
         previewFileItem = LocalFilePreviewItem(path: standardized, line: line)
     }
 
@@ -1696,6 +1748,8 @@ private struct AssistantMessageView: View {
     let onPreviewImage: (MediaPreviewItem) -> Void
     let onOpenLocalPath: (String, Int?) -> Void
     let onOpenMarkdownReader: (String, String, String) -> Void
+    let appState: PiTaskAppState
+    @Environment(\.openWindow) private var openWindow
     @State private var isHovered = false
     @State private var copied = false
 
@@ -1755,6 +1809,179 @@ private struct AssistantMessageView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onHover { isHovered = $0 }
+        .contextMenu {
+            assistantContextMenuContent
+        }
+    }
+
+    @ViewBuilder
+    private var assistantContextMenuContent: some View {
+        let links = StreamingMarkdownView.extractLinks(from: text, baseDirectory: baseDirectory)
+        if links.count == 1, let only = links.first {
+            Section(only.displayTitle) {
+                linkContextMenuItems(for: only)
+            }
+            Divider()
+        } else if links.count > 1 {
+            Menu(L10n.t("链接操作（\(links.count)）", "Link Actions (\(links.count))")) {
+                ForEach(links) { item in
+                    Menu(item.displayTitle) {
+                        linkContextMenuItems(for: item)
+                    }
+                }
+            }
+            Divider()
+        }
+        Button {
+            appState.copyLinkTarget(text, label: L10n.t("消息内容", "Message"))
+        } label: {
+            Label(L10n.t("复制整条消息", "Copy Full Message"), systemImage: "doc.on.doc")
+        }
+    }
+
+    @ViewBuilder
+    private func linkContextMenuItems(for link: StreamingMarkdownView.MarkdownExtractedLink) -> some View {
+        switch link.kind {
+        case let .localFile(path, line):
+            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+            let fileName = URL(fileURLWithPath: path).lastPathComponent
+            let taskRoot = URL(fileURLWithPath: baseDirectory).standardizedFileURL.path
+            let taskPrefix = taskRoot.hasSuffix("/") ? taskRoot : taskRoot + "/"
+            let isInTaskDir = path.hasPrefix(taskPrefix)
+            let repoLoc = appState.boundRepositoryLocation(for: path)
+
+            if link.exists {
+                if let repoLoc {
+                    Button {
+                        appState.requestedCodeRepositoryID = repoLoc.repo.id
+                        appState.requestedCodeFileJump = (repoID: repoLoc.repo.id, relativePath: repoLoc.relativePath, line: line)
+                        openWindow(id: "code-workspace")
+                    } label: {
+                        Label(L10n.t("在独立代码窗打开", "Open in Code Window"), systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                }
+                if isInTaskDir {
+                    Button {
+                        appState.requestedInspectorFileURL = URL(fileURLWithPath: path)
+                    } label: {
+                        Label(L10n.t("在任务面板打开", "Open in Task Panel"), systemImage: "sidebar.right")
+                    }
+                }
+                if ["md", "markdown", "mdx"].contains(ext) {
+                    Button {
+                        if let content = try? String(contentsOfFile: path, encoding: .utf8) {
+                            let docId = appState.registerMarkdownReaderDocument(
+                                id: "file::\(path)",
+                                taskId: appState.selectedTaskId ?? "",
+                                markdown: content,
+                                baseDirectory: URL(fileURLWithPath: path).deletingLastPathComponent().path,
+                                timestamp: "",
+                                isLiveStreaming: false
+                            )
+                            openWindow(id: "markdown-reader", value: docId)
+                        }
+                    } label: {
+                        Label(L10n.t("在独立阅读窗打开", "Open in Reader Window"), systemImage: "macwindow")
+                    }
+                }
+                Button {
+                    appState.openLocalPathInPreviewApp(path)
+                } label: {
+                    Label(L10n.t("用 Preview.app 打开", "Open in Preview.app"), systemImage: "eye")
+                }
+                let defaultOpener = appState.config.openers.first(where: { $0.id == appState.config.defaultOpenerId })
+                Button {
+                    appState.openLocalPathWithOpener(path)
+                } label: {
+                    Label(
+                        L10n.t("用 \(defaultOpener?.name ?? "默认编辑器") 打开", "Open with \(defaultOpener?.name ?? "Default Opener")"),
+                        systemImage: "arrow.up.forward.app"
+                    )
+                }
+                let installedOpeners = appState.config.openers.filter { $0.isAvailableOnCurrentMac() }
+                if !installedOpeners.isEmpty {
+                    Menu(L10n.t("打开方式", "Open With")) {
+                        ForEach(installedOpeners) { opener in
+                            Button(opener.name) {
+                                appState.openLocalPathWithOpener(path, openerId: opener.id)
+                            }
+                        }
+                        Divider()
+                        Button(L10n.t("系统默认应用", "System Default App")) {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                        }
+                    }
+                }
+                Button {
+                    appState.revealLocalPathInFinder(path)
+                } label: {
+                    Label(L10n.t("在 Finder 中显示", "Reveal in Finder"), systemImage: "folder")
+                }
+                Divider()
+            } else {
+                Text(L10n.t("文件不存在", "File not found"))
+            }
+
+            Button {
+                appState.copyLinkTarget(path, label: fileName)
+            } label: {
+                Label(L10n.t("复制完整路径", "Copy Full Path"), systemImage: "doc.on.doc")
+            }
+            if let line {
+                Button {
+                    appState.copyLinkTarget("\(path):\(line)", label: "\(fileName):\(line)")
+                } label: {
+                    Label(L10n.t("复制路径及行号 (:\(line))", "Copy Path with Line (:\(line))"), systemImage: "number")
+                }
+            }
+            Button {
+                appState.copyLinkTarget(fileName, label: fileName)
+            } label: {
+                Label(L10n.t("复制文件名", "Copy File Name"), systemImage: "textformat")
+            }
+
+        case let .localDirectory(path):
+            let dirName = URL(fileURLWithPath: path).lastPathComponent
+            if link.exists {
+                Button {
+                    appState.revealLocalPathInFinder(path, openDirectoryDirectly: true)
+                } label: {
+                    Label(L10n.t("在 Finder 中打开", "Open in Finder"), systemImage: "folder")
+                }
+                let defaultOpener = appState.config.openers.first(where: { $0.id == appState.config.defaultOpenerId })
+                Button {
+                    appState.openLocalPathWithOpener(path)
+                } label: {
+                    Label(
+                        L10n.t("用 \(defaultOpener?.name ?? "默认编辑器") 打开", "Open with \(defaultOpener?.name ?? "Default Opener")"),
+                        systemImage: "arrow.up.forward.app"
+                    )
+                }
+                Button {
+                    appState.openLocalPathWithOpener(path, openerId: appState.config.defaultTerminalOpenerId)
+                } label: {
+                    Label(L10n.t("在默认终端中打开", "Open in Terminal"), systemImage: "terminal")
+                }
+                Divider()
+            }
+            Button {
+                appState.copyLinkTarget(path, label: dirName.isEmpty ? path : dirName)
+            } label: {
+                Label(L10n.t("复制目录路径", "Copy Directory Path"), systemImage: "doc.on.doc")
+            }
+
+        case let .webURL(url):
+            Button {
+                NSWorkspace.shared.open(url)
+            } label: {
+                Label(L10n.t("在默认浏览器中打开", "Open in Browser"), systemImage: "safari")
+            }
+            Button {
+                appState.copyLinkTarget(url.absoluteString, label: url.host ?? url.absoluteString)
+            } label: {
+                Label(L10n.t("复制链接地址", "Copy URL"), systemImage: "link")
+            }
+        }
     }
 }
 
@@ -2003,6 +2230,7 @@ private struct TimelineHistoryRowsView: View, Equatable {
     let onOpenOutput: (String?) -> Void
     let onOpenSubscription: (String?) -> Void
     let onOpenMarkdownReader: (String, String, String) -> Void
+    let appState: PiTaskAppState
     let failureHint: (String) -> String
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -2062,6 +2290,7 @@ private struct TimelineHistoryRowsView: View, Equatable {
                 onOpenOutput: onOpenOutput,
                 onOpenSubscription: onOpenSubscription,
                 onOpenMarkdownReader: onOpenMarkdownReader,
+                appState: appState,
                 failureHint: failureHint
             )
             .equatable()
@@ -2117,6 +2346,7 @@ private struct TimelineHistoryRowItemView: View, Equatable {
     let onOpenOutput: (String?) -> Void
     let onOpenSubscription: (String?) -> Void
     let onOpenMarkdownReader: (String, String, String) -> Void
+    let appState: PiTaskAppState
     let failureHint: (String) -> String
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -2214,7 +2444,8 @@ private struct TimelineHistoryRowItemView: View, Equatable {
                     baseDirectory: taskDir,
                     onPreviewImage: onPreviewImage,
                     onOpenLocalPath: onOpenLocalPath,
-                    onOpenMarkdownReader: onOpenMarkdownReader
+                    onOpenMarkdownReader: onOpenMarkdownReader,
+                    appState: appState
                 )
             }
 

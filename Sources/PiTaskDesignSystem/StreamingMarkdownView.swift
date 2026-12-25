@@ -362,23 +362,43 @@ public struct StreamingMarkdownView: View {
         return (alt, src)
     }
 
-    static func resolveLocalPath(_ raw: String, baseDirectory: String?) -> (path: String, line: Int?)? {
+    public static func resolveLocalPath(_ raw: String, baseDirectory: String?) -> (path: String, line: Int?)? {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("<"), cleaned.hasSuffix(">"), cleaned.count > 2 {
+            cleaned = String(cleaned.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard !cleaned.isEmpty else { return nil }
-        if cleaned.hasPrefix("http://") || cleaned.hasPrefix("https://") || cleaned.hasPrefix("mailto:") {
+        let lower = cleaned.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:") || lower.hasPrefix("pitask://") {
             return nil
         }
 
         var lineNumber: Int? = nil
-        if cleaned.hasPrefix("file://"), let url = URL(string: cleaned) {
-            if let frag = url.fragment {
-                if frag.hasPrefix("L"), let n = Int(frag.dropFirst().prefix(while: \.isNumber)) {
-                    lineNumber = n
-                } else if let n = Int(frag) {
-                    lineNumber = n
+        if lower.hasPrefix("file://") {
+            if let url = URL(string: cleaned) {
+                if let frag = url.fragment {
+                    if frag.hasPrefix("L"), let n = Int(frag.dropFirst().prefix(while: \.isNumber)) {
+                        lineNumber = n
+                    } else if let n = Int(frag) {
+                        lineNumber = n
+                    }
+                }
+                cleaned = url.path
+            } else {
+                // Unencoded file:// URL (e.g. containing CJK characters or spaces)
+                cleaned = String(cleaned.dropFirst("file://".count))
+                cleaned = cleaned.removingPercentEncoding ?? cleaned
+                if let hashIdx = cleaned.lastIndex(of: "#") {
+                    let frag = String(cleaned[cleaned.index(after: hashIdx)...])
+                    if frag.hasPrefix("L"), let n = Int(frag.dropFirst().prefix(while: \.isNumber)) {
+                        lineNumber = n
+                        cleaned = String(cleaned[..<hashIdx])
+                    } else if let n = Int(frag) {
+                        lineNumber = n
+                        cleaned = String(cleaned[..<hashIdx])
+                    }
                 }
             }
-            cleaned = url.path
         } else {
             cleaned = cleaned.removingPercentEncoding ?? cleaned
             // Parse optional `:123` or `#L123` suffix
@@ -410,6 +430,156 @@ public struct StreamingMarkdownView: View {
             return (resolved, lineNumber)
         }
         return nil
+    }
+
+    /// A link or local file path discovered in a Markdown message, used by message context menus.
+    public struct MarkdownExtractedLink: Identifiable, Hashable, Sendable {
+        public enum Kind: Hashable, Sendable {
+            case localFile(path: String, line: Int?)
+            case localDirectory(path: String)
+            case webURL(URL)
+        }
+
+        public let id: String
+        public let label: String
+        public let kind: Kind
+        public let exists: Bool
+
+        public var displayTitle: String {
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch kind {
+            case let .localFile(path, line):
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                let lineSuffix = line.map { ":\($0)" } ?? ""
+                if trimmed.isEmpty || trimmed == path || trimmed.hasPrefix("/") || trimmed.hasPrefix("file://") {
+                    return name + lineSuffix
+                }
+                return trimmed
+            case let .localDirectory(path):
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                if trimmed.isEmpty || trimmed == path || trimmed.hasPrefix("/") || trimmed.hasPrefix("file://") {
+                    return name.isEmpty ? path : name
+                }
+                return trimmed
+            case let .webURL(url):
+                if trimmed.isEmpty || trimmed == url.absoluteString {
+                    return url.host ?? url.absoluteString
+                }
+                return trimmed
+            }
+        }
+    }
+
+    /// Extracts unique clickable links (Markdown links, bare local paths, and bare http/https URLs)
+    /// from a Markdown document while skipping fenced code blocks and inline code spans.
+    public static func extractLinks(from markdown: String, baseDirectory: String?) -> [MarkdownExtractedLink] {
+        var results: [MarkdownExtractedLink] = []
+        var seen = Set<String>()
+
+        func appendLocal(_ rawDest: String, label: String, requireExists: Bool) {
+            guard let resolved = resolveLocalPath(rawDest, baseDirectory: baseDirectory) else { return }
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir)
+            if requireExists && !exists { return }
+            let kind: MarkdownExtractedLink.Kind = (exists && isDir.boolValue)
+                ? .localDirectory(path: resolved.path)
+                : .localFile(path: resolved.path, line: resolved.line)
+            let key = "local:\(resolved.path)#\(resolved.line ?? 0)"
+            guard seen.insert(key).inserted else { return }
+            results.append(MarkdownExtractedLink(id: key, label: label, kind: kind, exists: exists))
+        }
+
+        func appendWeb(_ rawURL: String, label: String) {
+            var cleaned = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.hasPrefix("<"), cleaned.hasSuffix(">"), cleaned.count > 2 {
+                cleaned = String(cleaned.dropFirst().dropLast())
+            }
+            guard let url = URL(string: cleaned),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https"
+            else { return }
+            let key = "web:\(url.absoluteString)"
+            guard seen.insert(key).inserted else { return }
+            results.append(MarkdownExtractedLink(id: key, label: label, kind: .webURL(url), exists: true))
+        }
+
+        // Strip fenced code blocks line-by-line first
+        var nonCodeLines: [String] = []
+        var inFence = false
+        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inFence.toggle()
+                continue
+            }
+            if !inFence {
+                nonCodeLines.append(String(line))
+            }
+        }
+        let body = nonCodeLines.joined(separator: "\n")
+
+        // Walk inline text: skip `...`, collect [label](dest), and scan outside segments for bare paths & URLs
+        var idx = body.startIndex
+        var plainStart = idx
+        let bareURLRegex = try? NSRegularExpression(pattern: #"https?://[^\s<>\)\]\`"']+"#)
+
+        func scanPlainSegment(_ seg: Substring) {
+            guard !seg.isEmpty else { return }
+            let str = String(seg)
+            let ns = str as NSString
+            if let pathRegex = InlineMarkdownText.plainLocalPathRegex {
+                for m in pathRegex.matches(in: str, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+                    let rawPath = ns.substring(with: m.range(at: 1))
+                    appendLocal(rawPath, label: rawPath, requireExists: true)
+                }
+            }
+            if let bareURLRegex {
+                for m in bareURLRegex.matches(in: str, range: NSRange(location: 0, length: ns.length)) {
+                    var raw = ns.substring(with: m.range)
+                    while let last = raw.last, ".,;:!?，。；：！？".contains(last) {
+                        raw.removeLast()
+                    }
+                    appendWeb(raw, label: raw)
+                }
+            }
+        }
+
+        while idx < body.endIndex {
+            let ch = body[idx]
+            if ch == "`" {
+                scanPlainSegment(body[plainStart..<idx])
+                var ticks = 0
+                var cur = idx
+                while cur < body.endIndex, body[cur] == "`" {
+                    ticks += 1
+                    cur = body.index(after: cur)
+                }
+                let closer = String(repeating: "`", count: ticks)
+                if let closeRange = body.range(of: closer, range: cur..<body.endIndex) {
+                    idx = closeRange.upperBound
+                } else {
+                    idx = cur
+                }
+                plainStart = idx
+                continue
+            }
+            if ch == "[", let parsed = InlineMarkdownText.parseMarkdownLink(in: body, from: idx) {
+                scanPlainSegment(body[plainStart..<idx])
+                let dest = parsed.destination.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = dest.lowercased()
+                if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                    appendWeb(dest, label: parsed.label)
+                } else if !lower.hasPrefix("mailto:") && !lower.hasPrefix("pitask://") {
+                    appendLocal(dest, label: parsed.label, requireExists: false)
+                }
+                idx = parsed.endIndex
+                plainStart = idx
+                continue
+            }
+            idx = body.index(after: idx)
+        }
+        scanPlainSegment(body[plainStart..<body.endIndex])
+        return results
     }
 }
 
@@ -488,13 +658,16 @@ final class MarkdownRenderCache {
         return parsed
     }
 
-    func inlineAttributedString(for text: String, linkifyLocalPaths: Bool) -> AttributedString? {
-        let key = cacheKey(for: text, salt: linkifyLocalPaths ? "inl1" : "inl0")
+    func inlineAttributedString(for text: String, linkifyLocalPaths: Bool, baseDirectory: String? = nil) -> AttributedString? {
+        let baseKey = baseDirectory ?? ""
+        let key = cacheKey(for: text, salt: linkifyLocalPaths ? "inl1:\(baseKey)" : "inl0")
         if let hit = inlineCache.object(forKey: key), hit.source == text {
             return hit.value
         }
         let normalized = MarkdownInlineSanitizer.replaceHTMLBreaksOutsideCodeSpans(text)
-        let prepared = linkifyLocalPaths ? InlineMarkdownText.linkifyPlainLocalPaths(in: normalized) : normalized
+        let prepared = linkifyLocalPaths
+            ? InlineMarkdownText.linkifyPlainLocalPaths(in: normalized, baseDirectory: baseDirectory)
+            : normalized
         guard let attributed = try? AttributedString(
             markdown: prepared,
             options: AttributedString.MarkdownParsingOptions(
@@ -850,8 +1023,8 @@ private struct InlineMarkdownText: View {
     let baseDirectory: String?
     let onOpenLocalPath: ((_ path: String, _ line: Int?) -> Void)?
 
-    private static let plainLocalPathRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?<![(\[`"'/\w])(/(?:Users|tmp|var|opt|Applications)/[^\s`'"\)\]\>,;，。！？；：]+)"#
+    static let plainLocalPathRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?<![(\[`"'/\w<])(/(?:Users|tmp|var|opt|Applications)/[^\s`'"\)\]\><,;，。！？；：]+)"#
     )
 
     var body: some View {
@@ -863,7 +1036,7 @@ private struct InlineMarkdownText: View {
             .environment(\.openURL, OpenURLAction { url in
                 guard let onOpenLocalPath else { return .systemAction }
                 let scheme = url.scheme?.lowercased()
-                if scheme == "http" || scheme == "https" || scheme == "mailto" {
+                if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "pitask" {
                     return .systemAction
                 }
                 if let resolved = StreamingMarkdownView.resolveLocalPath(url.absoluteString, baseDirectory: baseDirectory) {
@@ -878,7 +1051,8 @@ private struct InlineMarkdownText: View {
     private var textContent: some View {
         if let attributed = MarkdownRenderCache.shared.inlineAttributedString(
             for: text,
-            linkifyLocalPaths: onOpenLocalPath != nil
+            linkifyLocalPaths: onOpenLocalPath != nil,
+            baseDirectory: baseDirectory
         ) {
             Text(attributed)
         } else {
@@ -886,36 +1060,144 @@ private struct InlineMarkdownText: View {
         }
     }
 
-    /// Converts standalone absolute local file paths (e.g. `/Users/.../hello.ts`) outside existing markdown links/code
-    /// into clickable `file://` links if the file exists on disk.
+    /// Parses `[label](destination)` starting at `start` (which must be `[`).
+    static func parseMarkdownLink(
+        in source: String,
+        from start: String.Index
+    ) -> (label: String, destination: String, endIndex: String.Index)? {
+        guard start < source.endIndex, source[start] == "[" else { return nil }
+        var idx = source.index(after: start)
+        var bracketDepth = 1
+        while idx < source.endIndex, bracketDepth > 0 {
+            let ch = source[idx]
+            if ch == "\\" {
+                idx = source.index(after: idx)
+                if idx < source.endIndex { idx = source.index(after: idx) }
+                continue
+            }
+            if ch == "[" { bracketDepth += 1 }
+            else if ch == "]" { bracketDepth -= 1; if bracketDepth == 0 { break } }
+            else if ch == "\n" { return nil }
+            idx = source.index(after: idx)
+        }
+        guard bracketDepth == 0, idx < source.endIndex else { return nil }
+        let label = String(source[source.index(after: start)..<idx])
+        let afterCloseBracket = source.index(after: idx)
+        guard afterCloseBracket < source.endIndex, source[afterCloseBracket] == "(" else { return nil }
+        var destIdx = source.index(after: afterCloseBracket)
+        var parenDepth = 1
+        while destIdx < source.endIndex, parenDepth > 0 {
+            let ch = source[destIdx]
+            if ch == "\\" {
+                destIdx = source.index(after: destIdx)
+                if destIdx < source.endIndex { destIdx = source.index(after: destIdx) }
+                continue
+            }
+            if ch == "(" { parenDepth += 1 }
+            else if ch == ")" { parenDepth -= 1; if parenDepth == 0 { break } }
+            else if ch == "\n" { return nil }
+            destIdx = source.index(after: destIdx)
+        }
+        guard parenDepth == 0, destIdx < source.endIndex else { return nil }
+        let dest = String(source[source.index(after: afterCloseBracket)..<destIdx])
+        return (label, dest, source.index(after: destIdx))
+    }
+
+    private static func encodedFileURLString(path: String, line: Int?) -> String {
+        var s = URL(fileURLWithPath: path).absoluteString
+        if let line { s += "#L\(line)" }
+        return s
+    }
+
+    /// Normalizes existing Markdown links with local paths (percent-encoding CJK/spaces so
+    /// `AttributedString(markdown:)` parses them cleanly without nesting) and converts standalone
+    /// absolute local file paths outside existing links & code spans into clickable `file://` links.
     @MainActor
-    static func linkifyPlainLocalPaths(in source: String) -> String {
-        guard source.contains("/Users/") || source.contains("/tmp/") || source.contains("/var/") || source.contains("/opt/") || source.contains("/Applications/") else {
-            return source
-        }
-        guard let regex = plainLocalPathRegex else { return source }
-        let ns = source as NSString
-        let matches = regex.matches(in: source, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return source }
+    static func linkifyPlainLocalPaths(in source: String, baseDirectory: String? = nil) -> String {
+        let hasMarkdownLink = source.contains("](")
+        let hasPlainPath = source.contains("/Users/") || source.contains("/tmp/") || source.contains("/var/") || source.contains("/opt/") || source.contains("/Applications/")
+        guard hasMarkdownLink || hasPlainPath else { return source }
 
-        var result = source
-        for match in matches.reversed() {
-            guard match.numberOfRanges >= 2 else { continue }
-            let range = match.range(at: 1)
-            let rawPath = ns.substring(with: range)
-            guard let resolved = StreamingMarkdownView.resolveLocalPath(rawPath, baseDirectory: nil),
-                  MarkdownRenderCache.shared.fileExists(atPath: resolved.path)
-            else { continue }
+        var output = ""
+        output.reserveCapacity(source.count + 64)
+        var idx = source.startIndex
+        var plainStart = idx
 
-            var fileURLString = URL(fileURLWithPath: resolved.path).absoluteString
-            if let line = resolved.line {
-                fileURLString += "#L\(line)"
+        func flushPlain(_ seg: Substring) {
+            guard !seg.isEmpty else { return }
+            let str = String(seg)
+            guard let regex = plainLocalPathRegex,
+                  str.contains("/Users/") || str.contains("/tmp/") || str.contains("/var/") || str.contains("/opt/") || str.contains("/Applications/")
+            else {
+                output.append(str)
+                return
             }
-            if let swiftRange = Range(range, in: result) {
-                result.replaceSubrange(swiftRange, with: "[\(rawPath)](\(fileURLString))")
+            let ns = str as NSString
+            let matches = regex.matches(in: str, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else {
+                output.append(str)
+                return
             }
+            var replaced = str
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 2 else { continue }
+                let range = match.range(at: 1)
+                let rawPath = ns.substring(with: range)
+                guard let resolved = StreamingMarkdownView.resolveLocalPath(rawPath, baseDirectory: nil),
+                      MarkdownRenderCache.shared.fileExists(atPath: resolved.path)
+                else { continue }
+                let fileURLString = encodedFileURLString(path: resolved.path, line: resolved.line)
+                if let swiftRange = Range(range, in: replaced) {
+                    replaced.replaceSubrange(swiftRange, with: "[\(rawPath)](\(fileURLString))")
+                }
+            }
+            output.append(replaced)
         }
-        return result
+
+        while idx < source.endIndex {
+            let ch = source[idx]
+            if ch == "`" {
+                flushPlain(source[plainStart..<idx])
+                var ticks = 0
+                var cur = idx
+                while cur < source.endIndex, source[cur] == "`" {
+                    ticks += 1
+                    cur = source.index(after: cur)
+                }
+                let closer = String(repeating: "`", count: ticks)
+                if let closeRange = source.range(of: closer, range: cur..<source.endIndex) {
+                    output.append(contentsOf: source[idx..<closeRange.upperBound])
+                    idx = closeRange.upperBound
+                } else {
+                    output.append(contentsOf: source[idx..<cur])
+                    idx = cur
+                }
+                plainStart = idx
+                continue
+            }
+            if ch == "[", let parsed = parseMarkdownLink(in: source, from: idx) {
+                flushPlain(source[plainStart..<idx])
+                let trimmedDest = parsed.destination.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerDest = trimmedDest.lowercased()
+                if !lowerDest.hasPrefix("http://"),
+                   !lowerDest.hasPrefix("https://"),
+                   !lowerDest.hasPrefix("mailto:"),
+                   !lowerDest.hasPrefix("pitask://"),
+                   let resolved = StreamingMarkdownView.resolveLocalPath(trimmedDest, baseDirectory: baseDirectory)
+                {
+                    let encoded = encodedFileURLString(path: resolved.path, line: resolved.line)
+                    output.append("[\(parsed.label)](\(encoded))")
+                } else {
+                    output.append(contentsOf: source[idx..<parsed.endIndex])
+                }
+                idx = parsed.endIndex
+                plainStart = idx
+                continue
+            }
+            idx = source.index(after: idx)
+        }
+        flushPlain(source[plainStart..<source.endIndex])
+        return output
     }
 }
 
