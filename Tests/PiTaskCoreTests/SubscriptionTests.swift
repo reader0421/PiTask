@@ -119,17 +119,21 @@ struct SubscriptionTests {
         let coordinator = InboxWakeCoordinator(env: env, runtime: runtime)
 
         let nowStr = ISO8601Clock.nowString()
-        // Seed a passive wake event with $3.50 and a subscription wake event with $12.00
+        // Seed a passive wake event with $3.50, a subscription wake event with $12.00, and an internal task_collab event with $8.00
         try env.db.execute(
-            "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd, wake_source_kind) VALUES (?, 'inbox:1', ?, 3.5, 'passive_inbox');",
+            "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd, wake_source_kind) VALUES (?, 'inbox:seed-passive', ?, 3.5, 'passive_inbox');",
             bindings: [.text(task.id), .text(nowStr)]
         )
         try env.db.execute(
             "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd, wake_source_kind) VALUES (?, 'sub:SUB-1:1', ?, 12.0, 'subscription');",
             bindings: [.text(task.id), .text(nowStr)]
         )
+        try env.db.execute(
+            "INSERT INTO task_wake_events (task_id, trigger_source, occurred_at, cost_usd, wake_source_kind) VALUES (?, 'inbox:seed-collab', ?, 8.0, 'task_collab');",
+            bindings: [.text(task.id), .text(nowStr)]
+        )
 
-        // Passive daily wake cost must ONLY count passive_inbox ($3.50), never subscription ($12.00)
+        // Passive daily wake cost must ONLY count passive_inbox ($3.50), never subscription ($12.00) or task_collab ($8.00)
         let taskCost = await coordinator.dailyWakeCost(taskId: task.id)
         let globalCost = await coordinator.dailyWakeCost(taskId: nil)
         #expect(abs(taskCost - 3.5) < 0.0001)
@@ -150,6 +154,92 @@ struct SubscriptionTests {
         )
         #expect(matched?.subscription.id == sub.id)
         #expect(matched?.subscription.status == .fulfilled)
+
+        // Even when daily USD budget ($1.00) is exceeded, quiet hours cover 00:00-23:59, and passive_inbox hourly cap (1) is full:
+        // - External/scheduled inbox delivery (`scheduler:JOB-1`) is suppressed by external gates;
+        // - Internal peer-task dispatch (`fromTaskId: peerTask.id`) still wakes via `[PiTask Task Dispatch]` without turn_budget!
+        var strictCfg = PiTaskConfig()
+        strictCfg.autoWakeBudgetUsdPerDay = 1.0
+        strictCfg.autoWakeBudgetUsdPerTaskPerDay = 1.0
+        strictCfg.maxAutoWakesPerHour = 1
+        strictCfg.quietHours = "00:00-23:59"
+        try strictCfg.save(to: env.paths)
+
+        let peerInitiative = try env.tasks.createTask(title: "Cloud Storage Initiative")
+        let mockPi = root.appendingPathComponent("mock-dispatch-pi.py")
+        let mockScript = """
+        #!/usr/bin/env python3
+        import json, os, sys
+        \(recordPythonPID)
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line: continue
+            cmd = json.loads(line)
+            cid = cmd.get("id")
+            ctype = cmd.get("type")
+            if ctype == "prompt":
+                with open(os.path.join(os.getcwd(), "received_prompt.txt"), "w", encoding="utf-8") as f:
+                    f.write(cmd.get("message", ""))
+                sys.stdout.write(json.dumps({"id": cid, "type": "response", "command": "prompt", "success": True}) + "\\n")
+                sys.stdout.write(json.dumps({"type": "agent_start"}) + "\\n")
+                sys.stdout.write(json.dumps({"type": "agent_end"}) + "\\n")
+                sys.stdout.write(json.dumps({"type": "agent_settled"}) + "\\n")
+                sys.stdout.flush()
+            else:
+                sys.stdout.write(json.dumps({"id": cid, "type": "response", "command": ctype or "", "success": True, "data": {}}) + "\\n")
+                sys.stdout.flush()
+        """
+        try mockScript.write(to: mockPi, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: mockPi.path)
+
+        let liveRuntime = PiRuntimeManager(
+            env: env,
+            launchOverride: PiLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [mockPi.path] }
+        )
+        let liveCoordinator = InboxWakeCoordinator(env: env, runtime: liveRuntime, debounceOverrideMs: 25)
+
+        // 1. External scheduler alert -> blocked by quiet hours / budget
+        let extArrival = try env.tasks.sendInbox(
+            toTaskId: task.id,
+            fromTaskId: "scheduler:JOB-99",
+            kind: .alert,
+            summary: "Cron noise",
+            level: .warn
+        )
+        _ = try await liveCoordinator.handleInboxArrival(extArrival)
+        try await Task.sleep(for: .milliseconds(90))
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let promptFile = taskDir.appendingPathComponent("received_prompt.txt")
+        #expect(!FileManager.default.fileExists(atPath: promptFile.path))
+
+        // 2. Internal task-to-task dispatch -> bypasses external budget & quiet hours, uses [PiTask Task Dispatch] without turn_budget
+        let peerArrival = try env.tasks.sendInbox(
+            toTaskId: task.id,
+            fromTaskId: peerInitiative.id,
+            kind: .milestone,
+            summary: "[合批追加] 请在原单追加并实施本地开发与沙箱验证",
+            level: .ok
+        )
+        #expect(try await liveCoordinator.handleInboxArrival(peerArrival) == true)
+        for _ in 0..<200 {
+            if FileManager.default.fileExists(atPath: promptFile.path) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let promptReceived = try String(contentsOf: promptFile, encoding: .utf8)
+        #expect(promptReceived.hasPrefix("[PiTask Task Dispatch]"))
+        #expect(!promptReceived.contains("turn_budget="))
+        #expect(!promptReceived.contains("not authority"))
+        #expect(promptReceived.contains(peerInitiative.id))
+        #expect(!promptReceived.contains("Cron noise"))
+
+        let collabRows = try env.db.query(
+            "SELECT wake_source_kind FROM task_wake_events WHERE task_id = ? AND trigger_source LIKE ?;",
+            bindings: [.text(task.id), .text("%inbox:\(peerArrival.message.id)%")]
+        )
+        #expect(try collabRows.first?.string("wake_source_kind") == "task_collab")
+
+        await liveCoordinator.cancelAll()
+        await liveRuntime.shutdownAll()
     }
 
     @Test("needs_review persists across tasks and temporary sessions and clears on task completion")

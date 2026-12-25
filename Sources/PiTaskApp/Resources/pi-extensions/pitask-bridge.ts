@@ -440,6 +440,8 @@ export default function piTaskBridge(pi: any) {
 
   const wakePrompt = (text: unknown) => typeof text === "string" &&
     (text.startsWith("[PiTask Inbox Auto-Wake") || text.startsWith("[PiTask Auto-Wake"));
+  const inboxEnvelopePrompt = (text: unknown) => typeof text === "string" &&
+    (wakePrompt(text) || text.startsWith("[PiTask Task Dispatch]"));
   // A queued follow-up may join an existing run without before_agent_start.
   if (!temporary) pi.on("message_start", (event: any) => {
     if (event?.message?.role !== "user") return;
@@ -495,7 +497,8 @@ export default function piTaskBridge(pi: any) {
       sections.pitask_identity = formatIdentitySection(info);
       sections.pitask_handoff = formatHandoffSection(info);
       sections.pitask_progress = formatProgressSection(info);
-      sections.pitask_inbox = formatInboxSection(info, autoWakeRun ? String(event?.prompt || "") : undefined);
+      const promptStr = String(event?.prompt || "");
+      sections.pitask_inbox = formatInboxSection(info, inboxEnvelopePrompt(promptStr) ? promptStr : undefined);
       sections.pitask_secrets = formatSecretsSection(info);
     }
 

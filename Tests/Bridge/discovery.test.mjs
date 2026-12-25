@@ -392,4 +392,29 @@ test('inbox brief shows repeat/cooldown tags and avoids repeating bodies already
   assert.match(wake, /#8 \[ok\/report\] \(full text in the wake message\)/);
   assert.doesNotMatch(wake, /body B/);
   assert.match(wake, /long body A/);
+
+  const dispatch = formatInboxSection(brief, '[PiTask Task Dispatch] (time=t1)\n- #8 [ok/report] from T-2: body B');
+  assert.match(dispatch, /#8 \[ok\/report\] \(full text in the wake message\)/);
+  assert.doesNotMatch(dispatch, /body B/);
+});
+
+test('internal [PiTask Task Dispatch] does not activate auto-wake restricted mode or turn budget', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pitask-bridge-dispatch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, 'config.json'),
+    JSON.stringify({
+      auto_wake_max_turns: 2,
+      auto_wake_restricted_mode: true,
+    })
+  );
+
+  const { events, start, call } = await harness(t, 'T-2', '', dir);
+  await call('project', { action: 'path', ref: 'second/web' });
+  const sections = await start('[PiTask Task Dispatch] (time=2026-12-25T16:40:00+08:00)\n- #8 [ok/milestone] from T-1: implement batch feature');
+  assert.equal(sections.pitask_wake_budget, undefined);
+
+  // Bound repository edits are NOT blocked during internal task collaboration dispatch
+  const repoWrite = await events.tool_call({ toolName: 'edit', input: { path: '/second/main.js' } }, { hasUI: false });
+  assert.equal(repoWrite, undefined);
 });

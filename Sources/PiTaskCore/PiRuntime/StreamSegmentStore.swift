@@ -918,6 +918,7 @@ public final class StreamSegmentStore: Sendable {
                     guard !text.isEmpty else { return }
                     if text.hasPrefix("[PiTask Structured Relay")
                         || text.hasPrefix("[PiTask Inbox Auto-Wake]")
+                        || text.hasPrefix("[PiTask Task Dispatch]")
                         || text.hasPrefix("[PiTask Auto-Wake]")
                     {
                         return
@@ -988,6 +989,7 @@ public final class StreamSegmentStore: Sendable {
                 // Skip PiTask internal harness prompts
                 if text.hasPrefix("[PiTask Structured Relay")
                     || text.hasPrefix("[PiTask Inbox Auto-Wake]")
+                    || text.hasPrefix("[PiTask Task Dispatch]")
                     || text.hasPrefix("[PiTask Auto-Wake]")
                 {
                     return
