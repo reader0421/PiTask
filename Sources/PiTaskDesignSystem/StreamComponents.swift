@@ -1573,7 +1573,7 @@ public struct InlineExtensionUICard: View {
 
     private static func isNegativeOption(_ opt: String) -> Bool {
         let lower = opt.lowercased()
-        return lower.contains("deny") || lower.contains("reject") || lower.contains("cancel") || lower.contains("拒绝") || lower.contains("取消")
+        return lower.contains("deny") || lower.contains("decline") || lower.contains("reject") || lower.contains("cancel") || lower.contains("拒绝") || lower.contains("取消")
     }
 
     private static func localizedOptionTitle(_ opt: String) -> String {
@@ -1582,7 +1582,9 @@ public struct InlineExtensionUICard: View {
         case "allow once": return L10n.t("允许一次", "Allow Once")
         case "allow always": return L10n.t("始终允许", "Allow Always")
         case "allow always (session)": return L10n.t("本会话始终允许", "Allow in Session")
+        case "allow always (rule)": return L10n.t("永久允许此类命令", "Always Allow Prefix")
         case "deny": return L10n.t("拒绝", "Deny")
+        case "decline": return L10n.t("拒绝", "Decline")
         case "reject", "reject once": return L10n.t("拒绝", "Reject")
         default: return opt
         }

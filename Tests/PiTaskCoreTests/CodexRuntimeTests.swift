@@ -278,6 +278,12 @@ struct CodexRuntimeTests {
                     "threadId": thread_id, "turnId": turn_id, "itemId": "appr-cmd-1",
                     "command": "rm -rf ./tmp-cache", "reason": "Clear build cache"
                 })
+                rule_cmd_res = send_server_request("item/commandExecution/requestApproval", {
+                    "threadId": thread_id, "turnId": turn_id, "itemId": "appr-cmd-2",
+                    "command": "my-cli status --json",
+                    "reason": "Inspect status outside sandbox",
+                    "proposedExecpolicyAmendment": ["my-cli", "status"]
+                })
                 fc_res = send_server_request("item/fileChange/requestApproval", {
                     "threadId": thread_id, "turnId": turn_id, "itemId": "appr-fc-1",
                     "reason": "Apply patch to app", "grantRoot": os.getcwd()
@@ -297,8 +303,10 @@ struct CodexRuntimeTests {
                         "options": [{"label": "Option A", "description": "Fast"}, {"label": "Option B", "description": "Safe"}]
                     }]
                 })
+                rule_amend = (rule_cmd_res.get("decision") or {}).get("acceptWithExecpolicyAmendment", {}).get("execpolicy_amendment")
                 summary = (
                     f"cmd={cmd_res.get('decision')}|"
+                    f"rule={rule_amend}|"
                     f"fc={fc_res.get('decision')}|"
                     f"pitask={pitask_mcp_res.get('action')}|"
                     f"ext={ext_mcp_res.get('action')}|"
@@ -780,7 +788,9 @@ struct CodexRuntimeTests {
                     let title = req.title ?? ""
                     uiTitles.withLock { $0.append(title) }
                     if title == "执行命令权限确认" {
-                        try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: "Allow once"))
+                        let pickRule = (req.options ?? []).contains(CodexAppServerSession.persistentRuleOptionLabel)
+                        let chosen = pickRule ? CodexAppServerSession.persistentRuleOptionLabel : "Allow once"
+                        try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: chosen))
                     } else if title == "文件变更权限确认" {
                         try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: ACPStreamSession.sessionAlwaysAllowOptionLabel))
                     } else if title.contains("external_db") {
@@ -799,7 +809,7 @@ struct CodexRuntimeTests {
 
         _ = try await session.prompt("TEST_APPROVALS run flow")
         let finalText = await collector.value
-        #expect(finalText == "cmd=accept|fc=acceptForSession|pitask=accept|ext=decline|ans=['Option A']")
+        #expect(finalText == "cmd=accept|rule=['my-cli', 'status']|fc=acceptForSession|pitask=accept|ext=decline|ans=['Option A']")
 
         // Ensure pitask_scoped MCP elicitation NEVER emitted a confirmation card
         let titles = uiTitles.withLock { $0 }

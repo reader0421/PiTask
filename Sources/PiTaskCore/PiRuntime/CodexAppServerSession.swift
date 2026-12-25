@@ -45,8 +45,10 @@ public actor CodexAppServerSession: AgentStreamDriver {
     private var stderrTail = ""
     private var deltaCoalescer: DeltaCoalescer?
 
+    public static let persistentRuleOptionLabel = "Allow always (rule)"
+
     private enum PendingServerRequestKind: Sendable {
-        case commandApproval
+        case commandApproval(proposedAmendment: [String]?)
         case fileChangeApproval
         case permissionsApproval(JSONValue)
         case mcpElicitation
@@ -904,12 +906,24 @@ public actor CodexAppServerSession: AgentStreamDriver {
         let lowerVal = (response.value ?? "").lowercased()
         let rejected = response.cancelled || response.confirmed == false
             || lowerVal.contains("deny") || lowerVal.contains("decline") || lowerVal.contains("reject")
-        let forSession = response.value == ACPStreamSession.sessionAlwaysAllowOptionLabel
+        let withAmendment = response.value == Self.persistentRuleOptionLabel
+        let forSession = !withAmendment && (
+            response.value == ACPStreamSession.sessionAlwaysAllowOptionLabel
             || lowerVal.contains("always")
+        )
 
         switch pending.kind {
-        case .commandApproval:
+        case let .commandApproval(proposedAmendment):
             if rejected { return .object(["decision": .string("decline")]) }
+            if withAmendment, let amendment = proposedAmendment, !amendment.isEmpty {
+                return .object([
+                    "decision": .object([
+                        "acceptWithExecpolicyAmendment": .object([
+                            "execpolicy_amendment": .array(amendment.map(JSONValue.string)),
+                        ]),
+                    ]),
+                ])
+            }
             return .object(["decision": .string(forSession ? "acceptForSession" : "accept")])
 
         case .fileChangeApproval:
@@ -1802,13 +1816,32 @@ public actor CodexAppServerSession: AgentStreamDriver {
         case "item/commandExecution/requestApproval":
             let command = stringField(params, "command") ?? "Command execution"
             let reason = stringField(params, "reason")
-            let message = (reason?.isEmpty == false) ? "\(command)\n\n\(reason!)" : command
+            let proposedAmendment: [String]? = {
+                let raw = params["proposedExecpolicyAmendment"] ?? params["proposed_execpolicy_amendment"]
+                guard case let .array(items) = raw else { return nil }
+                let tokens = items.compactMap { item -> String? in
+                    if case let .string(s) = item, !s.isEmpty { return s }
+                    return nil
+                }
+                return tokens.isEmpty ? nil : tokens
+            }()
+            var messageParts: [String] = [command]
+            if let reason, !reason.isEmpty {
+                messageParts.append(reason)
+            }
+            var options = ["Allow once", ACPStreamSession.sessionAlwaysAllowOptionLabel]
+            if let amendment = proposedAmendment {
+                let preview = String(amendment.joined(separator: " ").prefix(120))
+                messageParts.append("永久放行前缀：\(preview)")
+                options.append(Self.persistentRuleOptionLabel)
+            }
+            options.append("Decline")
             await presentApprovalCard(
                 rpcId: rpcId,
-                kind: .commandApproval,
+                kind: .commandApproval(proposedAmendment: proposedAmendment),
                 title: "执行命令权限确认",
-                message: message,
-                options: ["Allow once", ACPStreamSession.sessionAlwaysAllowOptionLabel, "Decline"],
+                message: messageParts.joined(separator: "\n\n"),
+                options: options,
                 rememberMCPToolKey: nil
             )
 
