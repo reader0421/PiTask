@@ -868,6 +868,28 @@ struct CodexRuntimeTests {
         let preserved = try segStore.loadSplicedTimeline(taskId: staleTask.id)
         #expect(preserved.contains { if case let .message(_, _, _, text, _, _, _) = $0 { return text == "Local Codex history preserved" }; return false })
 
+        // 1b. Temporary Codex session with stale/ephemeral threadId auto-recovers in-place (since temp sessions cannot relay) and preserves runtime on promotion
+        let tempSession = try env.sessions.create()
+        let tempSeg = try segStore.ensureActiveSegment(taskId: tempSession.id, runtime: .codexAppServer)
+        try segStore.updateExternalSessionId(segmentId: tempSeg.id, taskId: tempSession.id, externalSessionId: "missing-temp-thread-xyz")
+        try segStore.appendACPEvent(
+            to: tempSeg,
+            kind: "assistant_message",
+            id: "temp-prior-1",
+            payload: ["text": .string("Prior iOS orientation fix verified")],
+            eventType: "pitask_codex_event"
+        )
+        let tempDriver = try await manager.session(for: tempSession.id)
+        try await tempDriver.startIfNeeded()
+        let refreshedTempSeg = try #require(try segStore.activeSegment(taskId: tempSession.id))
+        #expect(!refreshedTempSeg.externalSessionId.isEmpty)
+        #expect(refreshedTempSeg.externalSessionId != "missing-temp-thread-xyz")
+        let promotedCodexTask = try await #require(try await manager.closeTemporarySession(
+            tempSession.id,
+            action: .promote(title: "Promoted Codex Session", projectId: "", projectIds: [])
+        ))
+        #expect(promotedCodexTask.launch?.effectiveRuntime == .codexAppServer)
+
         // 2. 3-Engine Cross-Engine Relay: Pi (Seg 1) -> Codex (Seg 2) -> Antigravity ACP (Seg 3)
         let relayTask = try env.tasks.createTask(title: "Three Engine Relay Task")
         _ = try env.tasks.addCheckpoint(taskId: relayTask.id, summary: "Relay anchor checkpoint", level: .ok, pct: 40)

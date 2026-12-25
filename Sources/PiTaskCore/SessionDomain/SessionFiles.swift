@@ -123,30 +123,68 @@ struct SessionFiles {
         let destination = paths.resolveRelativeDataPath(task.path)
         try make(destination)
         created.append(destination)
-        try copyContents(workspace(session.id), to: destination)
+        try copyContents(workspace(session.id), to: destination, allowWorkspaceSymlinks: true, isWorkspaceRoot: true)
         try make(stream(task.id))
         created.append(stream(task.id))
         if try directory(stream(session.id), optional: true) {
-            try copyContents(stream(session.id), to: stream(task.id))
+            try copyContents(stream(session.id), to: stream(task.id), allowWorkspaceSymlinks: false, isWorkspaceRoot: false)
         }
         try TaskScaffolder.scaffoldDirectory(paths: paths, relativePath: task.path, taskId: task.id, title: task.title)
     }
 
-    private func copyContents(_ source: URL, to target: URL) throws {
+    private func copyContents(
+        _ source: URL,
+        to target: URL,
+        allowWorkspaceSymlinks: Bool,
+        isWorkspaceRoot: Bool
+    ) throws {
         for file in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
-            let output = target.appendingPathComponent(file.lastPathComponent)
-            switch try kind(file) {
+            let name = file.lastPathComponent
+            let output = target.appendingPathComponent(name)
+            var srcStat = stat()
+            guard lstat(file.path, &srcStat) == 0 else {
+                throw PiTaskError.ioError("Cannot inspect \(file.path)")
+            }
+            switch srcStat.st_mode & S_IFMT {
             case S_IFDIR:
                 try make(output)
-                try copyContents(file, to: output)
+                try copyContents(file, to: output, allowWorkspaceSymlinks: allowWorkspaceSymlinks, isWorkspaceRoot: false)
             case S_IFREG:
-                try fm.copyItem(at: file, to: output)
-                guard fm.contentsEqual(atPath: file.path, andPath: output.path) else {
-                    throw PiTaskError.ioError("Failed to verify \(file.lastPathComponent)")
+                // Prefer instant APFS Copy-on-Write clone (O(1), zero data block copy even for multi-GB build caches);
+                // fall back to FileManager copy on filesystems without clonefile support.
+                if clonefile(file.path, output.path, UInt32(CLONE_NOFOLLOW)) != 0 {
+                    try fm.copyItem(at: file, to: output)
+                }
+                var dstStat = stat()
+                guard lstat(output.path, &dstStat) == 0,
+                      (dstStat.st_mode & S_IFMT) == S_IFREG,
+                      dstStat.st_size == srcStat.st_size
+                else {
+                    throw PiTaskError.ioError("Failed to verify \(name)")
+                }
+            case S_IFLNK:
+                // Never allow symlinks in stream logs or on host-read root paths (`README.md`, `artifacts`).
+                // Preserve build/toolchain symlinks (e.g. `.venv`, `node_modules`, `sdk`) verbatim without following.
+                guard allowWorkspaceSymlinks, !(isWorkspaceRoot && (name == "README.md" || name == "artifacts")) else {
+                    throw PiTaskError.ioError("Cannot promote a link on reserved path: \(name)")
+                }
+                let linkTarget = try readSymbolicLinkTarget(atPath: file.path)
+                guard symlink(linkTarget, output.path) == 0 else {
+                    throw PiTaskError.ioError("Failed to copy symbolic link \(name)")
                 }
             default:
-                throw PiTaskError.ioError("Cannot promote a link or special file: \(file.lastPathComponent)")
+                throw PiTaskError.ioError("Cannot promote special file: \(name)")
             }
         }
+    }
+
+    private func readSymbolicLinkTarget(atPath path: String) throws -> String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+        let len = readlink(path, &buffer, Int(PATH_MAX))
+        guard len >= 0 else {
+            throw PiTaskError.ioError("Cannot read symbolic link: \(path)")
+        }
+        let bytes = buffer.prefix(len).map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }

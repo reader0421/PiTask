@@ -816,7 +816,7 @@ public final class PiTaskAppState {
                 await refreshLiveModelLabel(for: taskId)
             } catch {
                 timelineByTask.cancelEcho(taskId, id: echo)
-                let diagnostic = PiInvocationFailure.diagnostic(error.localizedDescription)
+                let diagnostic = PiInvocationFailure.userFacingMessage(for: error, runtime: runtimeKind(for: taskId))
                 timelineByTask.append(to: taskId, .message(id: UUID().uuidString, segmentIndex: segIdx, role: "error", text: diagnostic, thinking: "", images: [], timestamp: ISO8601Clock.nowString()))
                 markInvocationFailed(taskId, diagnostic)
             }

@@ -123,7 +123,7 @@ struct SessionStoreTests {
             try fm.createDirectory(at: outside, withIntermediateDirectories: false)
             let marker = outside.appendingPathComponent("keep")
             try Data([42]).write(to: marker)
-            try fm.createSymbolicLink(at: dir.appendingPathComponent("link"), withDestinationURL: outside)
+            try fm.createSymbolicLink(at: dir.appendingPathComponent("README.md"), withDestinationURL: outside)
             #expect(throws: (any Error).self) { try env.sessions.promote(s.id, title: "go", projectId: "", projectIds: []) }
             let streams = StreamSegmentStore(db: env.db, paths: env.paths)
             let segment = try streams.ensureActiveSegment(taskId: s.id)
@@ -132,6 +132,18 @@ struct SessionStoreTests {
             try env.sessions.discard(s.id)
             #expect(try streams.listSegments(taskId: s.id).isEmpty)
             #expect(try Data(contentsOf: marker) == Data([42]))
+
+            // Toolchain/build symlinks inside subdirectories (e.g. `sdk/platform-tools`, `.venv`) promote verbatim without following or deleting targets
+            let withSdkLink = try env.sessions.create()
+            let sdkDir = env.paths.resolveRelativeDataPath(withSdkLink.path).appendingPathComponent("sdk", isDirectory: true)
+            try fm.createDirectory(at: sdkDir, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: sdkDir.appendingPathComponent("platform-tools"), withDestinationURL: outside)
+            let promoted = try env.sessions.promote(withSdkLink.id, title: "Promoted with SDK link", projectId: "", projectIds: [])
+            let promotedLink = env.paths.resolveRelativeDataPath(promoted.path).appendingPathComponent("sdk/platform-tools")
+            let destPath = try fm.destinationOfSymbolicLink(atPath: promotedLink.path)
+            #expect(destPath == outside.path)
+            #expect(try Data(contentsOf: marker) == Data([42]))
+
             let second = try env.sessions.create()
             let parent = env.paths.resolveRelativeDataPath("sessions/temporary")
             try fm.moveItem(at: parent, to: root.appendingPathComponent("moved"))

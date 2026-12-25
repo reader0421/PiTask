@@ -344,7 +344,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
             // 3. Resume existing external thread or start a fresh thread
             if !segment.externalSessionId.isEmpty {
-                try await resumeThreadOrFail(externalThreadId: segment.externalSessionId)
+                try await resumeThreadOrFail(externalThreadId: segment.externalSessionId, segment: segment)
             } else {
                 try await startNewThread(segment: segment)
             }
@@ -455,9 +455,17 @@ public actor CodexAppServerSession: AgentStreamDriver {
             "cwd": .string(taskWorkingDirectory.path),
             "approvalPolicy": .string(codexApprovalPolicyValue(for: desiredPermissionMode)),
             "sandbox": .string(codexSandboxModeValue(for: desiredPermissionMode)),
-            "ephemeral": .bool(isTemporary),
+            // Persist temporary session threads too so restarting PiTask can `thread/resume` seamlessly.
+            "ephemeral": .bool(false),
         ]
-        if let appendPrompt = initialSystemPromptAppend, !appendPrompt.isEmpty {
+        let transcriptRecovery = buildLocalTranscriptRecoveryContext(for: segment)
+        let combinedInstructions: String? = {
+            let parts = [initialSystemPromptAppend, transcriptRecovery]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+        }()
+        if let appendPrompt = combinedInstructions {
             params["developerInstructions"] = .string(appendPrompt)
             needsInitialPromptContextFallback = false
             if segment.segmentIndex > 1 {
@@ -492,7 +500,40 @@ public actor CodexAppServerSession: AgentStreamDriver {
         self.currentSegment = try? segmentStore.activeSegment(taskId: taskId)
     }
 
-    private func resumeThreadOrFail(externalThreadId: String) async throws {
+    /// Builds a compact transcript recovery block when starting a fresh Codex thread on a segment
+    /// that already has persisted local messages (e.g. after promoting a temporary session, or
+    /// recovering an older ephemeral temporary session across an App restart).
+    private func buildLocalTranscriptRecoveryContext(for segment: StreamSegmentRecord) -> String? {
+        guard let entries = try? segmentStore.loadSplicedTimeline(taskId: taskId), !entries.isEmpty else {
+            return nil
+        }
+        var turns: [String] = []
+        for entry in entries {
+            guard case let .message(_, segIdx, role, text, _, _, _) = entry,
+                  segIdx == segment.segmentIndex,
+                  role == "user" || role == "assistant"
+            else { continue }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let speaker = role == "user" ? "User" : "Assistant"
+            let clipped = trimmed.count > 1200 ? String(trimmed.prefix(1200)) + "…" : trimmed
+            turns.append("[\(speaker)]: \(clipped)")
+        }
+        guard !turns.isEmpty else { return nil }
+        let recent = turns.suffix(14)
+        var joined = recent.joined(separator: "\n\n")
+        if joined.count > 12_000 {
+            joined = "…" + String(joined.suffix(12_000))
+        }
+        return """
+        ## Prior Conversation Transcript (Recovered from Local PiTask Segment)
+        Continue seamlessly from this prior conversation history in the current workspace (\(taskWorkingDirectory.path)):
+
+        \(joined)
+        """
+    }
+
+    private func resumeThreadOrFail(externalThreadId: String, segment: StreamSegmentRecord) async throws {
         let existingUsage = segmentStore.activeSegmentMetrics(taskId: taskId).usage
         resetSegmentTokenTracking(seed: existingUsage)
         do {
@@ -507,6 +548,13 @@ public actor CodexAppServerSession: AgentStreamDriver {
             self.threadId = externalThreadId
             parseThreadResponse(result)
         } catch {
+            // Temporary sessions cannot run structured relay, and older sessions created with
+            // `ephemeral: true` lose their in-memory Codex thread on App restart. Recover in-place
+            // by starting a new persistent thread seeded with the local JSONL transcript.
+            if isTemporary {
+                try await startNewThread(segment: segment)
+                return
+            }
             let msg = "无法恢复原 Codex 会话（\(externalThreadId)）：\(error.localizedDescription)。已保留本地历史记录，请点击「结构化接力 -> 直接兜底接力」基于最新任务简报开启新分段。"
             await onEvent(.agentEnded(taskId: taskId, projectId: projectId, finalText: "", failure: msg))
             throw PiTaskError.processError(msg)

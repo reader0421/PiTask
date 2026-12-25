@@ -79,6 +79,21 @@ extension SessionStore {
         guard try streams.listSegments(taskId: task.id).count == segments.count else {
             throw PiTaskError.ioError("Incomplete session transfer.")
         }
+        if let activeSeg = segments.last(where: \.isActive) ?? segments.last,
+           activeSeg.runtimeKind != .pi || !activeSeg.modelId.isEmpty
+        {
+            let launch = TaskLaunchOptions(
+                runtime: activeSeg.runtimeKind,
+                provider: activeSeg.provider.isEmpty ? nil : activeSeg.provider,
+                model: activeSeg.modelId.isEmpty ? nil : activeSeg.modelId
+            )
+            if let launchJSON = try? CanonicalJSON.encodeCompact(launch) {
+                try db.execute(
+                    "UPDATE tasks SET launch_json = ? WHERE id = ?;",
+                    bindings: [.text(launchJSON), .text(task.id)]
+                )
+            }
+        }
     }
 
     // Preserve Pi entry IDs, unknown fields, number precision and exact LF framing.

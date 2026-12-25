@@ -2426,7 +2426,7 @@ private struct TimelineHistoryRowItemView: View, Equatable {
                 }
             } else if role == "error" {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(L10n.t("Pi 调用失败", "Pi request failed"), systemImage: "exclamationmark.triangle.fill")
+                    Label(L10n.t("模型调用失败", "Agent request failed"), systemImage: "exclamationmark.triangle.fill")
                         .font(.headline).foregroundStyle(PiTaskTheme.errorColor)
                     Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
                     Text(failureHint(text)).font(.callout).foregroundStyle(.secondary)
