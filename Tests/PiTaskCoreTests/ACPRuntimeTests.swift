@@ -1009,7 +1009,7 @@ struct ACPRuntimeTests {
             var agentEndCount = 0
             for await event in stream {
                 switch event {
-                case let .wakeDispatched(tid, mode, _) where tid == task.id:
+                case let .wakeDispatched(tid, mode, _, _, _) where tid == task.id:
                     modes.append(mode)
                 case let .messageCompleted(tid, role, text, _, _, _) where tid == task.id && role == "assistant":
                     replies.append(text)

@@ -53,6 +53,7 @@ struct SessionFiles {
         try make(root)
         created.append(root)
         try make(root.appendingPathComponent("artifacts"))
+        try make(root.appendingPathComponent("scratch"))
         try make(stream(id))
         created.append(stream(id))
     }
@@ -62,6 +63,7 @@ struct SessionFiles {
         try parents()
         try directory(workspace(id))
         try directory(workspace(id).appendingPathComponent("artifacts"), optional: true)
+        try directory(workspace(id).appendingPathComponent("scratch"), optional: true)
         try directory(stream(id), optional: true)
     }
 
@@ -163,9 +165,9 @@ struct SessionFiles {
                     throw PiTaskError.ioError("Failed to verify \(name)")
                 }
             case S_IFLNK:
-                // Never allow symlinks in stream logs or on host-read root paths (`README.md`, `artifacts`).
+                // Never allow symlinks in stream logs or on host-read root paths (`README.md`, `artifacts`, `scratch`).
                 // Preserve build/toolchain symlinks (e.g. `.venv`, `node_modules`, `sdk`) verbatim without following.
-                guard allowWorkspaceSymlinks, !(isWorkspaceRoot && (name == "README.md" || name == "artifacts")) else {
+                guard allowWorkspaceSymlinks, !(isWorkspaceRoot && (name == "README.md" || name == "artifacts" || name == "scratch")) else {
                     throw PiTaskError.ioError("Cannot promote a link on reserved path: \(name)")
                 }
                 let linkTarget = try readSymbolicLinkTarget(atPath: file.path)

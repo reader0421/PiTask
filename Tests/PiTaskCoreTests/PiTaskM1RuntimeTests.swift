@@ -604,7 +604,7 @@ while True:
 
         try await waitUntil {
             await recorder.contains {
-                if case .wakeDispatched(let tid, let mode, _) = $0 { return tid == parent.id && mode == "prompt" }
+                if case .wakeDispatched(let tid, let mode, _, _, _) = $0 { return tid == parent.id && mode == "prompt" }
                 return false
             }
         }
@@ -624,7 +624,7 @@ while True:
         _ = try await wake.handleInboxArrival(msg2)
         try await waitUntil {
             await recorder.contains {
-                if case .wakeDispatched(let tid, let mode, let count) = $0 { return tid == parent.id && mode == "follow_up" && count == 1 }
+                if case .wakeDispatched(let tid, let mode, let count, _, _) = $0 { return tid == parent.id && mode == "follow_up" && count == 1 }
                 return false
             }
         }

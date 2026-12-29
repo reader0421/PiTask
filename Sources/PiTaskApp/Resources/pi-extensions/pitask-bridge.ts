@@ -794,7 +794,7 @@ export default function piTaskBridge(pi: any) {
     name: "pitask_inbox",
     label: "PiTask Inbox",
     description:
-      "Manage task Inbox notifications across 3 actions: 'list' (inspect unread/acked/all items; defaults to unread), 'send' (deliver a structured report/milestone/alert to another task; replies never auto-wake), or 'ack' (batch-acknowledge handled items via `ids: [...]`, `id`, or `all: true`).",
+      "Manage task Inbox notifications across 3 actions: 'list' (inspect unread/acked/all items; defaults to unread), 'send' (deliver a structured dispatch/receipt/milestone/alert to another task; internal peer messages auto-wake `on_attention` tasks unless `no_wake: true` is set), or 'ack' (batch-acknowledge handled items via `ids: [...]`, `id`, or `all: true`).",
     parameters: {
       type: "object",
       properties: {
@@ -810,8 +810,9 @@ export default function piTaskBridge(pi: any) {
         },
         to_task_id: { type: "string", description: "Recipient task ID (required for action='send')" },
         summary: { type: "string", description: "Message summary (required for action='send')" },
-        reply_to: { type: "integer", minimum: 1, description: "Reply to an inbox ID; replies never auto-wake" },
+        reply_to: { type: "integer", minimum: 1, description: "Reply to an inbox ID (ok reports with reply_to stay silent; milestone/warn/error still wake)" },
         checkpoint_id: { type: "integer", minimum: 1, description: "Attach one checkpoint summary from this task" },
+        no_wake: { type: "boolean", description: "Pass true only for passive FYI notes that should not auto-wake the recipient" },
         kind: { type: "string", enum: ["milestone", "checkpoint", "report", "alert"] },
         level: { type: "string", enum: ["ok", "warn", "error"] },
         ref: { type: "string", description: "Optional idempotent deduplication key for action='send'" },
@@ -846,7 +847,7 @@ export default function piTaskBridge(pi: any) {
         const args = ["inbox", "send", "--to", params.to_task_id, "--from", PITASK_TASK_ID, "--summary", params.summary];
         if (params.reply_to != null) args.push("--reply-to", String(params.reply_to));
         if (params.checkpoint_id != null) args.push("--checkpoint", String(params.checkpoint_id));
-        if (autoWakeRun) args.push("--no-wake");
+        if (autoWakeRun || params.no_wake === true) args.push("--no-wake");
         if (params.kind) args.push("--kind", params.kind);
         if (params.level) args.push("--level", params.level);
         if (params.ref) args.push("--ref", params.ref);

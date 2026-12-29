@@ -1680,9 +1680,11 @@ private struct UserMessageBubble: View {
     let onPreviewImage: (MediaPreviewItem) -> Void
     @State private var isHovered = false
     @State private var copied = false
+    @State private var showEnvelopeHeader = false
 
     var body: some View {
         let timeLabel = PiTaskTimeFormat.shortTimestamp(timestamp)
+        let envelope = ParsedSystemPromptEnvelope.parse(text)
         HStack {
             Spacer(minLength: 90)
             VStack(alignment: .trailing, spacing: 6) {
@@ -1690,7 +1692,9 @@ private struct UserMessageBubble: View {
                     MessageImagesGridView(images: images, onPreviewImage: onPreviewImage)
                 }
 
-                if !text.isEmpty {
+                if let envelope {
+                    envelopeBubbleContent(envelope)
+                } else if !text.isEmpty {
                     Text(text)
                         .font(.system(size: 14))
                         .lineSpacing(4)
@@ -1733,6 +1737,92 @@ private struct UserMessageBubble: View {
             .frame(maxWidth: 580, alignment: .trailing)
         }
         .onHover { isHovered = $0 }
+    }
+
+    @ViewBuilder
+    private func envelopeBubbleContent(_ envelope: ParsedSystemPromptEnvelope) -> some View {
+        let meta = systemPromptEnvelopeVisualMeta(for: envelope.kind)
+        let isRelayOnly = envelope.kind == .structuredRelay
+        let visibleBody = isRelayOnly ? "" : envelope.payloadBody
+        let expandableText = isRelayOnly
+            ? (envelope.payloadBody.isEmpty ? envelope.headerLine : "\(envelope.headerLine)\n\(envelope.payloadBody)")
+            : envelope.headerLine
+
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    showEnvelopeHeader.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: meta.icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(meta.tint)
+                    Text(meta.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(meta.tint)
+                    Spacer(minLength: 8)
+                    Text(showEnvelopeHeader ? L10n.t("收起指令", "Hide Prompt") : L10n.t("调度指令", "Prompt"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    Image(systemName: showEnvelopeHeader ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showEnvelopeHeader {
+                Text(verbatim: expandableText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.035))
+                    )
+            }
+
+            if !visibleBody.isEmpty {
+                Text(visibleBody)
+                    .font(.system(size: 13.5))
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(PiTaskTheme.surfaceElevated)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(meta.tint.opacity(0.25), lineWidth: 1)
+        )
+    }
+
+}
+
+func systemPromptEnvelopeVisualMeta(for kind: SystemPromptEnvelopeKind) -> (title: String, icon: String, tint: Color) {
+    switch kind {
+    case .taskDispatch:
+        return (L10n.t("内部任务协作唤醒", "Internal Task Dispatch"), "arrow.triangle.branch", PiTaskTheme.accent)
+    case .inboxAutoWake:
+        return (L10n.t("收件箱自动唤醒", "Inbox Auto-Wake"), "bolt.badge.clock", PiTaskTheme.warnColor)
+    case .subscriptionDelivery:
+        return (L10n.t("订阅事件到达", "Subscription Delivery"), "antenna.radiowaves.left.and.right", PiTaskTheme.infoColor)
+    case .subscriptionExpired:
+        return (L10n.t("订阅等待超时", "Subscription Expired"), "clock.badge.exclamationmark", PiTaskTheme.warnColor)
+    case .manualInboxFeed:
+        return (L10n.t("处理未读收件箱", "Process Unread Inbox"), "tray.full", PiTaskModuleAccent.task.color)
+    case .structuredRelay:
+        return (L10n.t("结构化接力落盘检查", "Structured Relay Flush"), "bolt.horizontal.circle", PiTaskTheme.accent)
     }
 }
 

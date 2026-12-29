@@ -565,6 +565,7 @@ public final class MCPServer: Sendable {
                     summary: summary,
                     replyTo: try intArg(args, "reply_to").map { Int64($0) },
                     checkpoint: try intArg(args, "checkpoint_id").map { Int64($0) },
+                    suppressWake: boolArg(args, "no_wake") ?? false,
                     ref: stringArg(args, "ref") ?? "",
                     level: level,
                     actor: actorName,

@@ -446,7 +446,13 @@ public enum PiRuntimeEvent: Sendable, Equatable {
     case uiRequest(taskId: String, request: ExtensionUIRequest)
     case uiRequestResolved(taskId: String, requestId: String)
     case relayCompleted(taskId: String, newSegment: StreamSegmentRecord)
-    case wakeDispatched(taskId: String, mode: String, unreadCount: Int)
+    case wakeDispatched(
+        taskId: String,
+        mode: String,
+        unreadCount: Int,
+        sourceKind: String = "passive_inbox",
+        collabBaseline: TaskCollabWakeBaseline? = nil
+    )
     case wakeCircuitBreakerTripped(taskId: String, countLastHour: Int, limit: Int)
     case processExited(taskId: String, exitCode: Int32)
     case stderrLine(taskId: String, line: String)

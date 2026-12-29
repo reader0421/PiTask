@@ -973,7 +973,8 @@ struct TaskInspectorPaneView: View {
                     name: node.name,
                     relativePath: node.relativePath
                 )
-            }
+            },
+            onRefresh: { rescanFileTree(taskDir: brief.taskDir) }
         )
     }
 

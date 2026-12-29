@@ -228,6 +228,25 @@ struct StreamAnchorItem: Identifiable, Equatable {
 
             case let .message(id, _, role, text, _, images, timestamp):
                 guard role == "user" else { return nil }
+                if let envelope = ParsedSystemPromptEnvelope.parse(text) {
+                    let meta = systemPromptEnvelopeVisualMeta(for: envelope.kind)
+                    let payloadFirstLine = envelope.payloadBody
+                        .components(separatedBy: .newlines)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .first(where: { !$0.isEmpty }) ?? meta.title
+                    let cleanedSubtitle = payloadFirstLine.hasPrefix("- ")
+                        ? String(payloadFirstLine.dropFirst(2))
+                        : payloadFirstLine
+                    return StreamAnchorItem(
+                        id: id,
+                        kind: .inboxOrSubtask,
+                        iconName: meta.icon,
+                        title: meta.title,
+                        subtitle: String(cleanedSubtitle.prefix(140)),
+                        tint: meta.tint,
+                        timestamp: timestamp
+                    )
+                }
                 let firstLine = text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .components(separatedBy: .newlines)

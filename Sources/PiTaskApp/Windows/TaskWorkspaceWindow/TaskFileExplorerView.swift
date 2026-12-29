@@ -54,9 +54,19 @@ struct TaskFileNode: Identifiable, Hashable, Sendable {
         }
 
         return nodes.sorted { lhs, rhs in
+            if depth == 0 {
+                let lhsScratch = lhs.isDirectory && lhs.name.lowercased() == "scratch"
+                let rhsScratch = rhs.isDirectory && rhs.name.lowercased() == "scratch"
+                if lhsScratch != rhsScratch { return !lhsScratch }
+            }
             let lhsReadme = !lhs.isDirectory && lhs.name.lowercased() == "readme.md"
             let rhsReadme = !rhs.isDirectory && rhs.name.lowercased() == "readme.md"
             if lhsReadme != rhsReadme { return lhsReadme }
+            if depth == 0 {
+                let lhsArtifacts = lhs.isDirectory && lhs.name.lowercased() == "artifacts"
+                let rhsArtifacts = rhs.isDirectory && rhs.name.lowercased() == "artifacts"
+                if lhsArtifacts != rhsArtifacts { return lhsArtifacts }
+            }
             if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
@@ -153,17 +163,14 @@ struct TaskFileTreeListView: View {
             }
         }
         .onAppear {
-            if !initialized {
-                for node in nodes where node.isDirectory {
-                    expandedDirs.insert(node.id)
-                }
-                initialized = true
-            }
-            if let selectedURL {
-                expandAncestors(of: selectedURL)
+            applyInitialExpansionIfNeeded(from: nodes)
+        }
+        .onChange(of: nodes) { _, newNodes in
+            if newNodes.isEmpty {
+                initialized = false
+                expandedDirs.removeAll()
             } else {
-                selectedURL = nodes.first(where: { !$0.isDirectory && $0.name.lowercased() == "readme.md" })?.url
-                    ?? nodes.first(where: { !$0.isDirectory })?.url
+                applyInitialExpansionIfNeeded(from: newNodes)
             }
         }
         .onChange(of: selectedURL) { _, newURL in
@@ -171,6 +178,40 @@ struct TaskFileTreeListView: View {
                 expandAncestors(of: newURL)
             }
         }
+    }
+
+    private func applyInitialExpansionIfNeeded(from currentNodes: [TaskFileNode]) {
+        if !initialized, !currentNodes.isEmpty {
+            for node in currentNodes where node.isDirectory && node.relativePath.lowercased() != "scratch" {
+                expandedDirs.insert(node.id)
+            }
+            initialized = true
+        }
+        if let selectedURL {
+            expandAncestors(of: selectedURL)
+        } else if !currentNodes.isEmpty {
+            selectedURL = currentNodes.first(where: { !$0.isDirectory && $0.name.lowercased() == "readme.md" })?.url
+                ?? currentNodes.first(where: { !$0.isDirectory })?.url
+        }
+    }
+
+    private func clearScratchDirectory(_ node: TaskFileNode) {
+        let dirURL = node.url.standardizedFileURL
+        guard node.isDirectory,
+              node.relativePath.lowercased() == "scratch",
+              dirURL.lastPathComponent.lowercased() == "scratch",
+              ((try? dirURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? true) == false
+        else { return }
+        let fm = FileManager.default
+        if let items = try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil) {
+            for item in items {
+                try? fm.removeItem(at: item)
+            }
+        }
+        if let sel = selectedURL?.standardizedFileURL.path, sel.hasPrefix(dirURL.path + "/") {
+            selectedURL = nil
+        }
+        onRefresh?()
     }
 
     private func expandAncestors(of url: URL) {
@@ -205,13 +246,14 @@ struct TaskFileTreeListView: View {
                             Color.clear.frame(width: CGFloat(depth) * 12)
                         }
                         if node.isDirectory {
+                            let isScratch = node.relativePath.lowercased() == "scratch"
                             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                                 .frame(width: 10)
                             Image(systemName: isExpanded ? "folder.fill" : "folder")
                                 .font(.system(size: 11))
-                                .foregroundStyle(PiTaskTheme.warnColor)
+                                .foregroundStyle(isScratch ? .secondary : PiTaskTheme.warnColor)
                         } else {
                             Color.clear.frame(width: 10)
                             Image(systemName: taskFileIconName(node.name))
@@ -258,6 +300,14 @@ struct TaskFileTreeListView: View {
                     Divider()
                     Button(L10n.t("复制绝对路径", "Copy Absolute Path")) {
                         onCopyText(node.url.path)
+                    }
+                    if node.isDirectory, node.relativePath.lowercased() == "scratch", node.fileCount > 0 {
+                        Divider()
+                        Button(role: .destructive) {
+                            clearScratchDirectory(node)
+                        } label: {
+                            Label(L10n.t("清空 scratch/ 临时文件", "Clear scratch/ Temporary Files"), systemImage: "trash")
+                        }
                     }
                 }
 
@@ -427,6 +477,7 @@ struct TaskFileExplorerView: View {
     @Binding var selectedURL: URL?
     let onCopyText: (String) -> Void
     var onAppendToComposer: ((TaskFileNode) -> Void)? = nil
+    var onRefresh: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -435,7 +486,8 @@ struct TaskFileExplorerView: View {
                 selectedURL: $selectedURL,
                 compact: true,
                 onCopyText: onCopyText,
-                onAppendToComposer: onAppendToComposer
+                onAppendToComposer: onAppendToComposer,
+                onRefresh: onRefresh
             )
 
             if selectedURL != nil {

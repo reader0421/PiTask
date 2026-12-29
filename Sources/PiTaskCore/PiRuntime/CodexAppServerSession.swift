@@ -1915,6 +1915,22 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
         switch method {
         case "item/commandExecution/requestApproval":
+            if currentPermissionMode == .auto,
+               !isAutoWakeTurn,
+               CodexScratchApprovalPolicy.canAutoApproveCommand(
+                   commandValue: params["command"],
+                   cwdPath: stringField(params, "cwd"),
+                   taskWorkingDirectory: taskWorkingDirectory,
+                   disallowedBinaryRoots: additionalDirectories
+               )
+            {
+                try? sendJSONLine(.object([
+                    "jsonrpc": .string("2.0"),
+                    "id": rpcId,
+                    "result": .object(["decision": .string("accept")]),
+                ]))
+                return
+            }
             let command = stringField(params, "command") ?? "Command execution"
             let reason = stringField(params, "reason")
             let proposedAmendment: [String]? = {
@@ -1947,8 +1963,23 @@ public actor CodexAppServerSession: AgentStreamDriver {
             )
 
         case "item/fileChange/requestApproval":
-            let reason = stringField(params, "reason")
             let root = stringField(params, "grantRoot")
+            if currentPermissionMode == .auto,
+               !isAutoWakeTurn,
+               CodexScratchApprovalPolicy.canAutoApproveFileChange(
+                   grantRoot: root,
+                   changes: params["changes"],
+                   taskWorkingDirectory: taskWorkingDirectory
+               )
+            {
+                try? sendJSONLine(.object([
+                    "jsonrpc": .string("2.0"),
+                    "id": rpcId,
+                    "result": .object(["decision": .string("accept")]),
+                ]))
+                return
+            }
+            let reason = stringField(params, "reason")
             let message = [reason, root.map { "目录：\($0)" }]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }

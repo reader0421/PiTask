@@ -376,7 +376,13 @@ public struct InboxMessage: Codable, Sendable, Equatable, Identifiable {
         guard case let .number(value) = fields["reply_to"] else { return nil }
         return Int64(exactly: value)
     }
-    public var suppressesWake: Bool { fields["no_wake"] == .bool(true) || replyTo != nil }
+    public var suppressesWake: Bool {
+        if fields["no_wake"] == .bool(true) { return true }
+        if replyTo != nil {
+            return kind != .milestone && level == .ok
+        }
+        return false
+    }
     /// Occurrences folded into this message by ref repeat tracking (1 = first occurrence).
     public var repeatCount: Int {
         guard case let .number(value) = fields[InboxRepeatFields.repeatCount] else { return 1 }

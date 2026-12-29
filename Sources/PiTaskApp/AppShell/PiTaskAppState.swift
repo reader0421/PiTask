@@ -55,6 +55,7 @@ public final class PiTaskAppState {
     private var runtimeEventTask: Task<Void, Never>?
     private var subscriptionSweepTask: Task<Void, Never>?
     private var wakeCostBaselineByTask: [String: Double] = [:]
+    private var taskCollabBaselineByTask: [String: TaskCollabWakeBaseline] = [:]
     private var notificationDelegate: PiTaskNotificationDelegate?
 
     public var turnEndedCounter: Int = 0
@@ -799,6 +800,7 @@ public final class PiTaskAppState {
             executeExtensionCommand(taskId: taskId, commandText: trimmed)
             return
         }
+        taskCollabBaselineByTask.removeValue(forKey: taskId)
         let segIdx = streamSegmentIndex(for: taskId)
         let echo = appendSubmission(taskId, trimmed, images)
 
@@ -1723,6 +1725,9 @@ public final class PiTaskAppState {
 
         case let .messageCompleted(taskId, role, text, thinking, images, usage):
             guard role == "user" || role == "assistant" || role == "error" else { return }
+            if role == "user", text.hasPrefix("[PiTask Task Dispatch]"), taskCollabBaselineByTask[taskId] == nil {
+                taskCollabBaselineByTask[taskId] = TaskCollabWakeBaseline.capture(db: env.db, taskId: taskId)
+            }
             let prevStreamingLen = streamingTextByTask[taskId]?.count ?? 0
             let prevCount = timelineByTask[taskId]?.count ?? 0
             if role == "assistant" {
@@ -1889,11 +1894,17 @@ public final class PiTaskAppState {
                 touchTemporarySession(taskId, message: nil)
                 presentPendingPromotion()
             }
+            let collabBaseline = taskCollabBaselineByTask.removeValue(forKey: taskId)
             let cleanedFinal = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
             if let failure {
                 markInvocationFailed(taskId, failure)
             } else if !cleanedFinal.isEmpty {
-                notifyReply(taskId: taskId, projectId: projectId, lastExcerpt: String(cleanedFinal.prefix(600)))
+                notifyReply(
+                    taskId: taskId,
+                    projectId: projectId,
+                    lastExcerpt: String(cleanedFinal.prefix(600)),
+                    collabBaseline: collabBaseline
+                )
             }
             reloadAll()
             refreshPromptInspectState(for: taskId)
@@ -1926,11 +1937,20 @@ public final class PiTaskAppState {
                 }
             }
 
-        case let .wakeDispatched(taskId, _, _):
+        case let .wakeDispatched(taskId, _, _, sourceKind, collabBaseline):
             let currentCost = sessionStatsByTask[taskId]?.cost ?? 0
             wakeCostBaselineByTask[taskId] = currentCost
+            if sourceKind == "task_collab" {
+                let incoming = collabBaseline ?? TaskCollabWakeBaseline.capture(db: env.db, taskId: taskId)
+                if let existing = taskCollabBaselineByTask[taskId] {
+                    taskCollabBaselineByTask[taskId] = existing.mergedEarlier(with: incoming)
+                } else {
+                    taskCollabBaselineByTask[taskId] = incoming
+                }
+            }
 
         case let .processExited(taskId, exitCode):
+            taskCollabBaselineByTask.removeValue(forKey: taskId)
             isCompactingByTask[taskId] = false
             timelineByTask.clearEchoes(taskId)
             retryProgressByTask[taskId] = nil
@@ -1940,12 +1960,23 @@ public final class PiTaskAppState {
         }
     }
 
-    private func notifyReply(taskId: String, projectId: String, lastExcerpt: String) {
+    private func notifyReply(
+        taskId: String,
+        projectId: String,
+        lastExcerpt: String,
+        collabBaseline: TaskCollabWakeBaseline? = nil
+    ) {
             let taskName = taskTitle(for: taskId)
             let hasPendingBlock = !(pendingUIRequestsByTask[taskId]?.isEmpty ?? true)
                 || taskAttentionByTask[taskId] == .secretRequested
             let hasActiveSubscriptions = !activeSubscriptions(for: taskId).isEmpty
-            if !hasPendingBlock && !hasActiveSubscriptions {
+            let suppressBackgroundCollabReview = collabBaseline?.shouldSuppressCompletionReview(
+                db: env.db,
+                taskId: taskId,
+                hasPendingBlock: hasPendingBlock,
+                hasActiveSubscriptions: hasActiveSubscriptions
+            ) ?? false
+            if !hasPendingBlock && !hasActiveSubscriptions && !suppressBackgroundCollabReview {
                 setNeedsReview(taskId, true)
                 if !isViewingLatest(taskId) {
                     let notifExcerpt = lastExcerpt.isEmpty

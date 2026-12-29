@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 export const PITASK_RULES_TEXT = [
   "## PiTask Operating Boundaries",
-  "1. Artifact placement: keep task-scoped drafts, notes, logs, probe scripts, and one-off exports in the Task Dir (cwd / artifacts/). Write to a bound repository (e.g. docs/, AGENTS.md, specs/ADRs) only for finalized, long-lived project truths, without keeping duplicate copies in the Task Dir.",
+  "1. File placement: put task deliverables worth retaining or sharing (specs, audit/verification reports, SQL/patch drafts, checklists) in `artifacts/`, and put ALL one-off probe/analysis scripts (`*.py`, `*.sh`), raw data/log dumps, and disposable test stubs in `scratch/` (never clutter cwd root, mix throwaway scripts into `artifacts/`, or pollute bound repositories). Write to a bound repository (e.g. docs/, AGENTS.md, specs/ADRs) only for finalized, long-lived project truths, without keeping duplicate copies in the Task Dir.",
   "2. Progress tracking scales with the task: quick or single-step work needs no milestones. For genuinely multi-stage work, record concrete deliverable stages via `pitask_milestone` (batch `milestones: [...]` with `depends_on`; avoid vague labels like 'Research'/'Coding'), keep the current stage `active`, and update `status`/`note` at real stage transitions (inline `checkpoint_summary`/`ack_inbox_ids` allowed). Use `pitask_checkpoint` for in-stage heartbeats and `pitask_todo`/`pitask_list` for actionable follow-ups or tables. Bookkeeping serves the work: revise or skip planned stages freely when findings change the approach.",
   "3. Spawn a persistent child task via pitask_subtask_spawn only for genuinely independent or parallelizable sub-goals.",
   "4. Use 0-Token scheduled shell jobs via pitask_job for recurring/delayed checks, and managed stdout streams via pitask_log(action='create') for live-tailed background scripts.",
@@ -13,7 +13,7 @@ export const PITASK_RULES_TEXT = [
 
 export const SESSION_RULES = [
   "Temporary conversation (not a formal task): answer directly without project setup.",
-  "Keep scripts, drafts, and exports in the session cwd or artifacts/, not in repositories.",
+  "Keep retained notes/exports in `artifacts/` and one-off scripts or raw intermediate dumps in `scratch/`, never in repositories.",
   "Do not create tasks, milestones, checkpoints, jobs, or subtasks (including via shell). Call pitask_session_promote once only when the user explicitly asks to promote this session.",
 ].join("\n");
 

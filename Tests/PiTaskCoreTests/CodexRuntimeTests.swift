@@ -322,6 +322,26 @@ struct CodexRuntimeTests {
                 })
                 return
 
+            if "TEST_SCRATCH_APPROVAL" in prompt_text:
+                s1 = send_server_request("item/commandExecution/requestApproval", {
+                    "threadId": thread_id, "turnId": turn_id, "itemId": "scr-1",
+                    "command": "/bin/zsh -lc \\"mkdir -p scratch/sub && cat > scratch/sub/run.py <<'PY'\\nprint('ok')\\nPY\\npython3 -B scratch/sub/run.py\\ndu -sh scratch\\""
+                })
+                s2 = send_server_request("item/commandExecution/requestApproval", {
+                    "threadId": thread_id, "turnId": turn_id, "itemId": "scr-2",
+                    "command": "python3 scratch/sub/run.py && git push origin dev"
+                })
+                summary = f"scratch={s1.get('decision')}|chained={s2.get('decision')}"
+                send({
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-scr", "delta": summary}
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed", "items": []}}
+                })
+                return
+
             send({
                 "method": "item/agentMessage/delta",
                 "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "msg-gen", "delta": f"CODEX-REPLY: {prompt_text[:120]}"}
@@ -1443,6 +1463,204 @@ struct CodexRuntimeTests {
 
         let badACPSet = try await acpSess.setModel(provider: "openai", modelId: "gpt-5.4")
         #expect(!badACPSet.success)
+
+        await manager.shutdownAll()
+    }
+
+    @Test("Codex Auto mode auto-approves current-task scratch scripts while blocking escapes, chained mutations, and non-Auto modes")
+    func codexAutoModeScratchScriptAutoApprovalAndBoundaries() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let repoDir = root.appendingPathComponent("bound-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let project = try env.projects.create(slug: "scratch-proj", name: "Scratch Project")
+        _ = try env.projects.addRepository(to: project.id, slug: "api", path: repoDir.path)
+        let task = try env.tasks.createTask(
+            title: "Codex Scratch Auto Approval Task",
+            projectId: project.id,
+            launch: TaskLaunchOptions(runtime: .codexAppServer)
+        )
+        let otherTask = try env.tasks.createTask(title: "Other Task")
+        let taskDir = env.paths.resolveRelativeDataPath(task.path)
+        let otherTaskDir = env.paths.resolveRelativeDataPath(otherTask.path)
+        let scratchDir = taskDir.appendingPathComponent("scratch", isDirectory: true)
+
+        // 1. Unit policy matrix: valid scratch script patterns
+        #expect(CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("python3 scratch/check.py --limit 20"),
+            cwdPath: nil,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        #expect(CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("/bin/zsh -lc \"PATH=\\\"/opt/homebrew/bin:$PATH\\\" TZ=Asia/Shanghai /usr/bin/python3 -B scratch/checks/log_followup.py\""),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        #expect(CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("/bin/zsh -lc \"mkdir -p scratch/sub && cat > scratch/sub/test.py <<'PY'\nimport os\nprint('\\$(not_expanded_by_outer_or_heredoc)')\nPY\npython3 -B scratch/sub/test.py > scratch/sub/out.txt 2>&1; ls -lh scratch/sub; du -sh scratch\""),
+            cwdPath: nil,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        // Unescaped `$(...)` inside outer double quotes WOULD expand in outer shell -> must block!
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("/bin/zsh -lc \"cat > scratch/sub/test.py <<'PY'\n$(whoami)\nPY\""),
+            cwdPath: nil,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        #expect(CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("cd scratch && /opt/toolchains/php/bin/php -d memory_limit=512M probe.php"),
+            cwdPath: nil,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        #expect(CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .array([.string("node"), .string("--check"), .string("\(scratchDir.path)/verify.mjs")]),
+            cwdPath: repoDir.path, // explicit absolute path inside this task's scratch/ still works
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+
+        // 2. Unit policy matrix: adversarial / out-of-scope patterns MUST require human approval
+        // 2a. Relative `scratch/foo.py` when cwd is a bound repository (resolves to `<repo>/scratch/foo.py`, NOT task scratch!)
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("python3 scratch/foo.py"),
+            cwdPath: repoDir.path,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        // 2b. Another task's scratch directory
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("python3 \(otherTaskDir.path)/scratch/foo.py"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        // 2c. Path traversal escaping scratch/ into artifacts/ or repo
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("python3 scratch/../artifacts/run.py"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        // 2d. Inline code `-c` / `-e` / `-r` without a scratch script file
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("python3 -c 'import os; print(1)'"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("php -r 'echo 1;'"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        // 2e. Dangerous env injection, unquoted heredoc, output redirection outside scratch, or binary inside bound repo
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("DYLD_INSERT_LIBRARIES=/tmp/x.dylib python3 scratch/a.py"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir
+        ))
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("cat > scratch/a.py <<PY\n$(whoami)\nPY"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir
+        ))
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("python3 scratch/a.py > artifacts/overwrite.md"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir
+        ))
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("\(repoDir.path)/bin/python3 scratch/a.py"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir,
+            disallowedBinaryRoots: [repoDir.path]
+        ))
+        // 2f. Live AND dangling symlinks inside scratch/ pointing outside
+        let outsideFile = repoDir.appendingPathComponent("secret.py")
+        try "print('outside')".write(to: outsideFile, atomically: true, encoding: .utf8)
+        let liveLink = scratchDir.appendingPathComponent("live_link.py")
+        let danglingLink = scratchDir.appendingPathComponent("dangling_link.py")
+        try FileManager.default.createSymbolicLink(at: liveLink, withDestinationURL: outsideFile)
+        try FileManager.default.createSymbolicLink(
+            at: danglingLink,
+            withDestinationURL: repoDir.appendingPathComponent("not_created_yet.py")
+        )
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("python3 scratch/live_link.py"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir
+        ))
+        #expect(!CodexScratchApprovalPolicy.canAutoApproveCommand(
+            commandValue: .string("cat > scratch/dangling_link.py <<'PY'\nhack\nPY"),
+            cwdPath: taskDir.path,
+            taskWorkingDirectory: taskDir
+        ))
+
+        // 3. End-to-end Codex session RPC test:
+        //    - In `.auto` mode: `scr-1` (scratch script write+run) auto-accepts silently with ZERO UI request,
+        //      while `scr-2` (chained `git push`) still surfaces a UI confirmation card (we decline it).
+        //    - In `.acceptEdits` mode: even `scr-1` surfaces a UI confirmation card!
+        let mockURL = try writeMockCodexScript(in: root)
+        var cfg = try PiTaskConfig.load(from: env.paths)
+        cfg.codexBinaryPath = mockURL.path
+        try cfg.save(to: env.paths)
+        let manager = PiRuntimeManager(env: env)
+        let session = try await manager.session(for: task.id)
+        let stream = await manager.subscribe()
+
+        let autoPromptsSeen = CodexLockedBox<[String]>([])
+        let collector1 = Task { () -> String in
+            for await event in stream {
+                switch event {
+                case let .uiRequest(tid, req) where tid == task.id:
+                    autoPromptsSeen.withLock { $0.append(req.message ?? "") }
+                    try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: "Decline"))
+                case let .agentEnded(tid, _, finalText, _) where tid == task.id:
+                    return finalText
+                default:
+                    break
+                }
+            }
+            return ""
+        }
+
+        _ = try await session.prompt("TEST_SCRATCH_APPROVAL in auto mode")
+        let resAuto = await collector1.value
+        #expect(resAuto == "scratch=accept|chained=decline")
+        let seenInAuto = autoPromptsSeen.withLock { $0 }
+        #expect(seenInAuto.count == 1)
+        #expect(seenInAuto[0].contains("git push"))
+
+        // Switch mode to `.acceptEdits` ("自动改码", not "智能自动") -> both commands must ask human
+        _ = try await session.setPermissionMode(.acceptEdits)
+        let stream2 = await manager.subscribe()
+        let acceptEditsPromptsSeen = CodexLockedBox<Int>(0)
+        let collector2 = Task { () -> String in
+            for await event in stream2 {
+                switch event {
+                case let .uiRequest(tid, req) where tid == task.id:
+                    acceptEditsPromptsSeen.withLock { $0 += 1 }
+                    try? await session.respondToUIRequest(ExtensionUIResponse(id: req.id, value: "Decline"))
+                case let .agentEnded(tid, _, finalText, _) where tid == task.id:
+                    return finalText
+                default:
+                    break
+                }
+            }
+            return ""
+        }
+
+        _ = try await session.prompt("TEST_SCRATCH_APPROVAL in acceptEdits mode")
+        let resAcceptEdits = await collector2.value
+        #expect(resAcceptEdits == "scratch=decline|chained=decline")
+        #expect(acceptEditsPromptsSeen.withLock { $0 } == 2)
 
         await manager.shutdownAll()
     }

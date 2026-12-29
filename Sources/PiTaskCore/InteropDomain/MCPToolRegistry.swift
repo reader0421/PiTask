@@ -124,9 +124,9 @@ extension MCPServer {
         ),
         toolSpec(
             name: "pitask_send_inbox",
-            description: "Send an inbox message to a task (supports ref deduplication; repeated alert/scheduler refs are cooled down instead of re-waking, escalations still wake; cooldown_seconds overrides, 0 disables).",
+            description: "Send an inbox message to a task (internal task-to-task dispatches and completion receipts auto-wake `on_attention` recipients by default; pass `no_wake: true` only for passive FYI notes that require no immediate action. Supports ref deduplication; repeated alert/scheduler refs are cooled down instead of re-waking).",
             required: ["to_task_id", "summary"],
-            properties: ["to_task_id": "string", "from_task_id": "string", "reply_to": "integer", "checkpoint_id": "integer", "kind": "string", "level": "string", "summary": "string", "ref": "string", "cooldown_seconds": "integer"],
+            properties: ["to_task_id": "string", "from_task_id": "string", "reply_to": "integer", "checkpoint_id": "integer", "no_wake": "boolean", "kind": "string", "level": "string", "summary": "string", "ref": "string", "cooldown_seconds": "integer"],
             enums: ["kind": ["milestone", "checkpoint", "report", "alert"], "level": ["ok", "warn", "error"]]
         ),
         toolSpec(

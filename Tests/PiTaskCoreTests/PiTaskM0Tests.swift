@@ -43,6 +43,7 @@ struct PiTaskM0Tests {
         let parentDir = env.paths.resolveRelativeDataPath(parent.path)
         #expect(FileManager.default.fileExists(atPath: parentDir.appendingPathComponent("README.md").path))
         #expect(FileManager.default.fileExists(atPath: parentDir.appendingPathComponent("artifacts").path))
+        #expect(FileManager.default.fileExists(atPath: parentDir.appendingPathComponent("scratch").path))
 
         let child = try env.tasks.createTask(title: "Token Refresh", parentId: parent.id, status: .todo)
         #expect(child.id == "T-101")

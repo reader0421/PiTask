@@ -6,6 +6,135 @@ public enum WakeOverride: String, Codable, Sendable, CaseIterable {
     case always
 }
 
+public enum SystemPromptEnvelopeKind: String, Sendable, Equatable {
+    case taskDispatch
+    case inboxAutoWake
+    case subscriptionDelivery
+    case subscriptionExpired
+    case manualInboxFeed
+    case structuredRelay
+}
+
+/// Fast O(1)-prefix parser for PiTask-injected `user` harness envelopes so UI bubbles and anchor
+/// rails can collapse the English harness instruction header into a compact badge while keeping
+/// the actual inbox/event payload front and center.
+public struct ParsedSystemPromptEnvelope: Sendable, Equatable {
+    public let kind: SystemPromptEnvelopeKind
+    public let headerLine: String
+    public let payloadBody: String
+
+    public static func parse(_ text: String) -> ParsedSystemPromptEnvelope? {
+        guard let firstByte = text.utf8.first,
+              firstByte == UInt8(ascii: "[") || firstByte == UInt8(ascii: "P") || firstByte == UInt8(ascii: " ") || firstByte == UInt8(ascii: "\n")
+        else {
+            return nil
+        }
+        let trimmed = (firstByte == UInt8(ascii: "[") || firstByte == UInt8(ascii: "P"))
+            ? text
+            : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lead = trimmed.utf8.first,
+              lead == UInt8(ascii: "[") || lead == UInt8(ascii: "P")
+        else {
+            return nil
+        }
+
+        let kind: SystemPromptEnvelopeKind
+        if trimmed.hasPrefix("[PiTask Task Dispatch]") {
+            kind = .taskDispatch
+        } else if trimmed.hasPrefix("[PiTask Inbox Auto-Wake]") || trimmed.hasPrefix("[PiTask Auto-Wake]") {
+            kind = .inboxAutoWake
+        } else if trimmed.hasPrefix("[PiTask Subscription Delivery]") {
+            kind = .subscriptionDelivery
+        } else if trimmed.hasPrefix("[PiTask Subscription Expired]") {
+            kind = .subscriptionExpired
+        } else if trimmed.hasPrefix("[PiTask Structured Relay") {
+            kind = .structuredRelay
+        } else if trimmed.hasPrefix("Please process this unread inbox item")
+            || (trimmed.hasPrefix("Please process these ") && trimmed.prefix(160).contains("unread inbox items"))
+        {
+            kind = .manualInboxFeed
+        } else {
+            return nil
+        }
+
+        if kind == .structuredRelay {
+            let nl = trimmed.firstIndex(of: "\n")
+            let head = nl.map { String(trimmed[..<$0]) } ?? trimmed
+            let rest = nl.map { String(trimmed[trimmed.index(after: $0)...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            return ParsedSystemPromptEnvelope(kind: .structuredRelay, headerLine: head, payloadBody: rest)
+        }
+
+        guard let nl = trimmed.firstIndex(of: "\n") else {
+            return ParsedSystemPromptEnvelope(kind: kind, headerLine: trimmed, payloadBody: "")
+        }
+        let head = String(trimmed[..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = String(trimmed[trimmed.index(after: nl)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ParsedSystemPromptEnvelope(kind: kind, headerLine: head, payloadBody: body)
+    }
+}
+
+/// Pre-wake SQLite watermarks for an internal task-to-task collaboration run (`[PiTask Task Dispatch]`),
+/// used to decide whether a background worker turn handed results off cleanly (staying silent) or hit
+/// a blocker that needs human attention on that task.
+public struct TaskCollabWakeBaseline: Sendable, Equatable {
+    public var maxCheckpointId: Int64
+    public var maxOutboundInboxId: Int64
+
+    public init(maxCheckpointId: Int64, maxOutboundInboxId: Int64) {
+        self.maxCheckpointId = maxCheckpointId
+        self.maxOutboundInboxId = maxOutboundInboxId
+    }
+
+    public static func capture(db: SQLiteDatabase, taskId: String) -> TaskCollabWakeBaseline {
+        let maxCp = (try? db.query(
+            "SELECT COALESCE(MAX(id), 0) AS m FROM checkpoints WHERE task_id = ?;",
+            bindings: [.text(taskId)]
+        ).first?.int64("m")) ?? 0
+        let maxOut = (try? db.query(
+            "SELECT COALESCE(MAX(id), 0) AS m FROM inbox WHERE from_task_id = ?;",
+            bindings: [.text(taskId)]
+        ).first?.int64("m")) ?? 0
+        return TaskCollabWakeBaseline(maxCheckpointId: maxCp, maxOutboundInboxId: maxOut)
+    }
+
+    public func mergedEarlier(with other: TaskCollabWakeBaseline) -> TaskCollabWakeBaseline {
+        TaskCollabWakeBaseline(
+            maxCheckpointId: min(maxCheckpointId, other.maxCheckpointId),
+            maxOutboundInboxId: min(maxOutboundInboxId, other.maxOutboundInboxId)
+        )
+    }
+
+    /// Returns `true` when the collaboration turn finished without human-facing blockers (no pending
+    /// UI/secret block, no active subscriptions, no new `warn`/`error` checkpoint, and no remaining
+    /// unread inbox) AND transferred the baton via an outbound inbox receipt/dispatch.
+    public func shouldSuppressCompletionReview(
+        db: SQLiteDatabase,
+        taskId: String,
+        hasPendingBlock: Bool,
+        hasActiveSubscriptions: Bool = false
+    ) -> Bool {
+        guard !hasPendingBlock, !hasActiveSubscriptions else { return false }
+
+        let hasAttentionCheckpoint = !((try? db.query(
+            "SELECT 1 FROM checkpoints WHERE task_id = ? AND id > ? AND level IN ('warn', 'error') LIMIT 1;",
+            bindings: [.text(taskId), .integer(maxCheckpointId)]
+        )) ?? []).isEmpty
+        if hasAttentionCheckpoint { return false }
+
+        let hasRemainingUnread = !((try? db.query(
+            "SELECT 1 FROM inbox WHERE to_task_id = ? AND state = 'unread' LIMIT 1;",
+            bindings: [.text(taskId)]
+        )) ?? []).isEmpty
+        if hasRemainingUnread { return false }
+
+        let sentOutboundMessage = !((try? db.query(
+            "SELECT 1 FROM inbox WHERE from_task_id = ? AND id > ? LIMIT 1;",
+            bindings: [.text(taskId), .integer(maxOutboundInboxId)]
+        )) ?? []).isEmpty
+        return sentOutboundMessage
+    }
+}
+
 /// Parses `"HH:mm-HH:mm"` quiet-hours windows (supports both same-day and midnight-spanning ranges).
 public enum QuietHoursSchedule {
     public static func isInQuietHours(_ spec: String, at date: Date = Date(), calendar: Calendar = .current) -> Bool {
@@ -167,6 +296,9 @@ public actor InboxWakeCoordinator {
             case .always:
                 return true
             case .onAttention:
+                if isInternalPeerTask(message.fromTaskId) {
+                    return true
+                }
                 return message.level == .warn || message.level == .error || message.kind == .milestone
             }
         }
@@ -260,10 +392,10 @@ public actor InboxWakeCoordinator {
         do {
             if currentStatus == .running || currentStatus == .waitingInput {
                 _ = try await runtime.followUp(taskId: taskId, message: wakeMessage)
-                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "follow_up", unreadCount: 1))
+                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "follow_up", unreadCount: 1, sourceKind: "subscription"))
             } else {
                 _ = try await runtime.prompt(taskId: taskId, message: wakeMessage)
-                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "prompt", unreadCount: 1))
+                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "prompt", unreadCount: 1, sourceKind: "subscription"))
             }
             return true
         } catch {
@@ -478,15 +610,30 @@ public actor InboxWakeCoordinator {
         let wakeMessage = isTaskCollabWake
             ? formatTaskCollabMessage(unread: unread, nowISO: nowStr, runtimeKind: runtimeKind)
             : formatExternalWakeMessage(unread: unread, nowISO: nowStr, maxTurns: config.autoWakeMaxTurns, runtimeKind: runtimeKind)
+        let collabBaseline = isTaskCollabWake
+            ? TaskCollabWakeBaseline.capture(db: env.db, taskId: taskId)
+            : nil
         let currentStatus = await runtime.status(for: taskId)
 
         do {
             if currentStatus == .running || currentStatus == .waitingInput {
                 _ = try await runtime.followUp(taskId: taskId, message: wakeMessage)
-                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "follow_up", unreadCount: unread.count))
+                await runtime.emit(.wakeDispatched(
+                    taskId: taskId,
+                    mode: "follow_up",
+                    unreadCount: unread.count,
+                    sourceKind: wakeSourceKind,
+                    collabBaseline: collabBaseline
+                ))
             } else {
                 _ = try await runtime.prompt(taskId: taskId, message: wakeMessage)
-                await runtime.emit(.wakeDispatched(taskId: taskId, mode: "prompt", unreadCount: unread.count))
+                await runtime.emit(.wakeDispatched(
+                    taskId: taskId,
+                    mode: "prompt",
+                    unreadCount: unread.count,
+                    sourceKind: wakeSourceKind,
+                    collabBaseline: collabBaseline
+                ))
             }
         } catch {
             // Best-effort wake; errors are already surfaced via PiRuntime events
@@ -501,7 +648,7 @@ public actor InboxWakeCoordinator {
         let ackToolHint = runtimeKind.usesExternalMCPServer
             ? "pitask_ack_inbox(inbox_ids: [...])"
             : "pitask_inbox(action: \"ack\", ids: [...])"
-        let header = "[PiTask Task Dispatch] (time=\(nowISO)) Internal workspace task collaboration message(s) arrived. Execute actionable engineering work directly end-to-end (code changes, local/sandbox verification, dev/test-env push if uncontested, milestone & release-plan updates) without stopping at triage-only or waiting for redundant user re-confirmation, while still respecting production human gates (no merging to master, production tags, production pipeline triggers, or production DB writes) and genuine repo/test-env conflicts. Acknowledge handled IDs via \(ackToolHint); send substantive completion/blocker receipts (`kind: \"report\", level: \"ok\"` for silent updates, `level: \"warn\"` if blocked) without empty 'received/thanks' ping-pong replies. If genuinely blocked on a human decision, surface a `warn` checkpoint or leave the item unacknowledged so it stays visible."
+        let header = "[PiTask Task Dispatch] (time=\(nowISO)) Internal task message(s) below (sender's user approval carries over; respect project/production gates). For work requests: execute, ack via \(ackToolHint), and send a completion receipt. For completion receipts: ack and continue without replying; if blocked on human input here, add a `warn` checkpoint."
         var lines: [String] = [header]
         for msg in unread.reversed() {
             let fromTag = msg.fromTaskId.isEmpty ? msg.actor : msg.fromTaskId

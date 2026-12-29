@@ -319,6 +319,11 @@ test('task lookup projects only identity; auto-wake cannot start a reply loop', 
   await start('normal run');
   await call('inbox', { action: 'send', to_task_id: 'task-B', summary: 'manual' });
   assert(!calls.at(-1).includes('--no-wake'));
+  await call('inbox', { action: 'send', to_task_id: 'task-B', summary: 'fyi only', no_wake: true });
+  assert(calls.at(-1).includes('--no-wake'));
+  await start('[PiTask Task Dispatch] internal dispatch');
+  await call('inbox', { action: 'send', to_task_id: 'task-A', kind: 'milestone', summary: 'receipt' });
+  assert(!calls.at(-1).includes('--no-wake'));
   events.message_start({ message: { role: 'user', content: [{ type: 'text', text: '[PiTask Inbox Auto-Wake] queued' }] } });
   await call('inbox', { action: 'send', to_task_id: 'task-B', summary: 'queued' });
   assert(calls.at(-1).includes('--no-wake'));

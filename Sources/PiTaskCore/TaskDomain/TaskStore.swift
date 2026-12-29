@@ -1168,7 +1168,9 @@ public final class TaskStore: Sendable {
                 fields["checkpoint_id"] = .number(Double(checkpoint))
                 body += "\n[\(fromTaskId) · #\(checkpoint)] \(try row.string("summary"))"
             }
-            if suppressWake || replyTo != nil { fields["no_wake"] = .bool(true) }
+            if suppressWake || (replyTo != nil && kind != .milestone && level == .ok) {
+                fields["no_wake"] = .bool(true)
+            }
             payload = try CanonicalJSON.encodeCompact(fields)
         }
         let nowStr = ISO8601Clock.nowString(date: now)

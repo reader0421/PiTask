@@ -598,4 +598,121 @@ struct SubscriptionTests {
         #expect(idleChunk.newOffset == burstChunk.newOffset)
         #expect(idleChunk.fileSize == UInt64(largeData.count))
     }
+
+    @Test("A -> B -> A collaboration wakes requester on peer receipts, honors no_wake, and suppresses background worker needs_review unless blocked")
+    func collaborationRoundTripWakeAndSilentWorkerReview() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let taskA = try env.tasks.createTask(title: "Initiative A", wakePolicy: .onAttention)
+        let stewardB = try env.tasks.createTask(title: "Steward B", kind: .steward, wakePolicy: .onAttention)
+        let runtime = PiRuntimeManager(env: env)
+        let coordinator = InboxWakeCoordinator(env: env, runtime: runtime, debounceOverrideMs: 600_000)
+        defer { Task { await coordinator.cancelAll() } }
+
+        // 1. Even a default `report/ok` receipt from an internal peer task B wakes `on_attention` requester A
+        //    (while external `report/ok` messages continue to stay silent under `on_attention`).
+        let externalReport = try env.tasks.sendInbox(
+            toTaskId: taskA.id,
+            fromTaskId: "scheduler:JOB-1",
+            kind: .report,
+            summary: "Routine probe ok",
+            level: .ok
+        )
+        #expect(try await coordinator.handleInboxArrival(externalReport) == false)
+
+        let peerReportReceipt = try env.tasks.sendInbox(
+            toTaskId: taskA.id,
+            fromTaskId: stewardB.id,
+            kind: .report,
+            summary: "[回执] 已完成构建与测试",
+            level: .ok
+        )
+        #expect(try await coordinator.handleInboxArrival(peerReportReceipt) == true)
+
+        // 2. Explicit `suppressWake: true` (`no_wake: true`) stays silent even between internal peers.
+        let silentFYI = try env.tasks.sendInbox(
+            toTaskId: taskA.id,
+            fromTaskId: stewardB.id,
+            kind: .report,
+            summary: "FYI note only",
+            suppressWake: true,
+            level: .ok
+        )
+        #expect(silentFYI.message.suppressesWake == true)
+        #expect(try await coordinator.handleInboxArrival(silentFYI) == false)
+
+        // 3. `replyTo` keeps plain `report/ok` courtesy replies silent, but milestone/warn receipts still wake A.
+        let dispatch1 = try env.tasks.sendInbox(
+            toTaskId: stewardB.id,
+            fromTaskId: taskA.id,
+            kind: .milestone,
+            summary: "Dispatch #1",
+            level: .ok
+        )
+        let milestoneReply = try env.tasks.sendInbox(
+            toTaskId: taskA.id,
+            fromTaskId: stewardB.id,
+            kind: .milestone,
+            summary: "Milestone receipt with reply_to",
+            replyTo: dispatch1.message.id,
+            level: .ok
+        )
+        #expect(milestoneReply.message.suppressesWake == false)
+        #expect(try await coordinator.handleInboxArrival(milestoneReply) == true)
+
+        // 4. Background worker B `TaskCollabWakeBaseline` suppresses `needs_review` on clean handoff,
+        //    but surfaces `needs_review` if blocked (unacked inbox, warn checkpoint, UI block) or on terminal task A.
+        let dispatch2 = try env.tasks.sendInbox(
+            toTaskId: stewardB.id,
+            fromTaskId: taskA.id,
+            kind: .milestone,
+            summary: "Dispatch #2",
+            level: .ok
+        )
+        let baselineB = TaskCollabWakeBaseline.capture(db: env.db, taskId: stewardB.id)
+
+        // Still has unread inbox & no outbound receipt yet -> do NOT suppress
+        #expect(baselineB.shouldSuppressCompletionReview(db: env.db, taskId: stewardB.id, hasPendingBlock: false) == false)
+
+        // B acks all unread items and sends completion receipt back to A, logging an `ok` checkpoint -> SUPPRESS review on B!
+        _ = try env.tasks.ackAllUnreadInbox(taskId: stewardB.id)
+        _ = try env.tasks.addCheckpoint(taskId: stewardB.id, summary: "Delivered cleanly", level: .ok)
+        let receiptToA = try env.tasks.sendInbox(
+            toTaskId: taskA.id,
+            fromTaskId: stewardB.id,
+            kind: .milestone,
+            summary: "Delivered #2",
+            replyTo: dispatch2.message.id,
+            level: .ok
+        )
+        #expect(baselineB.shouldSuppressCompletionReview(db: env.db, taskId: stewardB.id, hasPendingBlock: false) == true)
+        // Pending permission/secret block overrides suppression
+        #expect(baselineB.shouldSuppressCompletionReview(db: env.db, taskId: stewardB.id, hasPendingBlock: true) == false)
+
+        // If B recorded a `warn` checkpoint (conflict / ambiguity needing user attention in B), do NOT suppress
+        _ = try env.tasks.addCheckpoint(taskId: stewardB.id, summary: "Conflict on dev branch needs human decision", level: .warn)
+        #expect(baselineB.shouldSuppressCompletionReview(db: env.db, taskId: stewardB.id, hasPendingBlock: false) == false)
+
+        // Terminal requester A wakes up from B's receipt, acks all unread inbox, finishes work without sending further outbound inbox -> do NOT suppress A!
+        let baselineA = TaskCollabWakeBaseline.capture(db: env.db, taskId: taskA.id)
+        _ = try env.tasks.ackAllUnreadInbox(taskId: taskA.id)
+        _ = receiptToA
+        #expect(baselineA.shouldSuppressCompletionReview(db: env.db, taskId: taskA.id, hasPendingBlock: false) == false)
+
+        // 5. SystemPromptEnvelope parser cleanly separates slimmed wake header from inbox payload body
+        let dispatchPrompt = "[PiTask Task Dispatch] (time=2026-12-29T03:12:25Z) Internal task message(s) below.\n- #794 [ok/milestone] from T-111: [双后台本地完成]"
+        let parsedDispatch = try #require(ParsedSystemPromptEnvelope.parse(dispatchPrompt))
+        #expect(parsedDispatch.kind == .taskDispatch)
+        #expect(parsedDispatch.headerLine.hasPrefix("[PiTask Task Dispatch]"))
+        #expect(parsedDispatch.payloadBody == "- #794 [ok/milestone] from T-111: [双后台本地完成]")
+
+        let manualFeed = "Please process these 2 unread inbox items and acknowledge them:\n- #1 [ok/report] Done\n- #2 [warn/alert] Check"
+        let parsedManual = try #require(ParsedSystemPromptEnvelope.parse(manualFeed))
+        #expect(parsedManual.kind == .manualInboxFeed)
+        #expect(parsedManual.payloadBody.hasPrefix("- #1 [ok/report] Done"))
+
+        #expect(ParsedSystemPromptEnvelope.parse("普通用户消息，不应该被识别为系统唤醒信封") == nil)
+        #expect(ParsedSystemPromptEnvelope.parse("Please check README.md") == nil)
+    }
 }

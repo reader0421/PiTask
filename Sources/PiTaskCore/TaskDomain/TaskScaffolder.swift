@@ -50,7 +50,7 @@ public enum TaskScaffolder {
         flatRelativePath(id: id)
     }
 
-    /// Creates `<taskDir>/`, `<taskDir>/artifacts/`, and `<taskDir>/README.md`.
+    /// Creates `<taskDir>/`, `<taskDir>/artifacts/`, `<taskDir>/scratch/`, and `<taskDir>/README.md`.
     @discardableResult
     public static func scaffoldDirectory(
         paths: PiTaskPaths,
@@ -63,8 +63,10 @@ public enum TaskScaffolder {
         let fm = FileManager.default
         let dirURL = paths.resolveRelativeDataPath(relativePath)
         let artifactsURL = dirURL.appendingPathComponent("artifacts", isDirectory: true)
+        let scratchURL = dirURL.appendingPathComponent("scratch", isDirectory: true)
         do {
             try fm.createDirectory(at: artifactsURL, withIntermediateDirectories: true)
+            try fm.createDirectory(at: scratchURL, withIntermediateDirectories: true)
         } catch {
             throw PiTaskError.ioError("Failed to scaffold task directory \(dirURL.path): \(error.localizedDescription)")
         }

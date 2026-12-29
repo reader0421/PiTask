@@ -277,7 +277,7 @@ public actor PiRuntimeManager {
             var lines: [String] = [
                 "# PiTask Temporary Session Context",
                 "- Working directory (cwd): \(taskDir.path)",
-                "- Keep temporary drafts and intermediate files inside cwd.",
+                "- File Placement: Keep deliverables/exports worth reviewing in `artifacts/`, and put one-off Python/shell probe scripts, raw data dumps, and disposable intermediate files in `scratch/` (never clutter cwd root or bound repositories).",
                 "- Use read-only `pitask_scoped` MCP project discovery tools (`pitask_project_list`, `pitask_project_search`, `pitask_project_context`, `pitask_project_path`) when the user mentions a registered project (prefer `pitask_scoped` over any global `pitask` MCP entry).",
             ]
             let refIds = (try? env.sessions.projectIds(for: session.id)) ?? session.projectIds
@@ -295,7 +295,7 @@ public actor PiRuntimeManager {
                 "- Kind: \(task.kind == .steward ? "steward (Resident Project Coordinator)" : "standard")",
                 "- Status: \(task.status.rawValue)",
                 "- Task Working Directory (cwd): \(taskDir.path)",
-                "- Isolation Rule: Keep temporary scripts, drafts, and intermediate files inside cwd (`artifacts/`). Only write verified code/docs into bound repositories.",
+                "- Isolation & File Placement Rule: Keep structured task deliverables worth retaining or referencing across tasks (specs, audit/verification reports, SQL/patch drafts, checklists, attachments) in `artifacts/`. Put ALL one-off probe/analysis scripts (`*.py`, `*.sh`), raw log/data dumps, and disposable test stubs inside `scratch/` (so `scratch/` can be safely wiped in bulk; do NOT scatter temporary scripts in cwd root or mix them into `artifacts/`). Only write verified code and finalized long-lived docs into bound repositories.",
                 "- Tool Rule: Prefer the preloaded task-bound `pitask_scoped` MCP tools (`pitask_task_brief`, `pitask_add_milestone`, `pitask_update_milestone`, `pitask_add_checkpoint`, `pitask_send_inbox`, `pitask_ack_inbox`, `pitask_upsert_list_item`, `pitask_history_search`, `pitask_secret_request`, `pitask_secret_exec`, `pitask_log`, `pitask_handoff`, `pitask_subtask_spawn`, `pitask_manage_subscription`, `pitask_create_job`, etc.) over any global `pitask` server. `task_id` defaults to `\(task.id)` when omitted and cross-task collaboration works identically by passing explicit IDs.",
                 "- Progress Tracking (scale to the task): quick or single-step work needs no milestones. For genuinely multi-stage work, record concrete deliverable stages with `depends_on` via `pitask_add_milestone(milestones: [...])` (avoid vague labels like 'Research'/'Coding'), keep the current stage `active`, and sync `status`/`note` at real stage transitions via `pitask_update_milestone` (supports inline `checkpoint_summary` & `checkpoint_pct`). Checkpoints are in-stage heartbeats. Bookkeeping serves the work: revise or skip planned stages freely when findings change the approach.",
                 "- Async Wait Rule: Never block a turn with `sleep` loops or repeated polling when waiting >20s (e.g. post-release DB/log/metric verification, cron/FC windows, or CI pipelines). Schedule a 0-Token check via `pitask_create_job(schedule_kind: \"once\", delay_seconds: ...)` (or `pitask_manage_subscription` for external callbacks) and end the turn — PiTask executes it at 0 token cost and automatically wakes this task with the result.",
