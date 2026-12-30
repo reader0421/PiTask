@@ -53,7 +53,8 @@ public actor ACPStreamSession: AgentStreamDriver {
         optionIdsByLabel: [String: String],
         fallbackCancel: Bool,
         rememberMCPToolKey: String?,
-        allowOptionId: String?
+        allowOptionId: String?,
+        whitelistPrefix: String?
     )] = [:]
     private var sessionApprovedMCPTools = Set<String>()
 
@@ -83,6 +84,12 @@ public actor ACPStreamSession: AgentStreamDriver {
     private var serverReportedPermissionMode: ACPPermissionMode?
     private var availableModels: [PiModelInfo] = []
     private var availableThinkingLevels: [ThinkingLevel] = []
+    private var availableCommands: [PiCommandInfo] = []
+    private var lastContextTokens: Int = 0
+    private var lastContextWindow: Int = 0
+    private var lastCostUsd: Double = 0
+    private var isCompacting: Bool = false
+    private var recordedExplicitCompactionThisTurn: Bool = false
 
     // Active turn accumulation & sideband MCP correlation
     private var turnTextBuffer = ""
@@ -312,7 +319,7 @@ public actor ACPStreamSession: AgentStreamDriver {
                 ]),
                 "clientInfo": .object([
                     "name": .string("PiTask"),
-                    "version": .string("0.7.0"),
+                    "version": .string("0.8.0"),
                 ]),
             ]))
             parseInitializeCapabilities(initResult)
@@ -400,6 +407,10 @@ public actor ACPStreamSession: AgentStreamDriver {
     }
 
     private func createNewSession(segment: StreamSegmentRecord, mcpServers: [JSONValue]) async throws {
+        lastContextTokens = 0
+        lastCostUsd = 0
+        isCompacting = false
+        recordedExplicitCompactionThisTurn = false
         var params: [String: JSONValue] = [
             "cwd": .string(taskWorkingDirectory.path),
             "mcpServers": .array(mcpServers),
@@ -763,6 +774,7 @@ public actor ACPStreamSession: AgentStreamDriver {
         pendingToolCallOrder.removeAll()
         sidebandHandledCallIds.removeAll()
         isAutoWakeTurn = message.hasPrefix("[PiTask Inbox Auto-Wake]")
+        recordedExplicitCompactionThisTurn = false
         isAutoWakeGraceTurn = false
         inExternalToolWave = false
         lastExternalToolCompletedAt = nil
@@ -1052,14 +1064,15 @@ public actor ACPStreamSession: AgentStreamDriver {
     public func getStateSnapshot() async throws -> PiSessionStateSnapshot {
         try await startIfNeeded()
         let matched = availableModels.first(where: { $0.modelId == currentModelId })
+        let ctxWindow = lastContextWindow > 0 ? lastContextWindow : (matched?.contextWindow ?? 0)
         return PiSessionStateSnapshot(
             provider: "antigravity",
             modelId: currentModelId,
             modelName: matched?.name ?? currentModelId,
             thinkingLevel: currentThinkingLevel,
-            contextWindow: matched?.contextWindow ?? 0,
-            autoCompactionEnabled: false,
-            isCompacting: false
+            contextWindow: ctxWindow,
+            autoCompactionEnabled: true,
+            isCompacting: isCompacting
         )
     }
 
@@ -1089,11 +1102,36 @@ public actor ACPStreamSession: AgentStreamDriver {
     }
 
     public func getCommands() async throws -> [PiCommandInfo] {
-        []
+        try await startIfNeeded()
+        return availableCommands
     }
 
     public func compact(customInstructions: String? = nil) async throws -> PiRPCResponse {
-        throw PiTaskError.invalidInput("Antigravity (ACP) manages context compaction internally; use Structured Relay to start a fresh segment.")
+        try await startIfNeeded()
+        let trimmed = customInstructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let compactPrompt = trimmed.isEmpty ? "/compact" : "/compact \(trimmed)"
+        isCompacting = true
+        await onEvent(.compactionChanged(taskId: taskId, active: true))
+        do {
+            _ = try await prompt(compactPrompt)
+            isCompacting = false
+            if !recordedExplicitCompactionThisTurn, let segment = currentSegment {
+                recordedExplicitCompactionThisTurn = true
+                try? segmentStore.appendACPEvent(
+                    to: segment,
+                    kind: "compaction_divider",
+                    id: "compact-\(UUID().uuidString.prefix(8))",
+                    payload: ["summary": .string("")],
+                    eventType: "pitask_acp_event"
+                )
+            }
+            await onEvent(.compactionChanged(taskId: taskId, active: false))
+            return PiRPCResponse(id: nil, command: "compact", success: true)
+        } catch {
+            isCompacting = false
+            await onEvent(.compactionChanged(taskId: taskId, active: false))
+            throw error
+        }
     }
 
     public func setAutoCompaction(_ enabled: Bool) async throws -> PiRPCResponse {
@@ -1101,7 +1139,27 @@ public actor ACPStreamSession: AgentStreamDriver {
     }
 
     public func getSessionStats() async throws -> PiSessionStats {
-        PiSessionStats()
+        let matched = availableModels.first(where: { $0.modelId == currentModelId })
+        let ctxWindow = lastContextWindow > 0 ? lastContextWindow : (matched?.contextWindow ?? 0)
+        let activeMetrics = segmentStore.activeSegmentMetrics(taskId: taskId)
+        let pct: Double = (ctxWindow > 0 && lastContextTokens > 0)
+            ? min(100, Double(lastContextTokens) / Double(ctxWindow) * 100.0)
+            : 0
+        return PiSessionStats(
+            userMessages: activeMetrics.usage.userMessages,
+            toolCalls: activeMetrics.usage.toolCalls,
+            inputTokens: activeMetrics.usage.inputTokens,
+            outputTokens: activeMetrics.usage.outputTokens,
+            cacheReadTokens: activeMetrics.usage.cacheReadTokens,
+            cacheWriteTokens: activeMetrics.usage.cacheWriteTokens,
+            totalTokens: max(activeMetrics.usage.totalTokens, lastContextTokens),
+            cost: max(activeMetrics.usage.cost, lastCostUsd),
+            contextTokens: lastContextTokens,
+            contextWindow: ctxWindow,
+            contextPercent: pct,
+            compactionCountSinceRelay: activeMetrics.compactionCount,
+            segmentStartedAt: activeMetrics.startedAt
+        )
     }
 
     public func respondToUIRequest(_ response: ExtensionUIResponse) async throws {
@@ -1110,6 +1168,15 @@ public actor ACPStreamSession: AgentStreamDriver {
         let outcomeObj: [String: JSONValue]
         if response.cancelled == true || response.confirmed == false {
             outcomeObj = ["outcome": .string("cancelled")]
+        } else if response.value == CodexAppServerSession.persistentRuleOptionLabel {
+            if let prefix = pending.whitelistPrefix, !prefix.isEmpty {
+                _ = try? PiTaskConfig.appendAutoApproveCommandPrefix(prefix, in: paths)
+            }
+            if let optionId = pending.allowOptionId ?? pending.optionIdsByLabel.values.first {
+                outcomeObj = ["outcome": .string("selected"), "optionId": .string(optionId)]
+            } else {
+                outcomeObj = ["outcome": .string("cancelled")]
+            }
         } else if response.value == Self.sessionAlwaysAllowOptionLabel {
             if let key = pending.rememberMCPToolKey {
                 sessionApprovedMCPTools.insert(key)
@@ -1133,6 +1200,29 @@ public actor ACPStreamSession: AgentStreamDriver {
             "result": .object(["outcome": .object(outcomeObj)]),
         ]))
         await onEvent(.uiRequestResolved(taskId: taskId, requestId: response.id))
+
+        if response.value == CodexAppServerSession.persistentRuleOptionLabel,
+           let prefix = pending.whitelistPrefix, !prefix.isEmpty
+        {
+            let matchingIds = pendingPermissions.compactMap { entry in
+                entry.value.whitelistPrefix == prefix ? entry.key : nil
+            }
+            for otherReqId in matchingIds {
+                guard let queued = pendingPermissions.removeValue(forKey: otherReqId) else { continue }
+                pendingUIRequests.removeValue(forKey: otherReqId)
+                if let optionId = queued.allowOptionId ?? queued.optionIdsByLabel.values.first {
+                    try? sendJSONLine(.object([
+                        "jsonrpc": .string("2.0"),
+                        "id": queued.rpcId,
+                        "result": .object(["outcome": .object([
+                            "outcome": .string("selected"),
+                            "optionId": .string(optionId),
+                        ])]),
+                    ]))
+                    await onEvent(.uiRequestResolved(taskId: taskId, requestId: otherReqId))
+                }
+            }
+        }
 
         if response.value == Self.sessionAlwaysAllowOptionLabel, let key = pending.rememberMCPToolKey {
             let matchingIds = pendingPermissions.compactMap { entry in
@@ -1558,6 +1648,86 @@ public actor ACPStreamSession: AgentStreamDriver {
                 parseSessionStateResult(.object(["configOptions": .array(options)]))
             }
 
+        case "available_commands_update":
+            if case let .array(items) = updateObj["availableCommands"] {
+                var parsed: [PiCommandInfo] = []
+                for item in items {
+                    guard case let .object(obj) = item,
+                          let name = stringField(obj, "name"),
+                          !name.isEmpty
+                    else { continue }
+                    let desc = stringField(obj, "description") ?? ""
+                    parsed.append(PiCommandInfo(name: name, description: desc, source: "acp"))
+                }
+                availableCommands = parsed
+            }
+
+        case "usage_update":
+            let prevUsed = lastContextTokens
+            let newUsed: Int? = {
+                if case let .number(n) = updateObj["used"] { return max(0, Int(n)) }
+                return nil
+            }()
+            let newSize: Int? = {
+                if case let .number(n) = updateObj["size"] { return max(0, Int(n)) }
+                return nil
+            }()
+            if case let .object(costObj) = updateObj["cost"],
+               case let .number(amount) = costObj["amount"]
+            {
+                lastCostUsd = max(0, amount)
+            }
+            if let newSize, newSize > 0 {
+                lastContextWindow = newSize
+            }
+            if let newUsed {
+                // Detect implicit background context compaction when context usage drops sharply
+                // within the same active segment (e.g. >= 80k dropping by >= 35% and >= 30k).
+                if !recordedExplicitCompactionThisTurn,
+                   prevUsed >= 80_000,
+                   newUsed > 0,
+                   (prevUsed - newUsed) >= 30_000,
+                   Double(newUsed) <= Double(prevUsed) * 0.65,
+                   let segment = currentSegment
+                {
+                    recordedExplicitCompactionThisTurn = true
+                    try? segmentStore.appendACPEvent(
+                        to: segment,
+                        kind: "compaction_divider",
+                        id: "compact-auto-\(UUID().uuidString.prefix(8))",
+                        payload: [
+                            "summary": .string(""),
+                            "tokens_before": .number(Double(prevUsed)),
+                            "tokens_after": .number(Double(newUsed)),
+                        ],
+                        eventType: "pitask_acp_event"
+                    )
+                    await onEvent(.compactionChanged(taskId: taskId, active: false))
+                }
+                lastContextTokens = newUsed
+            }
+
+        case "compaction_update", "compaction":
+            let st = (stringField(updateObj, "status") ?? "").lowercased()
+            if st == "in_progress" || st == "started" || st == "running" {
+                isCompacting = true
+                await onEvent(.compactionChanged(taskId: taskId, active: true))
+            } else {
+                isCompacting = false
+                if !recordedExplicitCompactionThisTurn, let segment = currentSegment {
+                    recordedExplicitCompactionThisTurn = true
+                    let summary = stringField(updateObj, "summary") ?? ""
+                    try? segmentStore.appendACPEvent(
+                        to: segment,
+                        kind: "compaction_divider",
+                        id: "compact-\(stringField(updateObj, "id") ?? UUID().uuidString.prefix(8).description)",
+                        payload: ["summary": .string(summary)],
+                        eventType: "pitask_acp_event"
+                    )
+                }
+                await onEvent(.compactionChanged(taskId: taskId, active: false))
+            }
+
         default:
             break
         }
@@ -1621,8 +1791,60 @@ public actor ACPStreamSession: AgentStreamDriver {
             return
         }
 
+        let isCommandExecution = ["execute", "command", "bash", "shell"].contains(rawKind)
+        let commandValueForWhitelist: JSONValue? = {
+            guard isCommandExecution else { return nil }
+            if case let .object(tc) = params["toolCall"] {
+                if case let .object(inputObj) = tc["rawInput"] {
+                    if let cmd = inputObj["command"] ?? inputObj["cmd"] {
+                        return cmd
+                    }
+                } else if let rawInput = tc["rawInput"] {
+                    return rawInput
+                }
+            }
+            if let formattedInput, !formattedInput.isEmpty {
+                return .string(formattedInput)
+            }
+            return nil
+        }()
+        let commandCwdForWhitelist: String? = {
+            guard case let .object(tc) = params["toolCall"],
+                  case let .object(inputObj) = tc["rawInput"]
+            else { return nil }
+            return stringField(inputObj, "cwd") ?? stringField(inputObj, "workdir")
+        }()
+
+        if isCommandExecution,
+           currentPermissionMode == .auto,
+           !isAutoWakeTurn,
+           let allowOptionId
+        {
+            let allowedPrefixes = (try? PiTaskConfig.load(from: paths))?.autoApproveCommandPrefixes ?? []
+            if CommandWhitelistApprovalPolicy.canAutoApproveCommand(
+                commandValue: commandValueForWhitelist,
+                cwdPath: commandCwdForWhitelist,
+                taskWorkingDirectory: taskWorkingDirectory,
+                allowedPrefixes: allowedPrefixes
+            ) {
+                try? sendJSONLine(.object([
+                    "jsonrpc": .string("2.0"),
+                    "id": rpcId,
+                    "result": .object(["outcome": .object([
+                        "outcome": .string("selected"),
+                        "optionId": .string(allowOptionId),
+                    ])]),
+                ]))
+                return
+            }
+        }
+
+        let suggestedWhitelistPrefix = isCommandExecution
+            ? CommandWhitelistApprovalPolicy.suggestPrefix(from: commandValueForWhitelist)
+            : nil
+
         let title: String
-        let message: String
+        var message: String
         if let formattedInput, !formattedInput.isEmpty {
             if let rawTitle, !rawTitle.isEmpty, rawTitle.trimmingCharacters(in: .whitespacesAndNewlines) != formattedInput.trimmingCharacters(in: .whitespacesAndNewlines) {
                 title = rawTitle
@@ -1655,6 +1877,12 @@ public actor ACPStreamSession: AgentStreamDriver {
         if externalMCPKey != nil, allowOptionId != nil, !Self.hasServerAllowAlwaysOption(in: rawOpts) {
             labels.append(Self.sessionAlwaysAllowOptionLabel)
         }
+        if let prefix = suggestedWhitelistPrefix, allowOptionId != nil {
+            message += "\n\n永久允许前缀（加入通用白名单）：\(prefix)"
+            if !labels.contains(CodexAppServerSession.persistentRuleOptionLabel) {
+                labels.append(CodexAppServerSession.persistentRuleOptionLabel)
+            }
+        }
 
         let reqId = "acp-perm-\(UUID().uuidString.prefix(8))"
         let uiReq = ExtensionUIRequest(
@@ -1669,7 +1897,8 @@ public actor ACPStreamSession: AgentStreamDriver {
             optionIdsByLabel: optionMap,
             fallbackCancel: true,
             rememberMCPToolKey: externalMCPKey,
-            allowOptionId: allowOptionId
+            allowOptionId: allowOptionId,
+            whitelistPrefix: suggestedWhitelistPrefix
         )
         pendingUIRequests[reqId] = uiReq
         await setStatus(.waitingInput)

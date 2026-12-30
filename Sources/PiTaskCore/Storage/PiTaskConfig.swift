@@ -126,6 +126,8 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
     public var codexBinaryPath: String
     public var codexAutoApprovePermissions: Bool
     public var codexDefaultMode: ACPPermissionMode
+    /// User-configured command prefixes auto-approved in `ACPPermissionMode.auto` across Codex & ACP.
+    public var autoApproveCommandPrefixes: [String]
     public var subtaskDispatchMode: SubtaskDispatchMode
     public var defaultWakePolicy: WakePolicy
     public var wakeDebounceMs: Int
@@ -153,6 +155,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         case codexBinaryPath = "codex_binary_path"
         case codexAutoApprovePermissions = "codex_auto_approve_permissions"
         case codexDefaultMode = "codex_default_mode"
+        case autoApproveCommandPrefixes = "auto_approve_command_prefixes"
         case subtaskDispatchMode = "subtask_dispatch_mode"
         case defaultWakePolicy = "default_wake_policy"
         case wakeDebounceMs = "wake_debounce_ms"
@@ -180,6 +183,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         codexBinaryPath: String = "codex",
         codexAutoApprovePermissions: Bool = false,
         codexDefaultMode: ACPPermissionMode = .auto,
+        autoApproveCommandPrefixes: [String] = [],
         subtaskDispatchMode: SubtaskDispatchMode = .confirm,
         defaultWakePolicy: WakePolicy = .onAttention,
         wakeDebounceMs: Int = 3000,
@@ -206,6 +210,7 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         self.codexBinaryPath = codexBinaryPath
         self.codexAutoApprovePermissions = codexAutoApprovePermissions
         self.codexDefaultMode = codexDefaultMode
+        self.autoApproveCommandPrefixes = CommandWhitelistApprovalPolicy.normalizePrefixes(autoApproveCommandPrefixes)
         self.subtaskDispatchMode = subtaskDispatchMode
         self.defaultWakePolicy = defaultWakePolicy
         self.wakeDebounceMs = wakeDebounceMs
@@ -239,6 +244,9 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
         codexBinaryPath = (try? c.decode(String.self, forKey: .codexBinaryPath)) ?? "codex"
         codexAutoApprovePermissions = (try? c.decode(Bool.self, forKey: .codexAutoApprovePermissions)) ?? false
         codexDefaultMode = (try? c.decode(ACPPermissionMode.self, forKey: .codexDefaultMode)) ?? .auto
+        autoApproveCommandPrefixes = CommandWhitelistApprovalPolicy.normalizePrefixes(
+            (try? c.decode([String].self, forKey: .autoApproveCommandPrefixes)) ?? []
+        )
         subtaskDispatchMode = (try? c.decode(SubtaskDispatchMode.self, forKey: .subtaskDispatchMode)) ?? .confirm
         defaultWakePolicy = (try? c.decode(WakePolicy.self, forKey: .defaultWakePolicy)) ?? .onAttention
         wakeDebounceMs = (try? c.decode(Int.self, forKey: .wakeDebounceMs)) ?? 3000
@@ -368,5 +376,15 @@ public struct PiTaskConfig: Codable, Sendable, Equatable {
 
     public func save(to paths: PiTaskPaths) throws {
         try CanonicalJSON.atomicWrite(self, to: paths.configFile)
+    }
+
+    @discardableResult
+    public static func appendAutoApproveCommandPrefix(_ prefix: String, in paths: PiTaskPaths) throws -> PiTaskConfig {
+        var config = (try? load(from: paths)) ?? PiTaskConfig()
+        config.autoApproveCommandPrefixes = CommandWhitelistApprovalPolicy.normalizePrefixes(
+            config.autoApproveCommandPrefixes + [prefix]
+        )
+        try config.save(to: paths)
+        return config
     }
 }

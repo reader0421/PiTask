@@ -33,7 +33,7 @@ public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable
     public var supportsCompactionControls: Bool {
         switch self {
         case .pi: return true
-        case .agyACP: return false
+        case .agyACP: return true
         case .codexAppServer: return true
         }
     }
@@ -41,7 +41,7 @@ public enum AgentRuntimeKind: String, Codable, Sendable, CaseIterable, Equatable
     public var supportsSlashCommands: Bool {
         switch self {
         case .pi: return true
-        case .agyACP: return false
+        case .agyACP: return true
         case .codexAppServer: return false
         }
     }

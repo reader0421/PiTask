@@ -30,7 +30,6 @@ struct TaskStreamCenterView: View {
     @State private var previewFileItem: LocalFilePreviewItem?
     @State private var isComposerDropTargeted = false
     @State private var showModelPopover = false
-    @State private var showThinkingPopover = false
     @State private var showPermissionModePopover = false
 
     private func failureHint(_ text: String) -> String {
@@ -141,7 +140,6 @@ struct TaskStreamCenterView: View {
 
             VStack(spacing: 0) {
                 streamControlBar(taskId: taskId, brief: brief, status: status)
-                ProjectReferenceBar(appState: appState, taskId: taskId, primary: brief.task.projectId)
                 Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
 
                 let rows = showLoadingState ? [] : appState.timelineByTask.rows(for: taskId)
@@ -554,132 +552,52 @@ struct TaskStreamCenterView: View {
         HStack(spacing: 10) {
             StreamStatusDot(status: status)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(brief.task.title.isEmpty ? L10n.catalog("Temporary Session") : brief.task.title)
                     .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(appState.isTemporarySession(taskId) ? L10n.catalog("Temporary Session") : brief.task.id)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    if let project = brief.project {
-                        PiTaskStatusBadge(project.name, tone: .tinted(PiTaskModuleAccent.project.color))
-                    }
-                    let segCompactions = appState.sessionStatsByTask[taskId]?.compactionCountSinceRelay ?? 0
-                    let visibilityLabel = segCompactions > 0
-                        ? L10n.t("可见：第 \(brief.activeSegmentIndex) 段 · 压缩 \(segCompactions) 次", "Visible: Seg #\(brief.activeSegmentIndex) · \(segCompactions) compactions")
-                        : L10n.t("可见：第 \(brief.activeSegmentIndex) 段", "Visible: Seg #\(brief.activeSegmentIndex)")
-                    PiTaskStatusBadge(visibilityLabel, tone: .neutral)
-                        .help(L10n.t(
-                            "模型当前仅直接可见本分段最新压缩点之后的内容；此前历史已封存或折叠为摘要。",
-                            "The model directly sees content after the latest relay/compaction boundary in this segment."
-                        ))
 
-                    let inspectArmed = appState.promptInspectArmedByTask[taskId] ?? false
-                    let inspectReady = appState.promptInspectHasSnapshotByTask[taskId] ?? false
-                    if inspectArmed || inspectReady {
-                        Button {
-                            showPromptInspectorSheet = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "ladybug.fill")
-                                    .font(.system(size: 9.5))
-                                Text(inspectArmed
-                                     ? L10n.t("等待捕获提示词…", "Inspect Armed…")
-                                     : L10n.t("查看已捕获提示词", "Inspect Prompt"))
-                                    .font(.system(size: 10.5, weight: .medium))
-                            }
-                            .foregroundStyle(inspectArmed ? PiTaskTheme.warnColor : PiTaskTheme.accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background((inspectArmed ? PiTaskTheme.warnColor : PiTaskTheme.accent).opacity(0.12))
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text(appState.isTemporarySession(taskId) ? L10n.catalog("Temporary Session") : brief.task.id)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+
+                        InlineProjectReferencesView(
+                            appState: appState,
+                            taskId: taskId,
+                            primaryProjectId: brief.task.projectId,
+                            primaryProject: brief.project
+                        )
                     }
                 }
+                .frame(height: 20)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            let stats = appState.sessionStatsByTask[taskId]
-            let ctxTokens = stats?.contextTokens ?? (appState.usageByTask[taskId]?.totalTokens ?? 0)
-            let ctxWindow = stats?.contextWindow ?? appState.currentContextWindow
-            let userTurns = stats?.userMessages ?? 0
-            if ctxTokens > 0 || (stats?.totalTokens ?? 0) > 0 || userTurns > 0 {
-                let pct: Double = {
-                    if let stats, stats.contextPercent > 0 { return stats.contextPercent }
-                    guard ctxWindow > 0 else { return 0 }
-                    return Double(ctxTokens) / Double(ctxWindow) * 100.0
-                }()
-                let hasTokenPill = ctxTokens > 0 || ctxWindow > 0 || (stats?.totalTokens ?? 0) > 0
-                let ctxColor: Color = pct >= 85 ? PiTaskTheme.errorColor : ((pct >= 60 || (stats?.recommendsStructuredRelay ?? false)) ? PiTaskTheme.warnColor : PiTaskTheme.accent)
-                let isWide = streamPaneWidth >= 780
-                let isMedium = streamPaneWidth >= 600
+            let inspectArmed = appState.promptInspectArmedByTask[taskId] ?? false
+            let inspectReady = appState.promptInspectHasSnapshotByTask[taskId] ?? false
+            if inspectArmed || inspectReady {
                 Button {
-                    showUsagePopover.toggle()
+                    showPromptInspectorSheet = true
                 } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(ctxColor)
-                            .frame(width: 6, height: 6)
-                        if hasTokenPill {
-                            if ctxWindow > 0 {
-                                if isWide {
-                                    Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) / \(PiSessionStatsPopover.formatCompact(ctxWindow))")
-                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                } else if isMedium {
-                                    Text(PiSessionStatsPopover.formatCompact(ctxTokens))
-                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                }
-                                Text(String(format: "%.1f%%", min(100, pct)))
-                                    .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(ctxColor)
-                            } else {
-                                Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) tok")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            }
-                        }
-                        if (isMedium || !hasTokenPill), userTurns > 0 {
-                            Text(hasTokenPill ? L10n.t("· \(userTurns)轮", "· \(userTurns)t") : L10n.t("\(userTurns)轮", "\(userTurns)t"))
-                                .font(.system(size: 10.5, weight: hasTokenPill ? .regular : .medium, design: .monospaced))
-                                .foregroundStyle(hasTokenPill ? .secondary : .primary)
-                        }
-                        if isMedium, !hasTokenPill, let tools = stats?.toolCalls, tools > 0 {
-                            Text(L10n.t("· \(tools)工具", "· \(tools) tools"))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        if isMedium, let stats, stats.compactionCountSinceRelay > 0 {
-                            Text(L10n.t("· 压缩\(stats.compactionCountSinceRelay)", "· C\(stats.compactionCountSinceRelay)"))
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(stats.compactionCountSinceRelay >= 5 ? PiTaskTheme.warnColor : .secondary)
-                        }
-                        if isWide, let cost = stats?.cost, cost >= 0.001 {
-                            Text(String(format: "· $%.2f", cost))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
+                    HStack(spacing: 4) {
+                        Image(systemName: "ladybug.fill")
+                            .font(.system(size: 9.5))
+                        Text(inspectArmed
+                             ? L10n.t("等待捕获提示词…", "Inspect Armed…")
+                             : L10n.t("查看提示词", "Inspect Prompt"))
+                            .font(.system(size: 10.5, weight: .medium))
                     }
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4.5)
-                    .background(showUsagePopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.inputBackground, in: Capsule())
-                    .overlay(Capsule().stroke(showUsagePopover ? ctxColor.opacity(0.55) : PiTaskTheme.subtleBorder, lineWidth: 1))
+                    .foregroundStyle(inspectArmed ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background((inspectArmed ? PiTaskTheme.warnColor : PiTaskTheme.accent).opacity(0.12))
+                    .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help(L10n.t("点击查看上下文占用、缓存命中率与费用明细", "Click for context window, cache hit rate & cost breakdown"))
-                .popover(isPresented: $showUsagePopover, arrowEdge: .bottom) {
-                    PiSessionStatsPopover(
-                        appState: appState,
-                        taskId: taskId,
-                        segmentIndex: brief.activeSegmentIndex,
-                        status: status,
-                        isPresented: $showUsagePopover
-                    )
-                }
             }
 
             if appState.isCompactingByTask[taskId] ?? false {
@@ -696,174 +614,93 @@ struct TaskStreamCenterView: View {
                 .help(L10n.t("清除「待你处理」提醒（发送新回复也会自动清除）", "Clear \"Needs Review\" status (sending a reply also clears it)"))
             }
 
-            let currentRuntime = appState.runtimeKind(for: taskId)
-            let isExternalRuntime = currentRuntime != .pi
-            let otherRuntimes = AgentRuntimeKind.allCases.filter { $0 != currentRuntime }
-            let compactHeaderActions = streamPaneWidth < 660
-            let isUnstartedEmpty = appState.timelineByTask.isLoaded(taskId)
-                && (appState.timelineByTask[taskId]?.isEmpty ?? true)
-                && (appState.streamingTextByTask[taskId]?.isEmpty ?? true)
-                && (appState.streamingThinkingByTask[taskId]?.isEmpty ?? true)
-                && brief.activeSegmentIndex <= 1
-            let canSwitchInPlace = isUnstartedEmpty && !status.isBusy && !appState.switchingModelTasks.contains(taskId)
-            let runtimeBadgeLabel = HStack(spacing: 4) {
-                Image(systemName: currentRuntime.iconName)
-                    .font(.system(size: 9.5, weight: .semibold))
-                Text(currentRuntime.badgeTitle(compact: compactHeaderActions))
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                if canSwitchInPlace {
+            let stats = appState.sessionStatsByTask[taskId]
+            let ctxTokens = stats?.contextTokens ?? (appState.usageByTask[taskId]?.totalTokens ?? 0)
+            let ctxWindow = stats?.contextWindow ?? appState.currentContextWindow
+            let userTurns = stats?.userMessages ?? 0
+            let pct: Double = {
+                if let stats, stats.contextPercent > 0 { return stats.contextPercent }
+                guard ctxWindow > 0 else { return 0 }
+                return Double(ctxTokens) / Double(ctxWindow) * 100.0
+            }()
+            let hasTokenPill = ctxTokens > 0 || ctxWindow > 0 || (stats?.totalTokens ?? 0) > 0
+            let ctxColor: Color = pct >= 85
+                ? PiTaskTheme.errorColor
+                : ((pct >= 60 || (stats?.recommendsStructuredRelay ?? false)) ? PiTaskTheme.warnColor : PiTaskTheme.accent)
+            let isWide = streamPaneWidth >= 760
+            let isMedium = streamPaneWidth >= 560
+
+            Button {
+                showUsagePopover.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(ctxColor)
+                        .frame(width: 6, height: 6)
+
+                    Text(L10n.t("第 \(brief.activeSegmentIndex) 段", "Seg #\(brief.activeSegmentIndex)"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+
+                    if hasTokenPill {
+                        Text("·")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                        if ctxWindow > 0 {
+                            if isWide {
+                                Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) / \(PiSessionStatsPopover.formatCompact(ctxWindow))")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            }
+                            Text(String(format: "%.1f%%", min(100, pct)))
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(ctxColor)
+                        } else if ctxTokens > 0 {
+                            Text("\(PiSessionStatsPopover.formatCompact(ctxTokens)) tok")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        }
+                    } else if userTurns > 0 {
+                        Text(L10n.t("· \(userTurns)轮", "· \(userTurns)t"))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if isMedium, let stats, stats.compactionCountSinceRelay > 0 {
+                        Text(L10n.t("· 压缩\(stats.compactionCountSinceRelay)", "· C\(stats.compactionCountSinceRelay)"))
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(stats.compactionCountSinceRelay >= 5 ? PiTaskTheme.warnColor : .secondary)
+                    }
+
+                    if isWide, let cost = stats?.cost, cost >= 0.001 {
+                        Text(String(format: "· $%.2f", cost))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
                     Image(systemName: "chevron.down")
                         .font(.system(size: 8, weight: .semibold))
-                        .opacity(0.75)
+                        .foregroundStyle(.tertiary)
                 }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(showUsagePopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.inputBackground, in: Capsule())
+                .overlay(Capsule().stroke(showUsagePopover ? ctxColor.opacity(0.55) : PiTaskTheme.subtleBorder, lineWidth: 1))
             }
-            .foregroundStyle(isExternalRuntime ? PiTaskTheme.accent : Color.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(
-                (isExternalRuntime ? PiTaskTheme.accent.opacity(0.12) : PiTaskTheme.surfaceElevated),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().stroke(isExternalRuntime ? PiTaskTheme.accent.opacity(0.32) : PiTaskTheme.subtleBorder, lineWidth: 1)
-            )
-
-            if canSwitchInPlace {
-                Menu {
-                    ForEach(AgentRuntimeKind.allCases, id: \.rawValue) { kind in
-                        Button {
-                            appState.switchEmptyConversationRuntime(taskId: taskId, to: kind)
-                        } label: {
-                            Label(kind.cliCommandLabel, systemImage: currentRuntime == kind ? "checkmark" : kind.iconName)
-                        }
-                    }
-                } label: {
-                    runtimeBadgeLabel
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help(L10n.t("当前运行引擎：\(currentRuntime.displayName)（首条消息前可直接点击切换）", "Active engine: \(currentRuntime.displayName) (click to switch before first message)"))
-            } else {
-                runtimeBadgeLabel
-                    .help(L10n.t("当前分段运行引擎：\(currentRuntime.displayName)", "Active segment engine: \(currentRuntime.displayName)"))
-            }
-            if currentRuntime.supportsCompactionControls {
-                Button {
-                    appState.compactSession(for: taskId)
-                } label: {
-                    Label(compactHeaderActions ? L10n.t("压缩", "Compact") : L10n.t("压缩上下文", "Compact"), systemImage: "arrow.down.right.and.arrow.up.left")
-                }
-                .buttonStyle(PiTaskGhostButtonStyle())
-                .disabled((appState.isCompactingByTask[taskId] ?? false) || status == .running || status == .relaying)
-                .help(L10n.t("调用 \(currentRuntime.shortName) compact 压缩当前上下文窗口", "Run \(currentRuntime.shortName) context compaction"))
-            }
-
-            if !appState.isTemporarySession(taskId) {
-                let relayBusy = appState.switchingModelTasks.contains(taskId) || status.isBusy
-                Menu {
-                    Button {
-                        appState.triggerStructuredRelay(taskId: taskId)
-                    } label: {
-                        Label(
-                            L10n.t("同引擎接力（\(currentRuntime.shortName) · 新开分段）", "Same-Engine Relay (\(currentRuntime.shortName) · New Segment)"),
-                            systemImage: "bolt.horizontal.circle"
-                        )
-                    }
-                    .disabled(relayBusy)
-
-                    ForEach(otherRuntimes, id: \.rawValue) { targetRuntime in
-                        Button {
-                            appState.triggerStructuredRelay(taskId: taskId, targetRuntime: targetRuntime, skipFlushPrompt: false)
-                        } label: {
-                            Label(
-                                L10n.t("接力并切换至 \(targetRuntime.displayName)", "Relay & Switch to \(targetRuntime.displayName)"),
-                                systemImage: "arrow.triangle.swap"
-                            )
-                        }
-                        .disabled(relayBusy)
-                    }
-
-                    Divider()
-
-                    ForEach(otherRuntimes, id: \.rawValue) { targetRuntime in
-                        Button {
-                            appState.triggerStructuredRelay(taskId: taskId, targetRuntime: targetRuntime, skipFlushPrompt: true)
-                        } label: {
-                            Label(
-                                L10n.t("限流/报错兜底直切 → \(targetRuntime.shortName)（跳过总结）", "Direct Fallback Switch → \(targetRuntime.shortName) (Skip Flush)"),
-                                systemImage: "bolt.slash"
-                            )
-                        }
-                        .disabled(relayBusy)
-                    }
-
-                    Button {
-                        appState.triggerStructuredRelay(taskId: taskId, targetRuntime: currentRuntime, skipFlushPrompt: true)
-                    } label: {
-                        Label(
-                            L10n.t("限流/报错兜底接力（\(currentRuntime.shortName) · 跳过总结）", "Direct Fallback Relay (\(currentRuntime.shortName) · Skip Flush)"),
-                            systemImage: "arrow.clockwise.circle"
-                        )
-                    }
-                    .disabled(relayBusy)
-
-                    Divider()
-
-                    Button {
-                        appState.triggerExternalAgentRelay(taskId: taskId)
-                    } label: {
-                        Label(
-                            L10n.t("总结并复制给外部 Agent", "Summarize & Copy for External Agent"),
-                            systemImage: "doc.on.clipboard"
-                        )
-                    }
-                    .disabled(relayBusy)
-
-                    Button {
-                        appState.copyExternalHandoffPrompt(taskId: taskId)
-                    } label: {
-                        Label(
-                            L10n.t("仅复制当前状态提示词", "Copy Current State Prompt Only"),
-                            systemImage: "doc.on.doc"
-                        )
-                    }
-
-                    Divider()
-
-                    Button {
-                        appState.triggerRepoDistillation(taskId: taskId)
-                    } label: {
-                        Label(
-                            L10n.t("沉淀阶段成果到代码库（审核确认）", "Distill Knowledge to Repo (Review)"),
-                            systemImage: "book.pages"
-                        )
-                    }
-                    .disabled(relayBusy)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "bolt.horizontal.circle")
-                            .font(.system(size: 11.5))
-                        Text(compactHeaderActions ? L10n.t("接力", "Relay") : L10n.t("结构化接力", "Structured Relay"))
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.primary.opacity(0.04))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help(L10n.t(
-                    "同引擎原地接力、跨引擎切换运行时（Pi / Antigravity / Codex），或限流兜底直切新段",
-                    "Same-engine relay, cross-engine switch (Pi / Antigravity / Codex), or direct fallback relay"
-                ))
+            .buttonStyle(.plain)
+            .help(L10n.t(
+                "上下文与分段管理：查看占用明细、压缩上下文或执行结构化接力",
+                "Context & segment controls: view usage, compact context, or run structured relay"
+            ))
+            .popover(isPresented: $showUsagePopover, arrowEdge: .bottom) {
+                PiSessionStatsPopover(
+                    appState: appState,
+                    taskId: taskId,
+                    segmentIndex: brief.activeSegmentIndex,
+                    status: status,
+                    isPresented: $showUsagePopover
+                )
             }
         }
         .padding(.horizontal, 18)
@@ -1090,23 +927,36 @@ struct TaskStreamCenterView: View {
                     .buttonStyle(.plain)
                     .help(L10n.t("添加附件到任务 artifacts/ 目录", "Attach file to task artifacts/"))
 
-                    // Interactive Model Switcher Pill (Custom Dark Popover)
+                    // Unified Engine + Model + Thinking Level Pill
+                    let activeRuntime = appState.runtimeKind(for: taskId)
                     Button {
                         showModelPopover.toggle()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "cpu")
-                                .font(.system(size: 10.5))
+                            Image(systemName: activeRuntime.iconName)
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(PiTaskTheme.accent)
+                            Text(activeRuntime.shortName)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(PiTaskTheme.accent)
+                            Text("·")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
                             Text(appState.switchingModelTasks.contains(taskId) ? L10n.t("切换中…", "Switching…") : appState.currentModelLabel)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
+                            Text("·")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                            Text(appState.selectedThinkingLevel.rawValue)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 10)
                         .frame(height: 26)
                         .background(showModelPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.65))
                         .clipShape(Capsule())
@@ -1116,42 +966,12 @@ struct TaskStreamCenterView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(status == .relaying || appState.switchingModelTasks.contains(taskId))
-                    .help(L10n.t("切换当前任务模型，或点 ☆ 设置 Pi 新会话默认模型。", "Switch this task’s model or star a default for new Pi sessions."))
+                    .help(L10n.t("切换运行引擎、模型与思考深度", "Configure engine, model, and thinking level"))
                     .popover(isPresented: $showModelPopover, arrowEdge: .top) {
-                        PiModelPickerPopover(appState: appState, taskId: taskId, isPresented: $showModelPopover)
-                    }
-
-                    // Interactive Thinking Level Pill (Custom Dark Popover)
-                    Button {
-                        showThinkingPopover.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "brain")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                            Text(L10n.t("思考：\(appState.selectedThinkingLevel.rawValue)", "Think: \(appState.selectedThinkingLevel.rawValue)"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 9)
-                        .frame(height: 26)
-                        .background(showThinkingPopover ? PiTaskTheme.surfaceElevated : PiTaskTheme.surfaceElevated.opacity(0.65))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule().stroke(showThinkingPopover ? PiTaskTheme.accent.opacity(0.5) : PiTaskTheme.subtleBorder, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.t("调整思考强度（Thinking Level）", "Set thinking level"))
-                    .popover(isPresented: $showThinkingPopover, arrowEdge: .top) {
-                        PiThinkingPickerPopover(appState: appState, taskId: taskId, isPresented: $showThinkingPopover)
+                        PiModelPickerPopover(appState: appState, taskId: taskId, status: status, isPresented: $showModelPopover)
                     }
 
                     // Official Permission Mode Pill (Unified Capsule + Custom Popover)
-                    let activeRuntime = appState.runtimeKind(for: taskId)
                     if activeRuntime.supportsPermissionModes {
                         let activeMode = appState.effectiveACPPermissionMode(for: taskId)
                         let skipAll = activeRuntime == .codexAppServer
@@ -1235,11 +1055,7 @@ struct TaskStreamCenterView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help(
-                        appState.runtimeKind(for: taskId) == .pi
-                            ? L10n.t("Pi 会话控制（压缩 / 自动压缩 / 接力 / 重启）", "Pi session controls")
-                            : L10n.t("\(appState.runtimeKind(for: taskId).displayName) 会话控制（接力 / 刷新模型 / 重启）", "\(appState.runtimeKind(for: taskId).displayName) session controls")
-                    )
+                    .help(L10n.t("会话维护与调试（自动压缩 / 刷新 / 诊断 / 重启）", "Session maintenance & diagnostics"))
                     .popover(isPresented: $showSessionActionsPopover, arrowEdge: .top) {
                         PiSessionActionsPopover(
                             appState: appState,

@@ -1664,6 +1664,82 @@ struct CodexRuntimeTests {
 
         await manager.shutdownAll()
     }
+
+    @Test("Codex setModel refreshes stale model/list cache before rejecting newly added models")
+    func setModelRefreshesStaleModelListCache() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let task = try env.tasks.createTask(title: "Dynamic Codex model refresh", launch: TaskLaunchOptions(runtime: .codexAppServer))
+
+        let scriptURL = root.appendingPathComponent("mock-codex-dynamic-models.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, sys
+
+        model_list_calls = 0
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+            sys.stdout.flush()
+
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            req_id = msg.get("id")
+            method = msg.get("method")
+            if method == "initialize":
+                send({"id": req_id, "result": {"userAgent": "mock-codex"}})
+            elif method == "model/list":
+                model_list_calls += 1
+                items = [
+                    {
+                        "id": "gpt-5.4",
+                        "model": "gpt-5.4",
+                        "displayName": "GPT-5.4",
+                        "isDefault": True,
+                        "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]
+                    }
+                ]
+                if model_list_calls >= 2:
+                    items.append({
+                        "id": "gpt-6.3-astra",
+                        "model": "gpt-6.3-astra",
+                        "displayName": "GPT-6.3-Astra",
+                        "isDefault": False,
+                        "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]
+                    })
+                send({"id": req_id, "result": {"data": items}})
+            elif method == "thread/start":
+                send({"id": req_id, "result": {"thread": {"id": "thr-dyn-1"}, "model": "gpt-5.4", "reasoningEffort": "medium"}})
+            elif req_id is not None:
+                send({"id": req_id, "result": {}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        var cfg = try PiTaskConfig.load(from: env.paths)
+        cfg.codexBinaryPath = scriptURL.path
+        try cfg.save(to: env.paths)
+
+        let manager = PiRuntimeManager(env: env)
+        let session = try await manager.session(for: task.id)
+        try await session.startIfNeeded()
+
+        // First model/list only had gpt-5.4; setModel should refresh model/list and accept gpt-6.3-astra.
+        let okResp = try await session.setModel(provider: "openai", modelId: "gpt-6.3-astra")
+        #expect(okResp.success == true)
+        let snap = try await session.getStateSnapshot()
+        #expect(snap.modelId == "gpt-6.3-astra")
+
+        // Unknown model still fails even after refresh.
+        let badResp = try await session.setModel(provider: "openai", modelId: "gpt-nonexistent-99")
+        #expect(badResp.success == false)
+
+        await manager.shutdownAll()
+    }
 }
 
 private final class CodexLockedBox<Value>: @unchecked Sendable {

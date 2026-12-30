@@ -4,6 +4,121 @@ import PiTaskDesignSystem
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum TaskSidebarMetrics {
+    static let leadingInset: CGFloat = 4
+    static let chevronWidth: CGFloat = 16
+    static let indentStep: CGFloat = 16
+    static let iconSlotWidth: CGFloat = 13
+    static let iconTitleSpacing: CGFloat = 6
+    static let compactRowSpacing: CGFloat = 2
+    static let detailedRowSpacing: CGFloat = 2.5
+    static let compactRowVerticalPadding: CGFloat = 6.5
+    static let detailedRowVerticalPadding: CGFloat = 6.5
+
+    static var levelZeroIconLeading: CGFloat { leadingInset + chevronWidth }
+
+    static func treeGuideOffset(forParentDepth depth: Int) -> CGFloat {
+        leadingInset + CGFloat(depth) * indentStep + chevronWidth * 0.5 - 0.5
+    }
+}
+
+struct TaskSidebarSectionHeader<TrailingAction: View>: View {
+    let title: String
+    let count: Int
+    let isExpanded: Bool
+    let hasCollapsedAttention: Bool
+    let attentionHelp: String
+    let onToggle: () -> Void
+    @ViewBuilder let trailingAction: () -> TrailingAction
+
+    @State private var isHovered = false
+
+    init(
+        title: String,
+        count: Int,
+        isExpanded: Bool,
+        hasCollapsedAttention: Bool,
+        attentionHelp: String,
+        onToggle: @escaping () -> Void,
+        @ViewBuilder trailingAction: @escaping () -> TrailingAction
+    ) {
+        self.title = title
+        self.count = count
+        self.isExpanded = isExpanded
+        self.hasCollapsedAttention = hasCollapsedAttention
+        self.attentionHelp = attentionHelp
+        self.onToggle = onToggle
+        self.trailingAction = trailingAction
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: onToggle) {
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isHovered ? Color.primary.opacity(0.85) : Color.secondary)
+                        .lineLimit(1)
+
+                    Text("\(count)")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+
+                    if !isExpanded && hasCollapsedAttention {
+                        Circle()
+                            .fill(PiTaskTheme.warnColor)
+                            .frame(width: 6.5, height: 6.5)
+                            .help(attentionHelp)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.vertical, 4)
+                .padding(.leading, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            trailingAction()
+
+            Button(action: onToggle) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(isHovered ? Color.secondary : Color.secondary.opacity(0.55))
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .animation(.easeOut(duration: 0.14), value: isExpanded)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 4)
+            .help(isExpanded ? L10n.t("折叠分组", "Collapse section") : L10n.t("展开分组", "Expand section"))
+        }
+        .onHover { isHovered = $0 }
+    }
+}
+
+extension TaskSidebarSectionHeader where TrailingAction == EmptyView {
+    init(
+        title: String,
+        count: Int,
+        isExpanded: Bool,
+        hasCollapsedAttention: Bool,
+        attentionHelp: String,
+        onToggle: @escaping () -> Void
+    ) {
+        self.init(
+            title: title,
+            count: count,
+            isExpanded: isExpanded,
+            hasCollapsedAttention: hasCollapsedAttention,
+            attentionHelp: attentionHelp,
+            onToggle: onToggle,
+            trailingAction: { EmptyView() }
+        )
+    }
+}
+
 enum TaskTreeDisplayMode: String, CaseIterable, Identifiable {
     case compact
     case detailed
@@ -291,12 +406,18 @@ struct TaskTreeSidebarView: View {
                     let stewardNodes = tree.filter { $0.task.kind == .steward }
                     let standardNodes = tree.filter { $0.task.kind != .steward }
                     let autoRevealSections = !query.isEmpty || needsReviewOnly
-                    LazyVStack(alignment: .leading, spacing: displayMode == .compact ? 4 : 3) {
-                        if !visibleSessions.isEmpty {
+                    let hasSessions = !visibleSessions.isEmpty
+                    let hasStewards = !stewardNodes.isEmpty
+                    let showStandardHeader = hasStewards || hasSessions
+                    LazyVStack(alignment: .leading, spacing: displayMode == .compact ? TaskSidebarMetrics.compactRowSpacing : TaskSidebarMetrics.detailedRowSpacing) {
+                        if hasSessions {
                             TemporarySessionSidebar(appState: appState, sessions: visibleSessions,
                                                     revealMatches: autoRevealSections)
                         }
-                        if !stewardNodes.isEmpty {
+                        if hasStewards {
+                            if hasSessions {
+                                sidebarSectionDivider
+                            }
                             stewardSectionHeader(nodes: stewardNodes, forceExpanded: autoRevealSections)
                             if stewardsExpanded || autoRevealSections {
                                 let stewardSiblingIds = stewardNodes.map(\.task.id)
@@ -306,10 +427,11 @@ struct TaskTreeSidebarView: View {
                             }
                         }
                         if !standardNodes.isEmpty {
-                            if !stewardNodes.isEmpty {
+                            if showStandardHeader {
+                                sidebarSectionDivider
                                 standardTasksSectionHeader(nodes: standardNodes, forceExpanded: autoRevealSections)
                             }
-                            if stewardNodes.isEmpty || standardTasksExpanded || autoRevealSections {
+                            if !showStandardHeader || standardTasksExpanded || autoRevealSections {
                                 let standardSiblingIds = standardNodes.map(\.task.id)
                                 ForEach(standardNodes) { node in
                                     taskTreeRow(node: node, siblingIds: standardSiblingIds)
@@ -318,7 +440,7 @@ struct TaskTreeSidebarView: View {
                         }
                     }
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 6)
                 }
                 .scrollIndicators(.hidden)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -378,6 +500,24 @@ struct TaskTreeSidebarView: View {
                 reparentingTask = nil
             }
         }
+        .task(id: draggingTaskId) {
+            guard draggingTaskId != nil else { return }
+            try? await Task.sleep(for: .milliseconds(180))
+            while !Task.isCancelled, draggingTaskId != nil {
+                if NSEvent.pressedMouseButtons == 0 {
+                    clearDragState()
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+        }
+    }
+
+    private func clearDragState() {
+        draggingTaskId = nil
+        draggingParentId = nil
+        draggingTaskKind = nil
+        dropTarget = nil
     }
 
     private var sidebarStatusFooter: some View {
@@ -485,61 +625,43 @@ struct TaskTreeSidebarView: View {
         return false
     }
 
+    private var sidebarSectionDivider: some View {
+        Rectangle()
+            .fill(PiTaskTheme.subtleBorder.opacity(0.75))
+            .frame(height: 1)
+            .padding(.horizontal, 8)
+            .padding(.top, 9)
+            .padding(.bottom, 5)
+    }
+
     @ViewBuilder
     private func stewardSectionHeader(nodes: [TaskTreeNode], forceExpanded: Bool) -> some View {
         let isOpen = stewardsExpanded || forceExpanded
         let hasAttention = subtreeNeedsAttention(nodes)
-        HStack(spacing: 4) {
-            Button {
+        TaskSidebarSectionHeader(
+            title: L10n.t("常驻主控", "Project Stewards"),
+            count: nodes.count,
+            isExpanded: isOpen,
+            hasCollapsedAttention: hasAttention,
+            attentionHelp: L10n.t("有常驻主控或其子任务待你处理", "A project steward or its subtask needs attention"),
+            onToggle: {
                 withAnimation(.easeOut(duration: 0.14)) {
                     stewardsExpanded.toggle()
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 14, height: 14)
-                    Image(systemName: "shield.lefthalf.filled")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(PiTaskTheme.accent)
-                    Text(L10n.t("常驻主控", "Project Stewards"))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Text("\(nodes.count)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 0.5)
-                        .background(PiTaskTheme.inputBackground, in: Capsule())
-                    Spacer(minLength: 4)
-                    if !isOpen && hasAttention {
-                        Circle()
-                            .fill(PiTaskTheme.warnColor)
-                            .frame(width: 7, height: 7)
-                            .help(L10n.t("有常驻主控或其子任务待你处理", "A project steward or its subtask needs attention"))
-                    }
-                }
-                .padding(.vertical, 5)
-                .padding(.leading, 6)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-
+        ) {
             Button {
                 newTaskParentId = nil
                 newTaskDefaultKind = .steward
                 showNewTaskSheet = true
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 18, height: 18)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 4)
             .help(L10n.t("新建常驻主控", "New Project Steward"))
         }
     }
@@ -548,44 +670,18 @@ struct TaskTreeSidebarView: View {
     private func standardTasksSectionHeader(nodes: [TaskTreeNode], forceExpanded: Bool) -> some View {
         let isOpen = standardTasksExpanded || forceExpanded
         let hasAttention = subtreeNeedsAttention(nodes)
-        Button {
-            withAnimation(.easeOut(duration: 0.14)) {
-                standardTasksExpanded.toggle()
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 14, height: 14)
-                Image(systemName: "checklist")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text(L10n.t("任务", "Tasks"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text("\(nodes.count)")
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 0.5)
-                    .background(PiTaskTheme.inputBackground, in: Capsule())
-                Spacer(minLength: 4)
-                if !isOpen && hasAttention {
-                    Circle()
-                        .fill(PiTaskTheme.warnColor)
-                        .frame(width: 7, height: 7)
-                        .help(L10n.t("有任务待你处理", "A task needs your review"))
+        TaskSidebarSectionHeader(
+            title: L10n.t("任务", "Tasks"),
+            count: nodes.count,
+            isExpanded: isOpen,
+            hasCollapsedAttention: hasAttention,
+            attentionHelp: L10n.t("有任务待你处理", "A task needs your review"),
+            onToggle: {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    standardTasksExpanded.toggle()
                 }
             }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.top, 3)
+        )
     }
 
     private func taskTreeRow(node: TaskTreeNode, siblingIds: [String]) -> some View {
@@ -601,6 +697,7 @@ struct TaskTreeSidebarView: View {
             draggingTaskKind: $draggingTaskKind,
             dropTarget: $dropTarget,
             onSelectTask: { taskId in
+                clearDragState()
                 appState.selectedTaskId = taskId
             },
             onCreateSubtask: { parentId in
@@ -670,16 +767,14 @@ private struct WorkbenchStyleTaskTreeRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: displayMode == .compact ? 4 : 3) {
+        VStack(alignment: .leading, spacing: displayMode == .compact ? TaskSidebarMetrics.compactRowSpacing : TaskSidebarMetrics.detailedRowSpacing) {
             HStack(spacing: 0) {
-                if depth > 0 {
-                    Color.clear
-                        .frame(width: CGFloat(depth) * 14)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            onSelectTask(node.task.id)
-                        }
-                }
+                Color.clear
+                    .frame(width: TaskSidebarMetrics.leadingInset + CGFloat(depth) * TaskSidebarMetrics.indentStep)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        onSelectTask(node.task.id)
+                    }
 
                 if !node.children.isEmpty {
                     Button {
@@ -691,13 +786,15 @@ private struct WorkbenchStyleTaskTreeRow: View {
                             }
                         }
                     } label: {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(isChevronHovered ? Color.primary : Color.secondary)
-                            .frame(width: 22)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(isChevronHovered ? Color.primary : Color.secondary.opacity(0.65))
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .animation(.easeOut(duration: 0.14), value: isExpanded)
+                            .frame(width: TaskSidebarMetrics.chevronWidth)
                             .frame(maxHeight: .infinity)
                             .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .fill(isChevronHovered ? Color.primary.opacity(0.08) : Color.clear)
                             )
                             .contentShape(Rectangle())
@@ -707,7 +804,7 @@ private struct WorkbenchStyleTaskTreeRow: View {
                     .help(isExpanded ? L10n.t("收起子任务", "Collapse subtasks") : L10n.t("展开子任务", "Expand subtasks"))
                 } else {
                     Color.clear
-                        .frame(width: 22)
+                        .frame(width: TaskSidebarMetrics.chevronWidth)
                         .contentShape(Rectangle())
                         .onTapGesture {
                             onSelectTask(node.task.id)
@@ -715,19 +812,20 @@ private struct WorkbenchStyleTaskTreeRow: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: TaskSidebarMetrics.iconTitleSpacing) {
                         if isLiveStreamActive {
                             StreamStatusDot(status: streamStatus)
+                                .frame(width: TaskSidebarMetrics.iconSlotWidth, height: TaskSidebarMetrics.iconSlotWidth)
                         } else if node.task.kind == .steward {
                             Image(systemName: "shield.lefthalf.filled")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(leadingDotColor)
-                                .frame(width: 13, height: 13)
+                                .frame(width: TaskSidebarMetrics.iconSlotWidth, height: TaskSidebarMetrics.iconSlotWidth)
                         } else {
                             Circle()
                                 .fill(leadingDotColor)
                                 .frame(width: 6.5, height: 6.5)
-                                .frame(width: 13, height: 13)
+                                .frame(width: TaskSidebarMetrics.iconSlotWidth, height: TaskSidebarMetrics.iconSlotWidth)
                         }
 
                         Text(node.task.title)
@@ -887,9 +985,9 @@ private struct WorkbenchStyleTaskTreeRow: View {
                         }
                     }
                 }
-                .padding(.leading, 2)
+                .padding(.leading, 0)
                 .padding(.trailing, 8)
-                .padding(.vertical, displayMode == .compact ? 8 : 7)
+                .padding(.vertical, displayMode == .compact ? TaskSidebarMetrics.compactRowVerticalPadding : TaskSidebarMetrics.detailedRowVerticalPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -1030,23 +1128,33 @@ private struct WorkbenchStyleTaskTreeRow: View {
 
             if isExpanded && !node.children.isEmpty {
                 let childSiblingIds = node.children.map(\.task.id)
-                ForEach(node.children) { child in
-                    WorkbenchStyleTaskTreeRow(
-                        node: child,
-                        depth: depth + 1,
-                        siblingIds: childSiblingIds,
-                        displayMode: displayMode,
-                        appState: appState,
-                        expandedTaskIDs: $expandedTaskIDs,
-                        draggingTaskId: $draggingTaskId,
-                        draggingParentId: $draggingParentId,
-                        draggingTaskKind: $draggingTaskKind,
-                        dropTarget: $dropTarget,
-                        onSelectTask: onSelectTask,
-                        onCreateSubtask: onCreateSubtask,
-                        onRenameTask: onRenameTask,
-                        onReparentTask: onReparentTask
-                    )
+                VStack(alignment: .leading, spacing: displayMode == .compact ? TaskSidebarMetrics.compactRowSpacing : TaskSidebarMetrics.detailedRowSpacing) {
+                    ForEach(node.children) { child in
+                        WorkbenchStyleTaskTreeRow(
+                            node: child,
+                            depth: depth + 1,
+                            siblingIds: childSiblingIds,
+                            displayMode: displayMode,
+                            appState: appState,
+                            expandedTaskIDs: $expandedTaskIDs,
+                            draggingTaskId: $draggingTaskId,
+                            draggingParentId: $draggingParentId,
+                            draggingTaskKind: $draggingTaskKind,
+                            dropTarget: $dropTarget,
+                            onSelectTask: onSelectTask,
+                            onCreateSubtask: onCreateSubtask,
+                            onRenameTask: onRenameTask,
+                            onReparentTask: onReparentTask
+                        )
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 1)
+                        .padding(.vertical, 4)
+                        .padding(.leading, TaskSidebarMetrics.treeGuideOffset(forParentDepth: depth))
+                        .allowsHitTesting(false)
                 }
             }
         }
@@ -1502,6 +1610,11 @@ private struct TaskRowDropDelegate: DropDelegate {
     @Binding var dropTarget: TaskDropTarget?
     let onReorder: (_ sourceId: String, _ targetId: String, _ insertAfter: Bool) -> Void
 
+    private var isSelfTarget: Bool {
+        guard let sourceId = draggingTaskId else { return false }
+        return sourceId == targetTaskId
+    }
+
     private var canAcceptDrop: Bool {
         guard let sourceId = draggingTaskId, sourceId != targetTaskId else { return false }
         guard draggingParentId == targetParentId else { return false }
@@ -1512,10 +1625,14 @@ private struct TaskRowDropDelegate: DropDelegate {
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        canAcceptDrop
+        isSelfTarget || canAcceptDrop
     }
 
     func dropEntered(info: DropInfo) {
+        if isSelfTarget {
+            if dropTarget != nil { dropTarget = nil }
+            return
+        }
         guard canAcceptDrop else { return }
         let insertAfter = info.location.y >= max(12, rowHeight) * 0.5
         let next = TaskDropTarget(taskId: targetTaskId, insertAfter: insertAfter)
@@ -1525,6 +1642,10 @@ private struct TaskRowDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
+        if isSelfTarget {
+            if dropTarget != nil { dropTarget = nil }
+            return DropProposal(operation: .move)
+        }
         guard canAcceptDrop else {
             return DropProposal(operation: .forbidden)
         }
@@ -1543,18 +1664,20 @@ private struct TaskRowDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        guard let sourceId = draggingTaskId, canAcceptDrop else {
-            draggingTaskId = nil
-            draggingParentId = nil
-            draggingTaskKind = nil
-            dropTarget = nil
-            return false
-        }
+        let wasSelf = isSelfTarget
+        let accepted = canAcceptDrop
+        let sourceId = draggingTaskId
         let insertAfter = info.location.y >= max(12, rowHeight) * 0.5
         draggingTaskId = nil
         draggingParentId = nil
         draggingTaskKind = nil
         dropTarget = nil
+        if wasSelf {
+            return true
+        }
+        guard let sourceId, accepted else {
+            return false
+        }
         onReorder(sourceId, targetTaskId, insertAfter)
         return true
     }

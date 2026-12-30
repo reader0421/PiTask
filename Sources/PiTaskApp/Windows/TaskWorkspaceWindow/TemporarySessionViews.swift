@@ -23,43 +23,18 @@ struct TemporarySessionSidebar: View {
         }
         let hasAttention = sessions.contains { appState.taskAttentionByTask[$0.id] != nil }
 
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: TaskSidebarMetrics.compactRowSpacing) {
             if !ordered.isEmpty {
-                Button {
-                    withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 14, height: 14)
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Text(L10n.t("临时会话", "Temporary Sessions"))
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Text("\(ordered.count)")
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 0.5)
-                            .background(PiTaskTheme.inputBackground, in: Capsule())
-                        Spacer(minLength: 4)
-                        if !expanded && hasAttention {
-                            Circle()
-                                .fill(PiTaskTheme.warnColor)
-                                .frame(width: 7, height: 7)
-                                .help(L10n.t("有临时会话待你处理", "A temporary session needs your review"))
-                        }
+                TaskSidebarSectionHeader(
+                    title: L10n.t("临时会话", "Temporary Sessions"),
+                    count: ordered.count,
+                    isExpanded: expanded,
+                    hasCollapsedAttention: hasAttention,
+                    attentionHelp: L10n.t("有临时会话待你处理", "A temporary session needs your review"),
+                    onToggle: {
+                        withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }
                     }
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                )
 
                 if expanded {
                     ForEach(ordered, id: \.id) { session in
@@ -96,12 +71,12 @@ struct TemporarySessionSidebar: View {
         return HStack(spacing: 5) {
             Button { appState.selectedTaskId = session.id } label: {
                 let sessRuntime = appState.runtimeKind(for: session.id)
-                HStack(spacing: 6) {
-                    Color.clear.frame(width: 14)
+                HStack(spacing: TaskSidebarMetrics.iconTitleSpacing) {
                     StreamStatusDot(status: appState.streamStatusByTask[session.id] ?? .stopped)
+                        .frame(width: TaskSidebarMetrics.iconSlotWidth, height: TaskSidebarMetrics.iconSlotWidth)
                     Text(session.displayTitle)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.9))
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.92))
                         .lineLimit(1)
                     Spacer(minLength: 2)
                     Text(sessRuntime.badgeTitle(compact: true))
@@ -122,19 +97,19 @@ struct TemporarySessionSidebar: View {
                         Text(L10n.t("异常", "Error"))
                             .font(.system(size: 9.5, weight: .semibold))
                             .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
+                            .padding(.vertical, 1.5)
                             .background(PiTaskTheme.errorColor.opacity(0.18), in: Capsule())
                             .foregroundStyle(PiTaskTheme.errorColor)
                     } else if attention == .completed {
                         Text(L10n.t("待处理", "Review"))
                             .font(.system(size: 9.5, weight: .semibold))
                             .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
+                            .padding(.vertical, 1.5)
                             .background(PiTaskTheme.warnColor.opacity(0.18), in: Capsule())
                             .foregroundStyle(PiTaskTheme.warnColor)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .help(session.displayTitle + "\n" + session.updatedAt)
@@ -157,7 +132,25 @@ struct TemporarySessionSidebar: View {
             }
         }
         .buttonStyle(.plain)
-        .pitaskSidebarRow(isSelected: isSelected)
+        .padding(.leading, TaskSidebarMetrics.levelZeroIconLeading)
+        .padding(.trailing, 8)
+        .padding(.vertical, TaskSidebarMetrics.compactRowVerticalPadding)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(
+                    isSelected
+                        ? PiTaskModuleAccent.task.color.opacity(0.16)
+                        : (isHovered ? PiTaskTheme.surfaceElevated.opacity(0.72) : Color.clear)
+                )
+        )
+        .overlay(alignment: .leading) {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(PiTaskModuleAccent.task.color)
+                    .frame(width: 2.5)
+                    .padding(.vertical, 6)
+            }
+        }
         .onHover { hovering in
             if hovering {
                 hoveredId = session.id
@@ -192,69 +185,107 @@ private func projectLabel(_ project: ProjectDefinition) -> String {
     "\(project.name) · \(project.slug)"
 }
 
-struct ProjectReferenceBar: View {
+struct InlineProjectReferencesView: View {
     let appState: PiTaskAppState
     let taskId: String
-    let primary: String
+    let primaryProjectId: String
+    let primaryProject: TaskBriefProjectRef?
 
     var body: some View {
         let ids = appState.referencedProjectIds
-        let projects = appState.projects.filter { !$0.archived }
-        HStack(spacing: 8) {
-            Menu {
-                let recent = appState.recentProjectIds.compactMap { id in
-                    projects.first { $0.id == id && !ids.contains(id) }
+        let activeProjects = appState.projects.filter { !$0.archived }
+        let extraIds = ids.filter { id in
+            guard !primaryProjectId.isEmpty else { return true }
+            if id == primaryProjectId { return false }
+            if let primaryProject, id == primaryProject.slug { return false }
+            return true
+        }
+        let addableProjects = activeProjects.filter { !ids.contains($0.id) }
+
+        HStack(spacing: 5) {
+            if let primaryProject {
+                PiTaskStatusBadge(primaryProject.name, tone: .tinted(PiTaskModuleAccent.project.color))
+                    .help(L10n.t("主项目：\(primaryProject.name) · \(primaryProject.slug)", "Primary project: \(primaryProject.name) · \(primaryProject.slug)"))
+            }
+
+            ForEach(extraIds, id: \.self) { id in
+                let project = activeProjects.first { $0.id == id }
+                HStack(spacing: 3) {
+                    Text(project?.name ?? id)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Button {
+                        appState.setReferencedProjects(taskId, projectIds: ids.filter { $0 != id })
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.catalog("Remove reference"))
                 }
-                if !recent.isEmpty {
-                    Section(L10n.t("最近使用", "Recent")) {
-                        ForEach(recent) { project in
-                            Button(projectLabel(project)) {
-                                appState.setReferencedProjects(taskId, projectIds: ids + [project.id])
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(PiTaskTheme.inputBackground, in: Capsule())
+                .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 0.75))
+                .help(project.map { L10n.t("引用项目：\($0.name) · \($0.slug)", "Referenced project: \($0.name) · \($0.slug)") } ?? id)
+            }
+
+            if !addableProjects.isEmpty {
+                Menu {
+                    let recent = appState.recentProjectIds.compactMap { id in
+                        addableProjects.first { $0.id == id }
+                    }
+                    if !recent.isEmpty {
+                        Section(L10n.t("最近使用", "Recent")) {
+                            ForEach(recent) { project in
+                                Button(projectLabel(project)) {
+                                    appState.setReferencedProjects(taskId, projectIds: ids + [project.id])
+                                }
                             }
                         }
+                        Divider()
                     }
-                    Divider()
-                }
-                ForEach(projects.filter { !ids.contains($0.id) && !appState.recentProjectIds.contains($0.id) }) { project in
-                    Button(projectLabel(project)) {
-                        appState.setReferencedProjects(taskId, projectIds: ids + [project.id])
-                    }
-                }
-            } label: {
-                Label(L10n.catalog("References"), systemImage: "folder.badge.plus")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .disabled(projects.allSatisfy { ids.contains($0.id) })
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(ids, id: \.self) { id in
-                        let project = projects.first { $0.id == id }
-                        HStack(spacing: 4) {
-                            Text(project.map(projectLabel) ?? id).lineLimit(1)
-                            if id != primary && project?.slug != primary {
-                                Button {
-                                    appState.setReferencedProjects(taskId, projectIds: ids.filter { $0 != id })
-                                } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.plain)
-                                .help(L10n.catalog("Remove reference"))
-                            }
+                    ForEach(addableProjects.filter { !appState.recentProjectIds.contains($0.id) }) { project in
+                        Button(projectLabel(project)) {
+                            appState.setReferencedProjects(taskId, projectIds: ids + [project.id])
                         }
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(PiTaskTheme.inputBackground, in: Capsule())
                     }
+                } label: {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(L10n.t("引用", "Ref"))
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.04), in: Capsule())
+                    .overlay(Capsule().stroke(PiTaskTheme.subtleBorder, lineWidth: 0.75))
                 }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.t("添加其他关联项目到本任务上下文", "Attach additional project references to this task"))
             }
-            .frame(height: 24)
+
             if appState.isTemporarySession(taskId) {
-                Button(L10n.catalog("Convert to Task")) { appState.promotionRequestId = taskId }
-                    .disabled(appState.isSessionProtected(taskId))
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                Button {
+                    appState.promotionRequestId = taskId
+                } label: {
+                    Text(L10n.catalog("Convert to Task"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(PiTaskTheme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(PiTaskTheme.accent.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(appState.isSessionProtected(taskId))
+                .keyboardShortcut("p", modifiers: [.command, .shift])
             }
         }
-        .font(.callout)
-        .padding(.horizontal, 18).padding(.bottom, 6)
-        .background(PiTaskTheme.headerBackground)
     }
 }
 

@@ -48,7 +48,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
     public static let persistentRuleOptionLabel = "Allow always (rule)"
 
     private enum PendingServerRequestKind: Sendable {
-        case commandApproval(proposedAmendment: [String]?)
+        case commandApproval(proposedAmendment: [String]?, whitelistPrefix: String?)
         case fileChangeApproval
         case permissionsApproval(JSONValue)
         case mcpElicitation
@@ -330,7 +330,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
             _ = try await sendRPCRequest(method: "initialize", params: .object([
                 "clientInfo": .object([
                     "name": .string("PiTask"),
-                    "version": .string("0.7.0"),
+                    "version": .string("0.8.0"),
                 ]),
                 "capabilities": .object([
                     "experimentalApi": .bool(false),
@@ -712,6 +712,9 @@ public actor CodexAppServerSession: AgentStreamDriver {
         if hadQueued {
             await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
         }
+        availableModels.removeAll()
+        modelSupportedEfforts.removeAll()
+        defaultCodexModelId = ""
 
         if let child, child.isRunning {
             child.terminate()
@@ -819,6 +822,9 @@ public actor CodexAppServerSession: AgentStreamDriver {
         if hadQueued {
             await onEvent(.followUpQueueChanged(taskId: taskId, items: []))
         }
+        availableModels.removeAll()
+        modelSupportedEfforts.removeAll()
+        defaultCodexModelId = ""
         guard let tid = threadId else {
             return PiRPCResponse(id: nil, command: "abort", success: true)
         }
@@ -846,8 +852,18 @@ public actor CodexAppServerSession: AgentStreamDriver {
         PiRPCResponse(id: nil, command: "get_state", success: true)
     }
 
+    private func refreshAvailableModelsFromServer() async {
+        guard process?.isRunning == true else { return }
+        if let modelListResult = try? await sendRPCRequest(method: "model/list", params: .object([:])) {
+            parseModelListResult(modelListResult)
+        }
+    }
+
     public func setModel(provider: String, modelId: String) async throws -> PiRPCResponse {
         try await startIfNeeded()
+        if !isCompatibleCodexModel(modelId) {
+            await refreshAvailableModelsFromServer()
+        }
         guard isCompatibleCodexModel(modelId) else {
             return PiRPCResponse(
                 id: nil,
@@ -895,6 +911,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
     public func getAvailableModels() async throws -> [PiModelInfo] {
         try await startIfNeeded()
+        await refreshAvailableModelsFromServer()
         return availableModels
     }
 
@@ -961,6 +978,13 @@ public actor CodexAppServerSession: AgentStreamDriver {
         pendingUIRequests.removeValue(forKey: response.id)
         guard let pending = pendingApprovals.removeValue(forKey: response.id) else { return }
 
+        if response.value == Self.persistentRuleOptionLabel,
+           case let .commandApproval(_, whitelistPrefix) = pending.kind,
+           let prefix = whitelistPrefix, !prefix.isEmpty
+        {
+            _ = try? PiTaskConfig.appendAutoApproveCommandPrefix(prefix, in: paths)
+        }
+
         let resultObj = buildApprovalResult(for: pending, response: response)
         try sendJSONLine(.object([
             "jsonrpc": .string("2.0"),
@@ -968,6 +992,28 @@ public actor CodexAppServerSession: AgentStreamDriver {
             "result": resultObj,
         ]))
         await onEvent(.uiRequestResolved(taskId: taskId, requestId: response.id))
+
+        if response.value == Self.persistentRuleOptionLabel,
+           case let .commandApproval(_, whitelistPrefix) = pending.kind,
+           let prefix = whitelistPrefix, !prefix.isEmpty
+        {
+            let matchingIds = pendingApprovals.compactMap { entry -> String? in
+                if case let .commandApproval(_, otherPrefix) = entry.value.kind, otherPrefix == prefix {
+                    return entry.key
+                }
+                return nil
+            }
+            for otherId in matchingIds {
+                guard let queued = pendingApprovals.removeValue(forKey: otherId) else { continue }
+                pendingUIRequests.removeValue(forKey: otherId)
+                try? sendJSONLine(.object([
+                    "jsonrpc": .string("2.0"),
+                    "id": queued.rpcId,
+                    "result": .object(["decision": .string("accept")]),
+                ]))
+                await onEvent(.uiRequestResolved(taskId: taskId, requestId: otherId))
+            }
+        }
 
         if response.value == ACPStreamSession.sessionAlwaysAllowOptionLabel,
            let key = pending.rememberMCPToolKey
@@ -1011,7 +1057,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
         )
 
         switch pending.kind {
-        case let .commandApproval(proposedAmendment):
+        case let .commandApproval(proposedAmendment, _):
             if rejected { return .object(["decision": .string("decline")]) }
             if withAmendment, let amendment = proposedAmendment, !amendment.isEmpty {
                 return .object([
@@ -1915,21 +1961,27 @@ public actor CodexAppServerSession: AgentStreamDriver {
 
         switch method {
         case "item/commandExecution/requestApproval":
-            if currentPermissionMode == .auto,
-               !isAutoWakeTurn,
-               CodexScratchApprovalPolicy.canAutoApproveCommand(
-                   commandValue: params["command"],
-                   cwdPath: stringField(params, "cwd"),
-                   taskWorkingDirectory: taskWorkingDirectory,
-                   disallowedBinaryRoots: additionalDirectories
-               )
-            {
-                try? sendJSONLine(.object([
-                    "jsonrpc": .string("2.0"),
-                    "id": rpcId,
-                    "result": .object(["decision": .string("accept")]),
-                ]))
-                return
+            if currentPermissionMode == .auto, !isAutoWakeTurn {
+                let allowedPrefixes = (try? PiTaskConfig.load(from: paths))?.autoApproveCommandPrefixes ?? []
+                let autoApproved = CodexScratchApprovalPolicy.canAutoApproveCommand(
+                    commandValue: params["command"],
+                    cwdPath: stringField(params, "cwd"),
+                    taskWorkingDirectory: taskWorkingDirectory,
+                    disallowedBinaryRoots: additionalDirectories
+                ) || CommandWhitelistApprovalPolicy.canAutoApproveCommand(
+                    commandValue: params["command"],
+                    cwdPath: stringField(params, "cwd"),
+                    taskWorkingDirectory: taskWorkingDirectory,
+                    allowedPrefixes: allowedPrefixes
+                )
+                if autoApproved {
+                    try? sendJSONLine(.object([
+                        "jsonrpc": .string("2.0"),
+                        "id": rpcId,
+                        "result": .object(["decision": .string("accept")]),
+                    ]))
+                    return
+                }
             }
             let command = stringField(params, "command") ?? "Command execution"
             let reason = stringField(params, "reason")
@@ -1942,12 +1994,16 @@ public actor CodexAppServerSession: AgentStreamDriver {
                 }
                 return tokens.isEmpty ? nil : tokens
             }()
+            let suggestedWhitelistPrefix = CommandWhitelistApprovalPolicy.suggestPrefix(from: params["command"])
             var messageParts: [String] = [command]
             if let reason, !reason.isEmpty {
                 messageParts.append(reason)
             }
             var options = ["Allow once", ACPStreamSession.sessionAlwaysAllowOptionLabel]
-            if let amendment = proposedAmendment {
+            if let prefix = suggestedWhitelistPrefix {
+                messageParts.append("永久允许前缀（加入通用白名单）：\(prefix)")
+                options.append(Self.persistentRuleOptionLabel)
+            } else if let amendment = proposedAmendment {
                 let preview = String(amendment.joined(separator: " ").prefix(120))
                 messageParts.append("永久放行前缀：\(preview)")
                 options.append(Self.persistentRuleOptionLabel)
@@ -1955,7 +2011,7 @@ public actor CodexAppServerSession: AgentStreamDriver {
             options.append("Decline")
             await presentApprovalCard(
                 rpcId: rpcId,
-                kind: .commandApproval(proposedAmendment: proposedAmendment),
+                kind: .commandApproval(proposedAmendment: proposedAmendment, whitelistPrefix: suggestedWhitelistPrefix),
                 title: "执行命令权限确认",
                 message: messageParts.joined(separator: "\n\n"),
                 options: options,

@@ -27,12 +27,12 @@ Different AI coding tools excel at different workflows: if you mainly build sing
   - *The pain*: You love `pi`'s minimal CLI and `~/.pi` setup, but once a task spans multiple days, terminal scrollback overflows, long-running build/migration logs drown out the conversation, and parallel terminal tabs make it hard to see what is done, blocked, or waiting for input.
   - *With PiTask*: Reuse `~/.pi` (auth, providers, skills, MCP, `AGENTS.md`) with zero reconfiguration inside a lightweight native macOS GUI with structured progress, aggregated live output, and instant attention badges.
 - **Tech Leads & Solo Builders Running Parallel Initiatives**
-  - *The pain*: Juggling 4–5 active tracks splits a single initiative into duplicate chat tabs (`Migration (1)`, `Migration (2)`). Context rots after compaction, black-box subagents can't be inspected or steered mid-flight, and waiting on CI/CD or staging checks either burns tokens on polling loops or forces manual babysitting.
-  - *With PiTask*: Keep one continuous timeline per task with Flush-then-Relay, observable subtasks, Milestones DAG, and event-driven external wakeups at zero polling token cost.
+  - *The pain*: Juggling 4–5 live products and cross-cutting initiatives causes agents to collide on shared repos and staging servers, splits long tracks into duplicate chat tabs (`Migration (1)`, `Migration (2)`), rots context after compaction, hides subagents behind black boxes, and forces polling loops or manual babysitting while waiting on CI/CD.
+  - *With PiTask*: Coordinate work with **Project Stewards × Cross-Project Initiatives** to prevent repo/staging collisions, keep one continuous timeline per task with Flush-then-Relay, inspect and steer persistent subtasks, track Milestones DAG, and wake tasks via zero-polling event subscriptions.
 
 ---
 
-## 5 Real-World Scenarios Where PiTask Stands Out
+## 6 Real-World Scenarios Where PiTask Stands Out
 
 ### 1. Cross-Repository Feature Delivery Without Worktree Friction
 **Scenario**: Rolling out a payment or auth change across `checkout-api`, `merchant-console`, and `infra-deploy` simultaneously.
@@ -53,7 +53,14 @@ Different AI coding tools excel at different workflows: if you mainly build sing
 | :---: | :---: |
 | ![Milestones DAG](docs/assets/06-milestones-dag.png) | ![Typed Structured Lists](docs/assets/03-structured-lists.png) |
 
-### 3. Bidirectional External Interop: Event Subscriptions & Inbox Auto-Wake
+### 3. Project Stewards × Cross-Project Initiatives (Single-Writer Coordination)
+**Scenario**: Maintaining 4–5 live products while simultaneously rolling out a cross-cutting initiative (storage migration, observability upgrade, or auth hardening)—where letting multiple initiative agents freely edit the same repository or deploy to the same staging server causes branch and environment collisions.
+
+- **Vertical Single-Writer Gatekeeper (Project Steward)**: Assign a long-lived **Steward task** to each active product (supporting primary + secondary co-managed projects). The Steward owns code edits, staging serialization, and release batching via its Milestones DAG, and periodically refreshes its context with `Flush-then-Relay` after each release cycle.
+- **Horizontal Global Coordination (Cross-Project Initiative)**: Cross-project initiatives own unified specs, read-only audits (queried directly without interrupting Stewards), and global progress matrices. When code changes or releases are needed, the initiative resolves the target Steward deterministically via `pitask_project_context`, writes the lossless spec to disk, and dispatches a concise `Inbox` envelope (auto-waking the Steward to execute and report back on completion).
+- **Pragmatic Boundary**: Single-stream execution still comes first—Steward × Initiative separation is used when multi-track collision prevention or multi-project coordination genuinely outweighs cross-task handoff overhead.
+
+### 4. Bidirectional External Interop: Event Subscriptions & Inbox Auto-Wake
 **Scenario**: Waiting for a 15-minute CI/CD deployment pipeline, or triaging a production alert triggered by an external monitoring script—without wasting tokens on polling loops.
 
 - **Active Subscription Fast-Path (`pitask_subscribe` / `pitask sub emit`)**: When the agent triggers a slow external job (CI build, cloud deploy, batch pipeline), it registers a subscription channel and goes idle (**zero polling tokens**). When the external webhook finishes, one `pitask sub emit <channel-id> --summary "..."` immediately wakes that exact task to run smoke tests or roll back.
@@ -63,13 +70,13 @@ Different AI coding tools excel at different workflows: if you mainly build sing
 
 ![0-Token Deterministic Shell Scheduler](docs/assets/05-scheduler.png)
 
-### 4. Observable, Persistent Subtasks Instead of Black-Box Subagents
+### 5. Observable, Persistent Subtasks Instead of Black-Box Subagents
 **Scenario**: Splitting a migration into parallel tracks (e.g., schema migration + 72h dead-letter queue backfill) while keeping full visibility and control.
 
 - **Subtask = Persistent Subagent**: Spawned subtasks (`pitask_subtask_spawn`) appear as real child nodes in the left task tree with their own directory, timeline, and optional approval gate (`confirm` or `auto` dispatch).
 - **Inspect & Steer Anytime**: Click into any running subtask to watch its progress or send mid-turn guidance (`steer`). When done, it reports back to the parent task's **Inbox** and can auto-wake the parent stream.
 
-### 5. Aggregated Live Output (`pitask_log`) & Ephemeral Secret Slots (`pitask secret`)
+### 6. Aggregated Live Output (`pitask_log`) & Ephemeral Secret Slots (`pitask secret`)
 **Scenario**: Running long-lived migration or soak-test scripts that emit thousands of log lines, while safely injecting staging API keys or DB credentials without pasting secrets into chat.
 
 - **Aggregated Live Output (`pitask_log`)**: Agents allocate managed stdout ports and redirect long-running script output there—keeping the main conversation clean. View all active and finished streams across tasks in one **Live Output** window with real-time follow, `All / WARN+ / ERR` filtering, line search, and pause-to-copy. Because logs stream directly to disk, **background scripts keep running even if you close PiTask**.
@@ -85,7 +92,9 @@ Different AI coding tools excel at different workflows: if you mainly build sing
 ## Key Features at a Glance
 
 - **Single Main Workspace + Purpose-Built Singleton Windows**: Built with Swift 6 + SwiftUI (`macOS 15+`) and system `libsqlite3`. Instead of spawning a heavy IDE window for every repository or worktree, **one unified Task Workspace window** coordinates all projects and parallel tasks, while lightweight singleton utility windows (Code Workspace, Live Output, Structured Lists, Ephemeral Secrets, Scheduler) open on demand for multi-monitor setups (with optional pop-out for individual repos, task details, or long Markdown docs). Offline Monaco (`WKURLSchemeHandler`) loads only inside the Code window and unloads when closed.
-- **First-Party Structured Runtimes Only**: Integrates `pi --mode rpc`, Google Antigravity `agy acp --stdio`, and `codex app-server` over structured stdio JSON protocols—zero terminal ANSI scraping or tmux glue.
+- **First-Party Structured Runtimes Only**: Integrates `pi --mode rpc`, Google Antigravity `agy acp --stdio`, and `codex app-server` over structured stdio JSON protocols—zero terminal ANSI scraping or tmux glue—with deep capability parity (`agy acp` includes live `usage_update` context telemetry, `/compact` & implicit compaction detection, and `available_commands_update` slash commands).
+- **Focused, Low-Clutter Stream UI**: A single-row stream header combines task identity, inline project references, and one unified Context & Relay popover, while the composer merges **Engine · Model · Thinking Level** into a single compact control.
+- **Auto Mode · Generic Command Prefix Whitelist**: User-configurable command prefix whitelist for Codex & ACP Auto mode—automatically unwraps `/bin/zsh -lc`, blocks chained injections and command substitutions, and lets you click **Always Allow Prefix** on approval cards to persist clean reusable prefixes with immediate effect.
 - **Zero-Config Native Auth Reuse**: Inherits `~/.pi`, `~/.gemini/antigravity-cli`, and `~/.codex` directly.
 - **Quick Temporary Sessions (`⌘⇧N`)**: Ask ad-hoc questions without picking a project, reference registered projects/tasks/files on demand (`@project:`, `@task:`, `@file:`), and promote to a full persistent task (`⌘⇧P`) whenever the work grows.
 - **Bilingual UI**: Built-in English and Simplified Chinese (`en` / `zh-Hans`), following macOS language settings or overridable in Settings.
@@ -114,7 +123,7 @@ pi
 
 ### Option A: Download Prebuilt Release (macOS 15+ Apple Silicon)
 
-Download the latest `PiTask-v0.7.0-macos-arm64.zip` from [GitHub Releases](https://github.com/reader0421/PiTask/releases), unzip it, move `PiTask.app` to `/Applications` (or `~/Applications`), and place `pitask` in `~/.local/bin/pitask`.
+Download the latest `PiTask-v0.8.0-macos-arm64.zip` from [GitHub Releases](https://github.com/reader0421/PiTask/releases), unzip it, move `PiTask.app` to `/Applications` (or `~/Applications`), and place `pitask` in `~/.local/bin/pitask`.
 
 ### Option B: Build from Source
 

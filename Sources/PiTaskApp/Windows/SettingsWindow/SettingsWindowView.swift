@@ -50,6 +50,7 @@ struct SettingsWindowView: View {
     @State private var codexBinaryPath: String = "codex"
     @State private var codexDefaultMode: ACPPermissionMode = .auto
     @State private var codexAutoApprovePermissions: Bool = false
+    @State private var autoApproveCommandPrefixesText: String = ""
     @State private var codexProbeStatus: String? = nil
     @State private var codexProbeOK: Bool = false
     @State private var isProbingCodex: Bool = false
@@ -457,6 +458,27 @@ struct SettingsWindowView: View {
                 isOn: $codexAutoApprovePermissions
             )
             .font(.system(size: 12.5))
+
+            Rectangle().fill(PiTaskTheme.subtleBorder).frame(height: 1)
+
+            PiTaskFormField(
+                L10n.t("智能自动模式 · 通用命令白名单（Codex / ACP 通用）", "Auto Mode · Command Prefix Whitelist (Codex & ACP)"),
+                hint: L10n.t(
+                    "每行一个命令前缀（如 `git status`、`swift test`）。自动剥离 `/bin/zsh -lc` 壳包装并拦截链式注入；在审批卡片点「永久允许此类命令」也会自动追加到此列表，保存后对运行中会话即时生效。",
+                    "One command prefix per line (e.g. `git status`, `swift test`). Automatically unwraps `/bin/zsh -lc` and blocks chained injections. Clicking \"Always Allow Prefix\" on approval cards also appends here and takes effect immediately."
+                )
+            ) {
+                TextEditor(text: $autoApproveCommandPrefixesText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(minHeight: 84, maxHeight: 140)
+                    .background(PiTaskTheme.inputBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(PiTaskTheme.subtleBorder, lineWidth: 1)
+                    )
+            }
         }
         .pitaskCard(padding: 14)
 
@@ -1097,7 +1119,8 @@ struct SettingsWindowView: View {
     }
 
     private func syncFromConfig() {
-        let cfg = appState.config
+        let cfg = (try? PiTaskConfig.load(from: appState.env.paths)) ?? appState.config
+        appState.config = cfg
         piBinaryPath = cfg.piBinaryPath
         agyBinaryPath = cfg.agyBinaryPath
         agyDefaultMode = cfg.agyDefaultMode
@@ -1105,6 +1128,7 @@ struct SettingsWindowView: View {
         codexBinaryPath = cfg.codexBinaryPath
         codexDefaultMode = cfg.codexDefaultMode
         codexAutoApprovePermissions = cfg.codexAutoApprovePermissions
+        autoApproveCommandPrefixesText = cfg.autoApproveCommandPrefixes.joined(separator: "\n")
         subtaskDispatchMode = cfg.subtaskDispatchMode
         defaultWakePolicy = cfg.defaultWakePolicy
         wakeDebounceText = "\(cfg.wakeDebounceMs)"
@@ -1195,6 +1219,8 @@ struct SettingsWindowView: View {
         cfg.codexBinaryPath = trimmedCodex.isEmpty ? "codex" : trimmedCodex
         cfg.codexDefaultMode = codexDefaultMode
         cfg.codexAutoApprovePermissions = codexAutoApprovePermissions
+        cfg.autoApproveCommandPrefixes = CommandWhitelistApprovalPolicy.parsePrefixesText(autoApproveCommandPrefixesText)
+        autoApproveCommandPrefixesText = cfg.autoApproveCommandPrefixes.joined(separator: "\n")
         cfg.subtaskDispatchMode = subtaskDispatchMode
         cfg.defaultWakePolicy = defaultWakePolicy
         cfg.wakeDebounceMs = max(200, Int(wakeDebounceText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 3000)

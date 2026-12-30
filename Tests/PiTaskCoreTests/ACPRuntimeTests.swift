@@ -1666,6 +1666,106 @@ struct ACPRuntimeTests {
 
         await manager.shutdownAll()
     }
+
+    @Test("ACP parses usage_update, available_commands_update, implicit compaction drop, and returns real segment stats")
+    func acpUsageCommandsAndCompactionStats() async throws {
+        let (env, root) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let scriptURL = root.appendingPathComponent("mock-acp-stats.py")
+        let script = """
+        #!/usr/bin/env python3
+        import json, sys
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+            sys.stdout.flush()
+
+        turn = 0
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            method = msg.get("method")
+            req_id = msg.get("id")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "s-stats", "configOptions": []}})
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [
+                        {"name": "compact", "description": "Compact context"},
+                        {"name": "plan", "description": "Plan carefully"}
+                    ]
+                }}})
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 0,
+                    "size": 1048576
+                }}})
+            elif method == "session/prompt":
+                turn += 1
+                if turn == 1:
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read README.md", "status": "completed"}}})
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Bash git status", "status": "completed"}}})
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {"sessionUpdate": "usage_update", "used": 120000, "size": 1048576}}})
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Turn 1 done."}}}})
+                else:
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {"sessionUpdate": "usage_update", "used": 45000, "size": 1048576}}})
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-stats", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Turn 2 after compaction."}}}})
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            elif req_id is not None:
+                send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let task = try env.tasks.createTask(title: "ACP Stats & Usage Test", launch: .init(runtime: .agyACP))
+        let manager = PiRuntimeManager(
+            env: env,
+            acpLaunchOverride: ACPLaunchOverride(executablePath: "/usr/bin/python3") { _, _ in [scriptURL.path] }
+        )
+        let session = try await manager.session(for: task.id)
+        let events = await manager.subscribe()
+        let doneCount = LockedBox<Int>(0)
+        let watcher = Task {
+            for await ev in events {
+                if case let .agentEnded(tid, _, _, _) = ev, tid == task.id {
+                    let c = doneCount.withLock { $0 += 1; return $0 }
+                    if c >= 2 { break }
+                }
+            }
+        }
+
+        _ = try await session.prompt("First turn")
+        for _ in 0..<80 {
+            if doneCount.withLock({ $0 >= 1 }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let cmds = try await session.getCommands()
+        #expect(cmds.map(\.name).contains("compact"))
+        #expect(cmds.map(\.name).contains("plan"))
+
+        let stats1 = try await session.getSessionStats()
+        #expect(stats1.userMessages == 1)
+        #expect(stats1.toolCalls == 2)
+        #expect(stats1.contextTokens == 120_000)
+        #expect(stats1.contextWindow == 1_048_576)
+        #expect(stats1.compactionCountSinceRelay == 0)
+
+        _ = try await session.prompt("Second turn with implicit compaction")
+        await watcher.value
+
+        let stats2 = try await session.getSessionStats()
+        #expect(stats2.userMessages == 2)
+        #expect(stats2.contextTokens == 45_000)
+        #expect(stats2.compactionCountSinceRelay == 1)
+
+        await manager.shutdownAll()
+    }
 }
 
 private final class LockedBox<Value>: @unchecked Sendable {
